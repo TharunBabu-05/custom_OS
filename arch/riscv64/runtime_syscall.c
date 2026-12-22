@@ -494,9 +494,13 @@ int64_t rv_syscall(struct app *p,uint64_t *regs)
         if (a%_Alignof(struct app_args)) { return UOS_EFAULT; }
         return rv_spawn(p,a,b,call==UOS_SYS_SPAWN ? 0 : c,call==UOS_SYS_SPAWN_EX ? d :
                      call==UOS_SYS_SPAWN_APPEND ? UOS_SPAWN_STDOUT_APPEND : 0);
-    case UOS_SYS_FORK:return rv_fork_app(p,regs);
+    case UOS_SYS_GETPID:case UOS_SYS_GETTID:return (int64_t)p->pid;
+    case UOS_SYS_FORK:return rv_fork_app(p,regs,false);
+    case UOS_SYS_CLONE:
+        if (a || b || c || d || regs[RV_A4]!=UOS_CLONE_NEWPID || regs[RV_A5]) { return UOS_ERROR; }
+        return rv_fork_app(p,regs,true);
     case UOS_SYS_WAIT:
-        if (!a || a!=p->child) { return UOS_ERROR; }
+        if (!a || a!=p->child) { return UOS_ECHILD; }
         rv_resume_record_child(p,true);
         p->child=0;return p->child_status;
     case UOS_SYS_CHILD_FAULT:case UOS_SYS_CHILD_CORE: {

@@ -1,4 +1,5 @@
 #include "runtime_internal.h"
+#include "run_queue.h"
 
 struct process *x86_find_process_locked(uint64_t pid)
 {
@@ -7,6 +8,46 @@ struct process *x86_find_process_locked(uint64_t pid)
         if (x86_processes[i].state!=PROC_FREE && x86_processes[i].pid==pid) { return &x86_processes[i]; }
     }
     return NULL;
+}
+
+uint64_t x86_visible_pid(const struct process *p) { return p->local_pid ? p->local_pid : p->pid; }
+
+struct process *x86_find_child_locked(const struct process *parent,uint64_t pid)
+{
+    if (!pid) { return NULL; }
+    for (unsigned i=0;i<PROCESS_SLOTS;++i) {
+        struct process *child=&x86_processes[i];
+        if (child->state!=PROC_FREE && child->parent_pid==parent->pid && child->parent_view_pid==pid) { return child; }
+    }
+    return NULL;
+}
+
+static bool namespace_open(const struct process *p)
+{
+    if (p->cancel_pending) { return false; }
+    for (unsigned i=0;i<PROCESS_SLOTS;++i) {
+        if ((p->namespace_mask&(1u<<i)) && x86_processes[i].namespace_closing) { return false; }
+    }
+    return true;
+}
+
+static void namespace_inherit(struct process *parent,struct process *child,bool create)
+{
+    uint64_t visible=child->pid;
+    if (parent->namespace_mask) {
+        struct process *root=x86_find_process_locked(parent->namespace_root ? parent->pid : parent->namespace_owner);
+        if (!root) { x86_fault(); }
+        visible=root->next_namespace_pid++;
+    }
+    child->parent_view_pid=visible;
+    child->local_pid=create ? 1 : visible;
+    child->namespace_mask=parent->namespace_mask;
+    child->namespace_owner=parent->namespace_owner;
+    if (create) {
+        child->namespace_mask|=1u<<(unsigned)(child-x86_processes);
+        child->namespace_root=true;child->namespace_owner=child->pid;
+        child->next_namespace_pid=2;
+    }
 }
 
 void x86_load_mm_cr3(const struct addr_space *mm)
@@ -35,6 +76,7 @@ static void init_tables(struct addr_space *mm)
     memcpy(mm->pdpt,x86_pdpt,4*sizeof(uint64_t));
     mm->pdpt[4]=(uintptr_t)mm->pd|7;
     mm->pdpt[X86_STORAGE_PDPT_SLOT]=x86_pdpt[X86_STORAGE_PDPT_SLOT];
+    mm->pdpt[X86_USB_PDPT_SLOT]=x86_pdpt[X86_USB_PDPT_SLOT];
     mm->pml4[0]=(uintptr_t)mm->pdpt|7;
     mm->pd[0]=(uintptr_t)mm->pt|7;
 }
@@ -613,18 +655,43 @@ void x86_wakeup_idle_cpu_locked(unsigned mask)
     }
 }
 
+struct process *x86_deadline_next_locked(unsigned cpu_slot,uint64_t now)
+{
+    struct process *best=NULL;
+    for (unsigned i=0;i<PROCESS_SLOTS;++i) {
+        struct process *p=&x86_processes[i];
+        if (p->state!=PROC_RUNNABLE || !p->edf.period || p->edf.cpu!=cpu_slot) { continue; }
+        edf_refresh(&p->edf,now,true);
+        if (p->cancel_pending || (p->deadline_tick && x86_now_ticks()>=p->deadline_tick)) { return p; }
+        if (!p->edf.closed && p->edf.remaining && (!best || p->edf.deadline<best->edf.deadline)) { best=p; }
+    }
+    return best;
+}
+
 struct process *x86_pick_next_locked(unsigned cpu_slot)
 {
+    uint64_t now=x86_now_ticks()*10000;
+    struct run_queue queue={.online=1u<<cpu_slot};
+    struct run_link links[PROCESS_SLOTS]={0};
     unsigned start=(x86_rr_cursor[cpu_slot]+1)%PROCESS_SLOTS;
     for (unsigned i=0;i<PROCESS_SLOTS;++i) {
         unsigned idx=(start+i)%PROCESS_SLOTS;
         struct process *p=&x86_processes[idx];
-        if (p->state==PROC_RUNNABLE && (p->affinity&(1u<<cpu_slot))) {
-            x86_rr_cursor[cpu_slot]=idx;
-            return p;
+        if (p->state!=PROC_RUNNABLE || !(p->affinity&(1u<<cpu_slot))) { continue; }
+        uint64_t deadline=0;
+        if (p->edf.period) {
+            if (p->edf.cpu!=cpu_slot) { continue; }
+            edf_refresh(&p->edf,now,true);
+            if (p->cancel_pending || (p->deadline_tick && x86_now_ticks()>=p->deadline_tick)) { return p; }
+            if (p->edf.closed || !p->edf.remaining) { continue; }
+            deadline=p->edf.deadline;
         }
+        run_queue_push_policy(&queue,&links[idx],idx,cpu_slot,p->affinity,x86_quantum(p),false,deadline);
     }
-    return NULL;
+    unsigned slots[RUN_QUEUE_CPUS],stolen;
+    if (!(run_queue_select(&queue,slots,&stolen)&(1u<<cpu_slot))) { return NULL; }
+    x86_rr_cursor[cpu_slot]=slots[cpu_slot];
+    return &x86_processes[slots[cpu_slot]];
 }
 
 bool x86_switch_to_next_in_trap(struct x86_frame *frame)
@@ -735,6 +802,55 @@ static _Noreturn void shutdown_halt(void)
     for (;;) { __asm__ volatile("cli; hlt"); }
 }
 
+static void notify_parent_locked(struct process *p)
+{
+    struct process *parent=x86_find_process_locked(p->parent_pid);
+    if (parent && parent->state==PROC_BLOCKED && parent->wait_pid==p->pid &&
+        parent->wait_kind==(p->is_thread ? WAIT_THREAD : WAIT_CHILD)) {
+        parent->frame.rax=p->exit_status;
+        parent->wait_kind=WAIT_NONE;parent->wait_pid=0;parent->state=PROC_RUNNABLE;
+        memset(p,0,sizeof(*p));
+        x86_wakeup_idle_cpu_locked(parent->affinity);
+    }
+}
+
+static void namespace_close_locked(struct process *root)
+{
+    unsigned mask=1u<<(unsigned)(root-x86_processes);
+    root->namespace_closing=true;
+    for (unsigned i=0;i<PROCESS_SLOTS;++i) {
+        struct process *peer=&x86_processes[i];
+        if (peer==root || !(peer->namespace_mask&mask) || peer->state==PROC_FREE || peer->state==PROC_ZOMBIE) { continue; }
+        peer->cancel_pending=true;
+        if (peer->state==PROC_RUNNING) { x86_resched_cpu(peer->last_cpu); }
+        else if (peer->state==PROC_BLOCKED && peer->wait_kind==WAIT_PI) {
+            peer->wait_kind=WAIT_NONE;peer->state=PROC_RUNNABLE;
+        }
+        x86_wakeup_idle_cpu_locked(peer->affinity);
+    }
+}
+
+static void reap_namespaces_locked(void)
+{
+    for (unsigned i=0;i<PROCESS_SLOTS;++i) {
+        struct process *root=&x86_processes[i];
+        if (!root->namespace_closing || root->state!=PROC_ZOMBIE) { continue; }
+        unsigned mask=1u<<i;
+        bool busy=false;
+        for (unsigned j=0;j<PROCESS_SLOTS;++j) {
+            const struct process *peer=&x86_processes[j];
+            if ((peer->namespace_mask&mask) && peer->state!=PROC_FREE && peer->state!=PROC_ZOMBIE) { busy=true;break; }
+        }
+        if (busy) { continue; }
+        for (unsigned j=0;j<PROCESS_SLOTS;++j) {
+            struct process *peer=&x86_processes[j];
+            if (j!=i && (peer->namespace_mask&mask) && peer->state==PROC_ZOMBIE) { memset(peer,0,sizeof(*peer)); }
+        }
+        root->namespace_closing=false;
+        notify_parent_locked(root);
+    }
+}
+
 void x86_terminate_current(struct x86_frame *frame,unsigned status,bool faulted)
 {
     struct cpu_local *cpu=x86_this_cpu();
@@ -779,7 +895,7 @@ void x86_terminate_current(struct x86_frame *frame,unsigned status,bool faulted)
                 !x86_load_user(shell_mm,&args,&p->args,&p->frame)) { x86_fault(); }
             p->mm=shell_mm;
             p->pid=__atomic_fetch_add(&x86_next_pid,1,__ATOMIC_RELAXED);
-            p->affinity=x86_cpu_online_mask();
+            p->affinity=p->cpuset=x86_cpu_online_mask();
             p->state=PROC_RUNNING;
             p->last_cpu=cpu->slot;
             p->visited_mask=1u<<cpu->slot;
@@ -825,17 +941,9 @@ void x86_terminate_current(struct x86_frame *frame,unsigned status,bool faulted)
     p->exit_status=status;
     p->faulted=faulted;
     p->state=PROC_ZOMBIE;
-    struct process *parent=x86_find_process_locked(p->parent_pid);
-    if (parent && parent->state==PROC_BLOCKED && parent->wait_pid==p->pid &&
-        parent->wait_kind==(p->is_thread ? WAIT_THREAD : WAIT_CHILD)) {
-        parent->frame.rax=status;
-        uint32_t mask=parent->affinity;
-        parent->wait_kind=WAIT_NONE;
-        parent->wait_pid=0;
-        parent->state=PROC_RUNNABLE;
-        memset(p,0,sizeof(*p));
-        x86_wakeup_idle_cpu_locked(mask);
-    }
+    if (p->namespace_root) { namespace_close_locked(p); }
+    else { notify_parent_locked(p); }
+    reap_namespaces_locked();
     x86_unlock(sg);
     if (!x86_switch_to_next_in_trap(frame)) {
         x86_enter_idle(cpu->sched_rsp);
@@ -881,7 +989,7 @@ static struct process *alloc_process_slot_locked(void)
     return NULL;
 }
 
-int64_t x86_start_child(struct process *active,const struct x86_frame *frame,bool fork)
+int64_t x86_start_child(struct process *active,const struct x86_frame *frame,bool fork,bool new_namespace)
 {
     if (active->pipe_stage) { return UOS_EBUSY; }
     struct addr_space *child_mm=x86_mm_alloc_new();
@@ -936,7 +1044,7 @@ int64_t x86_start_child(struct process *active,const struct x86_frame *frame,boo
 
     struct x86_lock_guard sg=x86_lock(&x86_sched_lock);
     struct process *child=alloc_process_slot_locked();
-    if (!child) {
+    if (!child || !namespace_open(active)) {
         x86_unlock(sg);
         x86_mm_release(child_mm);
         return UOS_ENOSPC;
@@ -969,12 +1077,14 @@ int64_t x86_start_child(struct process *active,const struct x86_frame *frame,boo
     }
     child->pid=__atomic_fetch_add(&x86_next_pid,1,__ATOMIC_RELAXED);
     child->parent_pid=active->pid;
+    namespace_inherit(active,child,new_namespace);
     child->fs_base=fork ? active->fs_base : 0;
     child->deadline_tick=deadline;
     child->affinity=active->affinity;
+    child->cpuset=active->cpuset;
     child->quantum_ticks=x86_quantum(active);
     child->state=PROC_RUNNABLE;
-    uint64_t child_pid=child->pid;
+    uint64_t child_pid=child->parent_view_pid;
     x86_wakeup_idle_cpu_locked(child->affinity);
     x86_unlock(sg);
     return (int64_t)child_pid;
@@ -1017,7 +1127,7 @@ int64_t x86_create_thread(struct process *active,const struct x86_frame *frame)
 
     struct x86_lock_guard sg=x86_lock(&x86_sched_lock);
     struct process *t=alloc_process_slot_locked();
-    if (!t) {
+    if (!t || !namespace_open(active)) {
         x86_unlock(sg);
         (void)unmap_and_free_slots(active->mm,stack_base,(uint64_t)UOS_THREAD_STACK_PAGES*PAGE,false);
         x86_mm_release(active->mm);
@@ -1029,16 +1139,18 @@ int64_t x86_create_thread(struct process *active,const struct x86_frame *frame)
     t->args=active->args;
     t->pid=__atomic_fetch_add(&x86_next_pid,1,__ATOMIC_RELAXED);
     t->parent_pid=active->pid;
+    namespace_inherit(active,t,false);
     t->fs_base=tls;
     t->thread_stack_base=stack_base;
     t->thread_stack_pages=UOS_THREAD_STACK_PAGES;
     t->is_thread=true;
     t->affinity=active->affinity;
+    t->cpuset=active->cpuset;
     t->quantum_ticks=x86_quantum(active);
     t->state=PROC_RUNNABLE;
     t->frame=(struct x86_frame){
         .rdi=arg,.rip=entry,.cs=0x23,.rflags=0x202,.rsp=initial_rsp,.ss=0x1b};
-    uint64_t tid=t->pid;
+    uint64_t tid=t->parent_view_pid;
     x86_wakeup_idle_cpu_locked(t->affinity);
     x86_unlock(sg);
     return (int64_t)tid;
@@ -1084,19 +1196,19 @@ int64_t x86_block_wait_locked(struct process *active,struct x86_frame *frame,
     struct process *child=NULL;
     for (unsigned i=0;i<PROCESS_SLOTS;++i) {
         struct process *c=&x86_processes[i];
-        if (c->state!=PROC_FREE && c->pid==target_pid && c->parent_pid==active->pid &&
+        if (c->state!=PROC_FREE && c->parent_view_pid==target_pid && c->parent_pid==active->pid &&
             c->is_thread==thread) {
             child=c;break;
         }
     }
     if (!child) { x86_unlock(sg);return UOS_ECHILD; }
-    if (child->state==PROC_ZOMBIE) {
+    if (child->state==PROC_ZOMBIE && !child->namespace_closing) {
         int64_t status=(int64_t)child->exit_status;
         memset(child,0,sizeof(*child));
         x86_unlock(sg);
         return status;
     }
-    active->wait_pid=target_pid;
+    active->wait_pid=child->pid;
     active->wait_kind=thread ? WAIT_THREAD : WAIT_CHILD;
     active->state=PROC_BLOCKED;
     active->frame=*frame;
@@ -1174,6 +1286,7 @@ static void finish_pipeline_stage(struct process *p,unsigned status)
     x86_pipeline.stages[index]=NULL;
     if (--x86_pipeline.remaining) {
         x86_wake_pipe_waiters_locked(x86_now_ticks());
+        reap_namespaces_locked();
         x86_unlock(guard);
         return;
     }
@@ -1194,6 +1307,7 @@ static void finish_pipeline_stage(struct process *p,unsigned status)
     parent->wait_kind=WAIT_NONE;
     parent->state=PROC_RUNNABLE;
     x86_wakeup_idle_cpu_locked(parent->affinity);
+    reap_namespaces_locked();
     x86_unlock(guard);
 }
 
@@ -1231,7 +1345,7 @@ int64_t x86_start_pipeline(struct process *p,struct x86_frame *frame,bool *switc
     }
 
     struct x86_lock_guard guard=x86_lock(&x86_sched_lock);
-    if (x86_pipeline.count) { x86_unlock(guard);return UOS_EBUSY; }
+    if (x86_pipeline.count || !namespace_open(p)) { x86_unlock(guard);return UOS_EBUSY; }
     for (unsigned i=0;i<count;++i) {
         struct process *stage=alloc_process_slot_locked();
         if (!stage) {
@@ -1273,15 +1387,18 @@ int64_t x86_start_pipeline(struct process *p,struct x86_frame *frame,bool *switc
     }
 
     guard=x86_lock(&x86_sched_lock);
+    if (!namespace_open(p)) { x86_unlock(guard);error=UOS_EINTR;goto failed; }
     uint64_t deadline=x86_now_ticks()+seconds*100;
     if (p->deadline_tick && p->deadline_tick<deadline) { deadline=p->deadline_tick; }
     for (unsigned i=0;i<count;++i) {
         struct process *stage=x86_pipeline.stages[i];
         stage->pid=__atomic_fetch_add(&x86_next_pid,1,__ATOMIC_RELAXED);
         stage->parent_pid=p->pid;
+        namespace_inherit(p,stage,false);
         stage->pipe_stage=i+1;
         stage->deadline_tick=deadline;
         stage->affinity=p->affinity;
+        stage->cpuset=p->cpuset;
         stage->quantum_ticks=x86_quantum(p);
         stage->state=PROC_RUNNABLE;
         if (i+1<count) { byte_pipe_init(&x86_pipeline.rings[i]); }

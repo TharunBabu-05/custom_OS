@@ -307,7 +307,7 @@ void ring_tests(void)
     seed(&m); m.mode=11; state=(struct xhci_test_state){0};
     m.reg[4]|=0x100u<<16; m.reg[0x400/4]=0x02000002; m.reg[0x404/4]=0x20425355; m.reg[0x408/4]=0x0301;
     m.reg[0x440/4]=1|512|(1u<<10);
-    const struct xhci_accessory empty={2,false},probe={1,false};
+    const struct xhci_accessory empty={.port=2},probe={.port=1};
     assert(xhci_accessory_test(&io,&memory,&state,&empty)==XHCI_TEST_UNSUPPORTED && !m.writes);
     assert(xhci_accessory_test(&io,&memory,&state,&probe)==XHCI_TEST_OK && state.halted && !memory.dcbaa[1]);
     assert(m.next_command==8 && m.next_ep==12);

@@ -177,7 +177,7 @@ static struct {
     struct session t; struct xhci_test_io io; struct xhci_snapshot snapshot;
     struct usb_device_info info; struct usb_bot bot;
     struct pipe in,out; uint64_t cbw,csw;
-    unsigned events,clears; bool online,hid_blocked;
+    unsigned events,clears; bool online,hid_blocked,keyboard_only;
 } disk={.bot={.error=BLOCK_NOT_READY}};
 
 static struct usb_hub {
@@ -416,7 +416,7 @@ bool xhci_storage_disconnected(void)
 void xhci_storage_forget(void)
 {
     /* The caller has stopped the controller and retired every DMA buffer. */
-    disk.online=disk.bot.ready=false;disk.hid_blocked=false;disk.t.s=NULL;
+    disk.online=disk.bot.ready=false;disk.hid_blocked=false;disk.keyboard_only=false;disk.t.s=NULL;
     disk.bot.error=BLOCK_NOT_READY;
     keyboard=(struct hid_endpoint){0};mouse=(struct hid_endpoint){0};
     keys.read=keys.queued=0;keys.caps=false;
@@ -914,6 +914,14 @@ enum xhci_test_result xhci_enumerate(const struct xhci_test_io *io,struct xhci_t
     if (!map(&t,m->input,sizeof(m->input),&t.input) || !map(&t,(const void *)m->output,sizeof(m->output),&t.output) ||
         !map(&t,m->ep0,sizeof(m->ep0),&t.ep0) || !map(&t,m->data,sizeof(m->data),&t.data)) { return XHCI_TEST_DMA; }
     if (accessory) {
+        if (accessory->persistent) {
+            if (disk.online) { return XHCI_TEST_USED; }
+            disk.io=*io;disk.snapshot=*snapshot;disk.events=*event_cursor;disk.t=t;
+            disk.t.io=&disk.io;disk.t.snapshot=&disk.snapshot;disk.t.event=&disk.events;
+            disk.info=(struct usb_device_info){0};disk.online=true;disk.keyboard_only=true;
+            xhci_keyboard_enable(true,0);
+            return XHCI_TEST_OK;
+        }
         unsigned usage=0,modifiers=0;
         enum xhci_test_result result=accessory_request(&t,accessory,0,&usage,&modifiers);
         if (!release_slot(&t) && result==XHCI_TEST_OK) { result=XHCI_TEST_EVENT; }
@@ -1117,7 +1125,7 @@ static void report_accessory(const struct xhci_accessory *accessory,unsigned usa
 
 static bool accessory_session(struct session *out,unsigned port,unsigned child,bool is_mouse)
 {
-    if (!disk.online || !disk.bot.ready || disk.hid_blocked || disk.io.hz>UINT64_MAX/8 ||
+    if (!disk.online || (!disk.bot.ready && !disk.keyboard_only) || disk.hid_blocked || disk.io.hz>UINT64_MAX/8 ||
         (is_mouse ? mouse.slot : keyboard.slot)) { return false; }
     struct session t=disk.t;
     uint32_t status;
@@ -1322,8 +1330,8 @@ static void hid_submit(struct session *t,struct hid_endpoint *hid,bool room)
 
 int xhci_keyboard_getc(void)
 {
-    if ((!keyboard.enabled && !mouse.enabled) || !disk.online || !disk.bot.ready || disk.hid_blocked) {
-        if (!disk.online || !disk.bot.ready) {
+    if ((!keyboard.enabled && !mouse.enabled) || !disk.online || (!disk.bot.ready && !disk.keyboard_only) || disk.hid_blocked) {
+        if (!disk.online || (!disk.bot.ready && !disk.keyboard_only)) {
             if (keyboard.slot) { hid_detach(&keyboard); }
             if (mouse.slot) { hid_detach(&mouse); }
         }

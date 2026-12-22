@@ -133,7 +133,7 @@ bool usb_command(const char *line)
             console_write(keyboard ? "Usage: usbkeytest [usb0|usb1] <USB2 root port>\n" : "Usage: usbidentify [usb0|usb1] <USB2 root port>\n");
             return true;
         }
-        const struct xhci_accessory accessory={port,keyboard};
+        const struct xhci_accessory accessory={.port=port,.keyboard=keyboard};
         if (host==2) { xhci_accessory_active(&accessory); }
 #ifdef OUROS_PI5
         else { pi5_usb_accessory(firmware_dtb,console_base,host,&accessory); }

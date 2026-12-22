@@ -1,4 +1,5 @@
 #include "user.h"
+#include "libc.h"
 
 struct preempt_ctx {
     volatile uint32_t turn;
@@ -121,6 +122,58 @@ static int check_ap_preemption(void)
     return 0;
 }
 
+static int deadline_peer(void *arg)
+{
+    volatile uint32_t *state=arg;
+    while (!__atomic_load_n(&state[0],__ATOMIC_ACQUIRE)) { __atomic_fetch_add(&state[1],1,__ATOMIC_RELAXED); }
+    return 0;
+}
+
+static int check_deadline(void)
+{
+    struct uos_deadline_schedule request={.runtime_us=20000,.deadline_us=50000,.period_us=100000};
+    struct uos_deadline_schedule invalid=request;
+    invalid.runtime_us=1;
+    if (uos_sched_control(UOS_SCHED_AFFINITY,0,1u<<1) ||
+        uos_sched_control(UOS_SCHED_DEADLINE,0,(uintptr_t)&invalid)!=UOS_ERROR ||
+        uos_sched_control(UOS_SCHED_DEADLINE,0,(uintptr_t)&request)) { return 1; }
+    volatile uint32_t state[2]={0,0};
+    int64_t peer=uos_thread_create(deadline_peer,(void *)state,0);
+    if (peer<0) { return 1; }
+    struct uos_cpu_schedule info;
+    struct uos_deadline_schedule excessive={.runtime_us=40000,.deadline_us=50000,.period_us=100000};
+    if (uos_sched_control(UOS_SCHED_DEADLINE,(uint64_t)peer,(uintptr_t)&excessive)!=UOS_EBUSY ||
+        uos_sched_control(UOS_SCHED_AFFINITY,0,1u<<2)!=UOS_EBUSY) { return 1; }
+    int64_t start=uos_time_ms();
+    do {
+        for (unsigned i=0;i<100000;++i) { __asm__ volatile("pause"); }
+        if (uos_sched_control(UOS_SCHED_CPU_GET,0,(uintptr_t)&info) || info.cpu!=1 || info.deadline_cpu!=1) { return 1; }
+        if (info.throttles && info.releases>1 && __atomic_load_n(&state[1],__ATOMIC_RELAXED)) { break; }
+    } while (uos_time_ms()-start<1000);
+    bool ok=info.throttles && info.releases>1 && __atomic_load_n(&state[1],__ATOMIC_RELAXED);
+    if (uos_sched_control(UOS_SCHED_WEIGHTED,0,UOS_SCHED_NORMAL) ||
+        uos_sched_control(UOS_SCHED_DEADLINE,0,(uintptr_t)&request)!=UOS_EBUSY) { ok=false; }
+    __atomic_store_n(&state[0],1,__ATOMIC_RELEASE);
+    if (uos_thread_join((uint64_t)peer) || uos_sched_control(UOS_SCHED_AFFINITY,0,0x0f)) { return 1; }
+    return ok ? 0 : 1;
+}
+
+static int check_cpuset(void)
+{
+    int64_t child=uos_fork();
+    if (child<0) { return 1; }
+    if (child) { return uos_wait((uint64_t)child)!=0; }
+    if (uos_sched_control(UOS_SCHED_CPUSET,0,1u<<1) ||
+        uos_sched_control(UOS_SCHED_AFFINITY,0,1u<<2)!=UOS_EACCES ||
+        uos_sched_control(UOS_SCHED_CPUSET,0,0xf)!=UOS_EACCES) { exit(1); }
+    struct uos_cpu_schedule info;
+    if (uos_sched_control(UOS_SCHED_CPU_GET,0,(uintptr_t)&info) || info.cpuset!=2 || info.cpu!=1) { exit(1); }
+    int64_t nested=uos_fork();
+    if (nested<0) { exit(1); }
+    if (nested) { exit(uos_wait((uint64_t)nested)!=0); }
+    exit(uos_sched_control(UOS_SCHED_CPU_GET,0,(uintptr_t)&info) || info.cpuset!=2 || info.affinity!=2);
+}
+
 static int check_tlb_shootdown(void)
 {
     if (uos_sched_control(UOS_SCHED_AFFINITY,0,1u<<0)) { return 1; }
@@ -161,6 +214,10 @@ int app_main(void)
         cpu.base_priority!=UOS_SCHED_HIGH || uos_sched_control(UOS_SCHED_WEIGHTED,0,3)!=UOS_ERROR ||
         uos_sched_control(UOS_SCHED_WEIGHTED,0,UOS_SCHED_NORMAL)) { return 1; }
     uos_puts("PASS: x86_64 weighted scheduling quantum and validation.\n");
+    if (check_deadline()) { uos_puts("FAIL: x86_64 deadline scheduling\n");return 1; }
+    uos_puts("PASS: x86_64 EDF admission, CPU pinning, budget throttle and release.\n");
+    if (check_cpuset()) { uos_puts("FAIL: x86_64 cpuset inheritance\n");return 1; }
+    uos_puts("PASS: x86_64 cpuset restriction and descendant inheritance.\n");
     if (check_multicore_workers()) { uos_puts("FAIL: x86 SMP multicore workload\n");return 1; }
     if (check_ap_preemption()) { uos_puts("FAIL: x86 SMP same-CPU preemption\n");return 1; }
     if (check_tlb_shootdown()) { uos_puts("FAIL: x86 SMP remote TLB shootdown\n");return 1; }

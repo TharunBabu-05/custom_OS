@@ -25,7 +25,10 @@ _start:
 rv_secondary_start:
     kernel_gp
     mv tp,a0
-    la sp,secondary_top
+    la sp,secondary_stacks
+    addi t0,a0,1
+    slli t0,t0,13
+    add sp,sp,t0
     call rv_secondary
     j 3b
 
@@ -272,5 +275,5 @@ rv_fp_restore:
 .balign 16
 .space 65536
 stack_top:
-.space 8192
-secondary_top:
+secondary_stacks:
+.space 32768

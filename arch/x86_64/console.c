@@ -99,10 +99,9 @@ static int keyboard_char(void)
 {
     static struct ps2_keyboard keyboard;
     static struct x86_spinlock keyboard_lock;
-    if (!keyboard_present) { return -1; }
     struct x86_lock_guard guard=x86_lock(&keyboard_lock);
-    int input=-1;
-    for (unsigned i=0;i<16;++i) {
+    int input=x86_usb_keyboard_getc();
+    for (unsigned i=0;keyboard_present && input<0 && i<16;++i) {
         uint8_t status=in8(0x64);
         if (!(status&1) || status==0xff) { break; }
         input=ps2_keyboard_byte(&keyboard,status,in8(0x60));
@@ -122,6 +121,7 @@ int64_t x86_readline(struct process *p,uint64_t pointer,uint64_t capacity)
     for (;;) {
         int input;
         while ((input=(in8(COM+5)&1) ? in8(COM) : keyboard_char())<0) {
+            if (p->cancel_pending) { (void)x86_kheap_free(line);return UOS_EINTR; }
             x86_poll_power_button();
             x86_poll_net();
             __atomic_add_fetch(&console_idle_waits,1,__ATOMIC_RELAXED);

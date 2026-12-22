@@ -229,6 +229,56 @@ static bool same(const char *a,const char *b)
     return *a==*b;
 }
 
+static int checkpoint_test(bool restore,const char *path)
+{
+    struct uos_hv_call io={.op=restore ? HV_LOAD : HV_SAVE};
+    memcpy(io.data.raw,path,uos_length(path)+1);
+    if (restore) {
+        if (invoke(&io) || !io.handle) { return 1; }
+        bool ok=wait_for(io.handle,"PASS: four RV64 guest harts restored and joined.",8000) &&
+            send_console(io.handle,"devicescheck\n") && wait_for(io.handle,"PASS: RV64 VirtIO queue state and immutable disk restored.",5000) &&
+            send_console(io.handle,"vu checkpoint\n") && wait_for(io.handle,"VU ECHO: CHECKPOINT",5000) && send_console(io.handle,"timer\n") &&
+            wait_for(io.handle,"PASS: RV64 guest virtual timer IRQ.",5000);
+        (void)simple(HV_DESTROY,io.handle,0,0,0);
+        if (ok) { uos_puts("PASS: RV64 persistent checkpoint restored guest memory, console and timer.\n"); }
+        return ok ? 0 : 1;
+    }
+    struct uos_hv_call create={.op=HV_CREATE,.a=4};
+    uint64_t vm=!invoke(&create) ? create.handle : 0;
+    unsigned char disk[512];memset(disk,0x5a,sizeof(disk));
+    struct uos_hv_call attach={.op=HV_DISK,.handle=vm};
+    memcpy(attach.data.raw,"/data/guest-disk",sizeof("/data/guest-disk"));
+    bool ok=vm && uos_replace("/data/guest-disk",disk,sizeof(disk))==sizeof(disk) && !invoke(&attach) &&
+        launch_binary(vm,"/boot/RVGUEST.BIN") && wait_for(vm,"OurOS RV64 H guest shell",4000) &&
+        send_console(vm,"devices\n") && wait_for(vm,"RV64 VirtIO console RX ready.",8000) &&
+        send_console(vm,"xyz") && wait_for(vm,"PASS: RV64 VirtIO console RX.",8000) &&
+        send_console(vm,"fourstart\n") && wait_for(vm,"PASS: four RV64 guest harts active.",8000) &&
+        send_console(vm,"fourfinish\n");
+    io.handle=vm;
+    if (ok) { ok=!invoke(&io); }
+    if (vm) { (void)simple(HV_DESTROY,vm,0,0,0); }
+    memset(disk,0xa5,sizeof(disk));
+    if (ok) { ok=uos_replace("/data/guest-disk",disk,sizeof(disk))==sizeof(disk) && !uos_sync(); }
+    if (ok) { uos_puts("PASS: RV64 checkpoint saved after concurrent guest execution.\n"); }
+    return ok ? 0 : 1;
+}
+
+static int reject_checkpoint(const char *path)
+{
+    int64_t file=uos_open(path,UOS_READ|UOS_WRITE);
+    unsigned char byte=0;
+    if (file<0 || uos_read((uint64_t)file,&byte,1)!=1) { return 1; }
+    byte^=1;
+    if (uos_pwrite((uint64_t)file,&byte,1,0)!=1 || uos_close((uint64_t)file) || uos_sync()) { return 1; }
+    struct uos_hv_call io={.op=HV_LOAD};
+    memcpy(io.data.raw,path,uos_length(path)+1);
+    if (invoke(&io)>=0 || io.handle) { return 1; }
+    /* A rejected checkpoint must leave both VM slots reusable. */
+    uint64_t a=create_vm(),b=create_vm();
+    if (!a || !b || simple(HV_DESTROY,a,0,0,0) || simple(HV_DESTROY,b,0,0,0)) { return 1; }
+    uos_puts("PASS: corrupt RV64 checkpoint rejected and VM slots reusable.\n");return 0;
+}
+
 int app_main(void)
 {
     char mode[16],path[64];
@@ -250,6 +300,10 @@ int app_main(void)
         } else { status=run_checks("/boot/RVGUEST.BIN"); }
     } else if (same(mode,"boot") && argc==3 && uos_arg(2,path,sizeof(path))>0) {
         status=interact_vm(path);
+    } else if ((same(mode,"save") || same(mode,"restore")) && argc==3 && uos_arg(2,path,sizeof(path))>0) {
+        status=checkpoint_test(same(mode,"restore"),path);
+    } else if (same(mode,"reject") && argc==3 && uos_arg(2,path,sizeof(path))>0) {
+        status=reject_checkpoint(path);
     } else {
         uos_puts("Usage: rvhv check [GUEST.BIN] | boot GUEST.BIN\n");
     }

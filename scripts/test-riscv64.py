@@ -176,6 +176,7 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
         ("uwasm --jit /boot/QTESTJIT.BIN", "user:/$ uwasm --jit /boot/QTESTJIT.BIN", "child exit=0"),
     ]
     wasm_exits = 7
+    expected.add("PASS: RV64 PID namespace IDs, nested visibility and teardown.")
     jit_lines = []
     trap_count = 0
     if selftest:

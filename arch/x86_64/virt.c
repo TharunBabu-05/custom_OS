@@ -705,6 +705,7 @@ static enum platform_result ipi_probe(void)
 static void shutdown_request(void *context)
 {
     (void)context;
+    x86_usb_keyboard_shutdown();
     struct x86_lock_guard guard=x86_lock(&power_event_lock);
     for (unsigned i=0;i<2;++i) {
         const struct power_event_bank *bank=&power_events[i];
@@ -833,7 +834,7 @@ static _Noreturn void start_first_user(const char *name)
         !x86_load_user(mm,&args,&p->args,&p->frame)) { x86_fault(); }
     p->mm=mm;
     p->pid=__atomic_fetch_add(&x86_next_pid,1,__ATOMIC_RELAXED);
-    p->affinity=x86_cpu_online_mask();
+    p->affinity=p->cpuset=x86_cpu_online_mask();
     struct x86_lock_guard sg=x86_lock(&x86_sched_lock);
     p->state=PROC_RUNNABLE;
     x86_wakeup_idle_cpu_locked(p->affinity);
@@ -919,6 +920,7 @@ void x86_main(uint32_t boot_magic,const struct x86_efi_handoff *boot)
         } else { x86_console_print("UEFI GOP renderer unavailable; serial console retained.\n"); }
     }
     if (!platform_bringup(x86_console_print,&x86_ops)) { x86_fault(); }
+    if (platform) { (void)x86_usb_keyboard_init(boot); }
     if (!native && (storage_required || !x86_virtio_blk_attach(&boot_device))) {
         x86_pci_inventory(x86_console_print);
         x86_fault_msg("FAIL: no supported EFI SATA/NVMe or legacy VirtIO PCI boot disk.\n");

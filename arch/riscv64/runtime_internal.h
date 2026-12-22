@@ -71,7 +71,8 @@ struct app {
     struct rv_region regions[RV_REGION_MAX];
     uint64_t pi_locks[RV_PI_MAX];
     uint64_t tcp_fds[UOS_NUMBERED_FD_MAX-RV_TCP_FD_FIRST];
-    uint64_t entry,child,deadline,record_until;
+    uint64_t entry,child,deadline,record_until,pid,next_namespace_pid;
+    struct app *pid_namespace;
     struct app_args args;
     unsigned char image_sha256[32];
     struct uos_child_core fault,child_fault;
@@ -101,7 +102,7 @@ int64_t rv_prepare_user_write(struct app *app,uint64_t address,size_t size);
 bool rv_copy_to_user(struct app *app,uint64_t address,const void *src,size_t size);
 void rv_set_deadline(uint64_t deadline);
 int64_t rv_spawn(struct app *p,uint64_t args_va,uint64_t seconds,uint64_t io,uint64_t flags);
-int64_t rv_fork_app(struct app *p,uint64_t *regs);
+int64_t rv_fork_app(struct app *p,uint64_t *regs,bool new_pid_namespace);
 void rv_resume_record_child(struct app *parent,bool wait);
 int64_t rv_stream_pipe_output(struct pipe_output *output,const char *data,size_t bytes);
 int64_t rv_pipeline_syscall(struct app *p,const uint64_t *regs,bool chain);

@@ -12,8 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 Guest = runpy.run_path(str(ROOT / "scripts/test-release-qemu.py"))["ReleaseGuest"]
 
 
-def boot(qemu, kernel, disk, log, readonly):
-    command = [qemu, "-machine", "virt", "-cpu", "rv64,h=false", "-smp", "2", "-m", "128M",
+def boot(qemu, kernel, disk, log, readonly, hypervisor=False):
+    command = [qemu, "-machine", "virt", "-cpu", "rv64,h=true" if hypervisor else "rv64,h=false", "-smp", "4" if hypervisor else "2", "-m", "128M",
                "-display", "none", "-monitor", "none", "-serial", "stdio", "-kernel", kernel,
                "-global", "virtio-mmio.force-legacy=false",
                "-drive", f"file={disk},if=none,format=raw,id=boot,readonly={'on' if readonly else 'off'}",
@@ -150,6 +150,31 @@ def main():
         reject_libraries(qemu, kernel, disk.parent, work)
         volume_check(qemu, kernel, disk, work, compiler)
         staged_redirection(qemu, kernel, disk, work, compiler)
+        checkpoint(qemu, kernel, disk, work, compiler)
+
+
+def checkpoint(qemu, kernel, disk, work, compiler):
+    tools = runpy.run_path(str(ROOT / "scripts/test-v7-workload.py"))
+    image = work / "rv64-checkpoint.img"
+    tools["format_v7"](disk, image, 32, data_mib=16, path_cow=True, large_index=True)
+    with boot(qemu, kernel, image, disk.parent / "rv64-checkpoint-save.log", False, True) as guest:
+        guest.wait("OurFS v7 writable")
+        guest.wait("OurOS EL0 shell")
+        guest.app("run /boot/RVHV.ELF save /data/guest.chk", "PASS: RV64 checkpoint saved", timeout=90)
+        for marker in ("PASS: RV64 VirtIO block read and write rejection.", "PASS: RV64 VirtIO console TX.",
+                       "PASS: RV64 VirtIO console RX.", "PASS: four RV64 guest harts active."):
+            if marker not in guest.lines:
+                raise RuntimeError(f"Missing guest evidence {marker!r}. See {guest.log}")
+        finish(guest)
+    with boot(qemu, kernel, image, disk.parent / "rv64-checkpoint-restore.log", True, True) as guest:
+        guest.wait("OurOS EL0 shell")
+        guest.app("run /boot/RVHV.ELF restore /data/guest.chk", "PASS: RV64 persistent checkpoint restored", timeout=90)
+        finish(guest)
+    with boot(qemu, kernel, image, disk.parent / "rv64-checkpoint-reject.log", False, True) as guest:
+        guest.wait("OurOS EL0 shell")
+        guest.app("run /boot/RVHV.ELF reject /data/guest.chk", "PASS: corrupt RV64 checkpoint rejected", timeout=90)
+        finish(guest)
+    tools["fsck"](image, compiler)
 
 
 if __name__ == "__main__":

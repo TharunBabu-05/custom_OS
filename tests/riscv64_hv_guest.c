@@ -14,6 +14,17 @@ enum {
 };
 
 static volatile uint64_t sec_ready,sec_hart,sec_arg,smp_turn,smp_done,sec_ipi_seen;
+static volatile uint64_t four_ready,four_release,four_count[4];
+struct guest_desc { uint64_t addr;uint32_t len;uint16_t flags,next; };
+struct guest_queue {
+    _Alignas(16) struct guest_desc desc[4];
+    _Alignas(2) volatile uint16_t avail[6];
+    _Alignas(4) volatile uint32_t used[9];
+};
+static struct guest_queue block_queue,console_tx,console_rx;
+static struct { uint32_t type,reserved;uint64_t sector; } disk_request;
+static unsigned char disk_data[512],disk_status,console_input[8];
+static const char console_text[]="PASS: RV64 VirtIO console TX.\n";
 static volatile uint64_t timer_irq_seen,vu_fault_seen;
 static volatile int vu_exit_status;
 
@@ -134,6 +145,12 @@ unsigned guest_trap_handler(uint64_t *regs,uint64_t cause,uint64_t stval)
 
 void guest_secondary_main(unsigned long hart,unsigned long arg)
 {
+    if (arg==4 && hart>0 && hart<4) {
+        __atomic_fetch_or(&four_ready,1ULL<<hart,__ATOMIC_RELEASE);
+        while (!__atomic_load_n(&four_release,__ATOMIC_ACQUIRE)) { __atomic_fetch_add(&four_count[hart],1,__ATOMIC_RELAXED); }
+        (void)sbi(0x48534dUL,1,0,0,0);
+        for (;;) { __asm__ volatile("wfi"); }
+    }
     __asm__ volatile("csrw sscratch,zero; csrw stvec,%0" :: "r"(rv_guest_trap) : "memory");
     __asm__ volatile("li t0,2; csrw sie,t0; csrsi sstatus,2" ::: "memory");
     sec_hart=hart;
@@ -191,6 +208,116 @@ static void timer_cmd(void)
     while (!__atomic_load_n(&timer_irq_seen,__ATOMIC_ACQUIRE)) { __asm__ volatile("wfi" ::: "memory"); }
     __asm__ volatile("csrci sstatus,2; csrw sie,zero" ::: "memory");
     g_puts("PASS: RV64 guest virtual timer IRQ.\n");
+}
+
+static void four_start(void)
+{
+    four_ready=four_release=0;
+    for (unsigned i=1;i<4;++i) {
+        four_count[i]=0;
+        if (sbi(0x48534dUL,0,i,(uintptr_t)rv_guest_sec_entry,4)) { g_puts("FAIL: four-hart start\n");return; }
+    }
+    while (__atomic_load_n(&four_ready,__ATOMIC_ACQUIRE)!=14) {}
+    for (unsigned i=1;i<4;++i) { while (__atomic_load_n(&four_count[i],__ATOMIC_RELAXED)<100) {} }
+    g_puts("PASS: four RV64 guest harts active.\n");
+}
+
+static void four_finish(void)
+{
+    if (four_ready!=14) { g_puts("FAIL: four-hart checkpoint state\n");return; }
+    __atomic_store_n(&four_release,1,__ATOMIC_RELEASE);
+    for (unsigned i=1;i<4;++i) {
+        while (sbi_val(0x48534dUL,2,i,0,0)==0) {}
+        if (four_count[i]<100) { g_puts("FAIL: four-hart progress\n");return; }
+    }
+    g_puts("PASS: four RV64 guest harts restored and joined.\n");
+}
+
+static void mmio_write(uintptr_t base,unsigned offset,uint32_t value)
+{
+    __asm__ volatile(".option push; .option norvc; sw %0,0(%1); .option pop" :: "r"(value),"r"(base+offset) : "memory");
+}
+static uint32_t mmio_read(uintptr_t base,unsigned offset)
+{
+    uint32_t value;
+    __asm__ volatile(".option push; .option norvc; lw %0,0(%1); .option pop" : "=r"(value) : "r"(base+offset) : "memory");
+    return value;
+}
+static void mmio_address(uintptr_t base,unsigned offset,uintptr_t address)
+{
+    mmio_write(base,offset,(uint32_t)address);
+    mmio_write(base,offset+4,(uint32_t)(address>>32));
+}
+static void queue_setup(uintptr_t base,unsigned queue,struct guest_queue *q)
+{
+    g_memset(q,0,sizeof(*q));
+    mmio_write(base,0x30,queue);mmio_write(base,0x38,4);
+    mmio_address(base,0x80,(uintptr_t)q->desc);
+    mmio_address(base,0x90,(uintptr_t)q->avail);
+    mmio_address(base,0xa0,(uintptr_t)q->used);
+    mmio_write(base,0x44,1);
+}
+static bool device_init(uintptr_t base,unsigned id,unsigned low)
+{
+    if (mmio_read(base,0)!=0x74726976 || mmio_read(base,4)!=2 || mmio_read(base,8)!=id) { return false; }
+    mmio_write(base,0x70,0);mmio_write(base,0x70,3);
+    mmio_write(base,0x24,0);mmio_write(base,0x20,low);
+    mmio_write(base,0x24,1);mmio_write(base,0x20,1);mmio_write(base,0x70,11);
+    return mmio_read(base,0x70)==11;
+}
+static void device_test(void)
+{
+    const uintptr_t blk=0xa000000,con=0xa000200;
+    if (!device_init(blk,2,32) || mmio_read(blk,0x100)!=1 || !device_init(con,3,0)) { g_puts("FAIL: RV64 device discovery\n");return; }
+    queue_setup(blk,0,&block_queue);mmio_write(blk,0x70,15);
+    disk_status=255;
+    block_queue.desc[0]=(struct guest_desc){(uintptr_t)&disk_request,16,1,1};
+    block_queue.desc[1]=(struct guest_desc){(uintptr_t)disk_data,512,3,2};
+    block_queue.desc[2]=(struct guest_desc){(uintptr_t)&disk_status,1,2,0};
+    block_queue.avail[2]=0;block_queue.avail[1]=1;
+    mmio_write(blk,0x50,0);
+    if (block_queue.used[0]>>16!=1 || disk_status || disk_data[0]!=0x5a || disk_data[511]!=0x5a || !(mmio_read(blk,0x60)&1)) {
+        g_puts("FAIL: RV64 VirtIO block read\n");return;
+    }
+    mmio_write(blk,0x64,1);disk_request.type=1;disk_status=255;
+    block_queue.desc[1].flags=1;block_queue.avail[3]=0;block_queue.avail[1]=2;
+    mmio_write(blk,0x50,0);
+    if (block_queue.used[0]>>16!=2 || disk_status!=1) { g_puts("FAIL: RV64 VirtIO read-only disk\n");return; }
+    block_queue.desc[0].next=0;block_queue.avail[4]=0;block_queue.avail[1]=3;
+    mmio_write(blk,0x50,0);
+    if (!(mmio_read(blk,0x70)&64) || (block_queue.used[0]>>16)!=2) { g_puts("FAIL: RV64 VirtIO malformed chain\n");return; }
+    g_puts("PASS: RV64 VirtIO block read and write rejection.\n");
+    queue_setup(con,0,&console_rx);queue_setup(con,1,&console_tx);mmio_write(con,0x70,15);
+    console_tx.desc[0]=(struct guest_desc){(uintptr_t)console_text,sizeof(console_text)-1,0,0};
+    console_tx.avail[1]=1;
+    mmio_write(con,0x50,1);
+    if (console_tx.used[0]>>16!=1) { g_puts("FAIL: RV64 VirtIO console queue\n");return; }
+    console_rx.desc[0]=(struct guest_desc){(uintptr_t)console_input,3,2,0};
+    console_rx.avail[1]=1;mmio_write(con,0x50,0);
+    g_puts("RV64 VirtIO console RX ready.\n");
+    while (!(console_rx.used[0]>>16)) {}
+    if (console_input[0]!='x' || console_input[1]!='y' || console_input[2]!='z') { g_puts("FAIL: RV64 VirtIO console RX\n");return; }
+    g_puts("PASS: RV64 VirtIO console RX.\n");
+}
+
+static void device_restore_test(void)
+{
+    const uintptr_t blk=0xa000000,con=0xa000200;
+    if (!(mmio_read(blk,0x70)&64) || mmio_read(con,0x70)!=15 ||
+        console_rx.used[0]>>16!=1 || console_tx.used[0]>>16!=1) {
+        g_puts("FAIL: RV64 VirtIO checkpoint queues\n");return;
+    }
+    if (!device_init(blk,2,32)) { g_puts("FAIL: RV64 VirtIO block reset\n");return; }
+    queue_setup(blk,0,&block_queue);mmio_write(blk,0x70,15);
+    disk_request.type=0;disk_status=255;disk_data[0]=0;
+    block_queue.desc[0]=(struct guest_desc){(uintptr_t)&disk_request,16,1,1};
+    block_queue.desc[1]=(struct guest_desc){(uintptr_t)disk_data,512,3,2};
+    block_queue.desc[2]=(struct guest_desc){(uintptr_t)&disk_status,1,2,0};
+    block_queue.avail[1]=1;mmio_write(blk,0x50,0);
+    if ((block_queue.used[0]>>16)!=1 || disk_status || disk_data[0]!=0x5a || disk_data[511]!=0x5a) {
+        g_puts("FAIL: RV64 VirtIO restored disk\n");return;
+    }
+    g_puts("PASS: RV64 VirtIO queue state and immutable disk restored.\n");
 }
 
 static void setup_vu_tables(void)
@@ -262,6 +389,10 @@ void guest_main(void)
                 run_vu_task(true,arg);
             } else if (g_same(line,"timer")) { timer_cmd(); }
             else if (g_same(line,"cpusmp")) { cpusmp_cmd(); }
+            else if (g_same(line,"fourstart")) { four_start(); }
+            else if (g_same(line,"fourfinish")) { four_finish(); }
+            else if (g_same(line,"devices")) { device_test(); }
+            else if (g_same(line,"devicescheck")) { device_restore_test(); }
             else if (g_same(line,"fault")) {
                 (void)*(volatile uint64_t *)(uintptr_t)0x80100000ULL;
             } else { g_puts("el0 | vu TEXT | timer | cpusmp | fault | quit\n"); }

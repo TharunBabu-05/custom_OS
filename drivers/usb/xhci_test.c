@@ -148,7 +148,7 @@ static enum xhci_test_result run(const struct xhci_test_io *io,struct xhci_test_
     struct xhci_snapshot snapshot;
     if (xhci_observe(&io->observer,&snapshot)!=USB_PROBE_OK || !snapshot.address64 ||
         !(snapshot.page_sizes&1) || (snapshot.command&2)) { return XHCI_TEST_LAYOUT; }
-    if (accessory && (!accessory->port || accessory->port>snapshot.ports ||
+    if (accessory && !accessory->persistent && (!accessory->port || accessory->port>snapshot.ports ||
         snapshot.port[accessory->port-1].protocol_major!=2 || !(snapshot.port[accessory->port-1].status&1))) {
         return XHCI_TEST_UNSUPPORTED;
     }
@@ -246,6 +246,7 @@ static enum xhci_test_result run(const struct xhci_test_io *io,struct xhci_test_
     }
     if (r==XHCI_TEST_OK && info) { r=xhci_enumerate(io,m,s,&snapshot,&consumed,info,storage,accessory); }
     if (r==XHCI_TEST_OK && storage) { s->phase=XHCI_STORAGE_READY; return r; }
+    if (r==XHCI_TEST_OK && accessory && accessory->persistent) { s->phase=XHCI_DONE;return r; }
 stop:
     /* The caller must retain DMA memory if halt cannot be verified. */
     if (r==XHCI_TEST_OK) { s->phase=XHCI_STOP; }
@@ -281,6 +282,12 @@ enum xhci_test_result xhci_storage_start(const struct xhci_test_io *io,struct xh
 {
     if (!info || !storage) { return XHCI_TEST_ARGUMENT; }
     *info=(struct usb_device_info){0}; return run(io,m,s,info,storage,NULL,NULL);
+}
+enum xhci_test_result xhci_keyboard_start(const struct xhci_test_io *io,struct xhci_test_memory *m,struct xhci_test_state *s)
+{
+    const struct xhci_accessory keyboard={.keyboard=true,.persistent=true};
+    struct usb_device_info info={0};
+    return run(io,m,s,&info,NULL,&keyboard,NULL);
 }
 const char *xhci_test_error(enum xhci_test_result r)
 {

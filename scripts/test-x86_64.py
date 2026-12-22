@@ -186,12 +186,12 @@ def net_socket_echo(connection):
                     tcp_done = True
 
 
-def boot(image, disk, check="readonly", firmware=(), *, intel=False):
+def boot(image, disk, check="readonly", firmware=(), *, intel=False, usb_keyboard=False):
     with socket.socket() as network:
         network.bind(("127.0.0.1", 0))
         network.listen(1)
         network.settimeout(30)
-        boot_with_network(image, disk, network, check, firmware, intel)
+        boot_with_network(image, disk, network, check, firmware, intel, usb_keyboard)
 
 
 def qmp_request(channel, command, arguments=None):
@@ -205,12 +205,12 @@ def qmp_request(channel, command, arguments=None):
             return response["return"]
 
 
-def boot_with_network(image, disk, network, check, firmware, intel=False):
+def boot_with_network(image, disk, network, check, firmware, intel=False, usb_keyboard=False):
     qemu = ROOT / ".dist/qemu/qemu-system-x86_64.exe"
     console = runpy.run_path(str(Path(__file__).with_name("test-qemu-diagnostics.py")))["Console"]
     entropy_test = check == "readonly" and not intel
     command = [
-        qemu, "-machine", "pc,accel=tcg", "-cpu", "qemu64,+rdrand" if entropy_test else "qemu64", "-smp", "4", "-m", "256" if firmware else "128",
+        qemu, "-machine", "pc,accel=tcg,i8042=off" if usb_keyboard else "pc,accel=tcg", "-cpu", "qemu64,+rdrand" if entropy_test else "qemu64", "-smp", "4", "-m", "256" if firmware else "128",
         "-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot",
         "-drive", f"file={disk},if=none,format=raw,id=boot,readonly={'on' if check in ('readonly', 'v7-readonly') else 'off'}",
         "-device", "virtio-blk-pci,drive=boot,disable-modern=on,vectors=0",
@@ -220,6 +220,8 @@ def boot_with_network(image, disk, network, check, firmware, intel=False):
         "-device", "isa-debug-exit,iobase=0xf4,iosize=4",
     ]
     command += list(firmware) if firmware else ["-kernel", image]
+    if usb_keyboard:
+        command += ["-device", "qemu-xhci,id=xhci,p3=0", "-device", "usb-kbd,bus=xhci.0,port=1"]
     monitor_port = None
     if firmware or intel:
         with socket.socket() as reservation:
@@ -239,6 +241,7 @@ def boot_with_network(image, disk, network, check, firmware, intel=False):
                            "AP workers handled IPI-dispatched jobs",
                            "shared buddy PMM, slab heap, and RAMFS",
                            "cross-CPU LAPIC IPI TLB shootdown updated AP translations",
+                           *(("xHCI keyboard controller initialized",) if usb_keyboard else ()),
                            "VirtIO block and shared FAT32 mounted",
                            "persistent /data: " + mode,
                            ("e1000" if intel else "VirtIO-net") + " ready at 192.0.2.2/24",
@@ -274,10 +277,12 @@ def boot_with_network(image, disk, network, check, firmware, intel=False):
                         for key in ("e", "c", "h", "o", "spc", "k", "b", "d", "ret"):
                             qmp_request(channel, "human-monitor-command", {"command-line": f"sendkey {key}"})
                             time.sleep(0.16)
+                if usb_keyboard:
+                    guest.wait("PASS: x86_64 USB HID keyboard report reached the console.", 15)
                 guest.wait("echo kbd", 15)
                 if guest.wait("kbd", 15) != "kbd":
                     raise RuntimeError("Unexpected keyboard input")
-                print("PASS: UEFI PS/2 keyboard input reached the shell.")
+                print("PASS: UEFI USB keyboard input reached the shell." if usb_keyboard else "PASS: UEFI PS/2 keyboard input reached the shell.")
             guest.check("echo x86-shell-ok", "echo x86-shell-ok", 45)
             if guest.wait("x86-shell-ok", 45) != "x86-shell-ok":
                 raise RuntimeError("Unexpected shell echo output")
@@ -299,10 +304,13 @@ def boot_with_network(image, disk, network, check, firmware, intel=False):
                     print("PASS: x86_64 hardware-entropy PIE and library placement varied across launches.")
                 else:
                     print("x86_64 RDRAND unavailable in this QEMU CPU profile; fixed layout exercised.")
-            print(guest.check("run /boot/FORKCHK.ELF", "PASS: x86_64 fork resumed a child", 45))
+            print(guest.check("run /boot/FORKCHK.ELF", "PASS: x86_64 PID namespace IDs, nested visibility and teardown.", 45))
+            print(guest.wait("PASS: x86_64 fork resumed a child", 45))
             print(guest.wait("PASS: x86_64 exec replaced a child image", 45))
             guest.wait("child exit=0", 45)
             print(guest.check("run /boot/X86SMP.ELF", "PASS: x86_64 weighted scheduling quantum and validation.", 45))
+            print(guest.wait("PASS: x86_64 EDF admission, CPU pinning, budget throttle and release.", 45))
+            print(guest.wait("PASS: x86_64 cpuset restriction and descendant inheritance.", 45))
             print(guest.wait("PASS: x86_64 AP preemptive Ring 3 scheduling and cross-CPU TLB shootdown verified.", 45))
             guest.wait("child exit=0", 45)
             if check in ("readonly", "write", "v7-write", "uefi"):
@@ -424,6 +432,8 @@ if __name__ == "__main__":
             shutil.copyfile(disk, scratch)
             boot(args.image, scratch, "uefi", firmware)
             boot(args.image, scratch, "uefi-reopen", firmware)
+            shutil.copyfile(disk, scratch)
+            boot(args.image, scratch, "uefi", firmware, usb_keyboard=True)
     if args.archive:
         tools["archive_image"](args.archive, [args.image, disk, v7_disk, args.efi, args.image.with_name("kernel.elf"),
                                              args.image.with_name("libuos.a"), *args.apps, *args.library])

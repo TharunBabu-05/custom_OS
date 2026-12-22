@@ -334,20 +334,33 @@ static int64_t event_wait_call(struct process *p,struct x86_frame *frame,bool *s
     return 0;
 }
 
+static bool schedule_descendant(struct process *peer,struct process *root)
+{
+    for (unsigned i=0;peer && i<PROCESS_SLOTS;++i) {
+        if (peer==root) { return true; }
+        peer=peer->parent_pid ? x86_find_process_locked(peer->parent_pid) : NULL;
+    }
+    return false;
+}
+
 static int64_t sched_control_call(struct process *p,struct x86_frame *frame,bool *need_resched)
 {
     uint64_t action=frame->rdi,pid=frame->rsi,arg=frame->rdx;
     unsigned online=x86_cpu_online_mask();
+    struct uos_deadline_schedule request;
+    if (action==UOS_SCHED_DEADLINE && !x86_copy_from_user(p->mm,&request,arg,sizeof(request))) { return UOS_EFAULT; }
     struct x86_lock_guard sg=x86_lock(&x86_sched_lock);
-    struct process *target=!pid ? p : x86_find_process_locked(pid);
+    struct process *target=!pid || pid==x86_visible_pid(p) ? p : x86_find_child_locked(p,pid);
     if (!target || (target!=p && target->parent_pid!=p->pid)) {
         x86_unlock(sg);return UOS_ECHILD;
     }
     if (action==UOS_SCHED_CPU_GET) {
         struct uos_cpu_schedule info={
-            .affinity=target->affinity,.cpuset=online,.online=online,.cpu=target->last_cpu,
+            .affinity=target->affinity,.cpuset=target->cpuset,.online=online,.cpu=target->last_cpu,
             .base_priority=x86_quantum(target),.effective_priority=x86_quantum(target),
-            .deadline_cpu=x86_cpu_count(),.visited=target->visited_mask
+            .deadline_cpu=target->edf.period ? target->edf.cpu : X86_CPU_STATS_MAX,
+            .releases=target->edf.releases,.throttles=target->edf.throttles,.misses=target->edf.misses,
+            .visited=target->visited_mask
         };
         x86_unlock(sg);
         return x86_copy_to_user(p->mm,arg,&info,sizeof(info)) ? 0 : UOS_EFAULT;
@@ -357,11 +370,62 @@ static int64_t sched_control_call(struct process *p,struct x86_frame *frame,bool
         if (arg && arg!=UOS_SCHED_LOW && arg!=UOS_SCHED_NORMAL && arg!=UOS_SCHED_HIGH) {
             x86_unlock(sg);return UOS_ERROR;
         }
+        if (target->edf.period) { target->edf_rejoin=target->edf.release; }
+        target->edf=(struct edf_task){0};
         if (arg) { target->quantum_ticks=(unsigned)arg;target->slice_left=0; }
+        if (target->state==PROC_RUNNABLE) { x86_wakeup_idle_cpu_locked(target->affinity); }
+        x86_unlock(sg);return 0;
+    }
+    if (action==UOS_SCHED_DEADLINE) {
+        uint64_t now=x86_now_ticks()*10000;
+        struct edf_task candidate;
+        if (target->state==PROC_ZOMBIE) { x86_unlock(sg);return UOS_ECHILD; }
+        if (target->edf.period || now<target->edf_rejoin) { x86_unlock(sg);return UOS_EBUSY; }
+        /* LAPIC scheduling runs at 100 Hz. Require tick-aligned reservations. */
+        if (request.reserved || request.runtime_us%10000 || request.deadline_us%10000 || request.period_us%10000 ||
+            !edf_prepare(&candidate,now,1000000,request.runtime_us,request.deadline_us,request.period_us)) {
+            x86_unlock(sg);return UOS_ERROR;
+        }
+        unsigned used[X86_CPU_STATS_MAX]={0};
+        for (unsigned i=0;i<PROCESS_SLOTS;++i) {
+            struct process *peer=&x86_processes[i];
+            if (peer->state!=PROC_FREE && peer->state!=PROC_ZOMBIE && peer->edf.period) { used[peer->edf.cpu]+=peer->edf.density; }
+        }
+        unsigned cpu=X86_CPU_STATS_MAX;
+        for (unsigned i=0;i<X86_CPU_STATS_MAX;++i) {
+            if ((online&target->affinity&(1u<<i)) && used[i]+candidate.density<=EDF_BANDWIDTH_LIMIT &&
+                (cpu==X86_CPU_STATS_MAX || used[i]<used[cpu])) { cpu=i; }
+        }
+        if (cpu==X86_CPU_STATS_MAX) { x86_unlock(sg);return UOS_EBUSY; }
+        candidate.cpu=cpu;
+        target->edf=candidate;
+        if (target==p && cpu!=x86_this_cpu()->slot) { *need_resched=true; }
+        else if (target->state==PROC_RUNNING && target->last_cpu!=cpu) { x86_resched_cpu(target->last_cpu); }
+        x86_wakeup_idle_cpu_locked(1u<<cpu);
+        x86_unlock(sg);return 0;
+    }
+    if (action==UOS_SCHED_CPUSET) {
+        if (!arg || (arg&~online)) { x86_unlock(sg);return UOS_ERROR; }
+        if (arg&~target->cpuset) { x86_unlock(sg);return UOS_EACCES; }
+        for (unsigned i=0;i<PROCESS_SLOTS;++i) {
+            struct process *peer=&x86_processes[i];
+            if (peer->state==PROC_FREE || peer->state==PROC_RESERVED || peer->state==PROC_ZOMBIE || !schedule_descendant(peer,target)) { continue; }
+            if (!(peer->affinity&arg) || (peer->edf.period && !(arg&(1u<<peer->edf.cpu)))) { x86_unlock(sg);return UOS_EBUSY; }
+        }
+        for (unsigned i=0;i<PROCESS_SLOTS;++i) {
+            struct process *peer=&x86_processes[i];
+            if (peer->state==PROC_FREE || peer->state==PROC_RESERVED || peer->state==PROC_ZOMBIE || !schedule_descendant(peer,target)) { continue; }
+            peer->affinity&=(uint32_t)arg;peer->cpuset&=(uint32_t)arg;
+            if (peer==p && !(peer->affinity&(1u<<x86_this_cpu()->slot))) { *need_resched=true; }
+            else if (peer->state==PROC_RUNNING && !(peer->affinity&(1u<<peer->last_cpu))) { x86_resched_cpu(peer->last_cpu); }
+            x86_wakeup_idle_cpu_locked(peer->affinity);
+        }
         x86_unlock(sg);return 0;
     }
     if (action==UOS_SCHED_AFFINITY) {
         if (!arg || (arg&~online)) { x86_unlock(sg);return UOS_ERROR; }
+        if (arg&~target->cpuset) { x86_unlock(sg);return UOS_EACCES; }
+        if (target->edf.period && !(arg&(1u<<target->edf.cpu))) { x86_unlock(sg);return UOS_EBUSY; }
         target->affinity=(uint32_t)arg;
         if (target==p && !(target->affinity&(1u<<x86_this_cpu()->slot))) {
             *need_resched=true;
@@ -381,7 +445,7 @@ static int64_t sched_control_call(struct process *p,struct x86_frame *frame,bool
 static int64_t scheduler_ticks(struct process *p,uint64_t pid,uint64_t argument,bool set)
 {
     struct x86_lock_guard guard=x86_lock(&x86_sched_lock);
-    struct process *target=pid ? x86_find_process_locked(pid) : p;
+    struct process *target=pid ? x86_find_child_locked(p,pid) : p;
     if (!target || (pid && target->parent_pid!=p->pid) ||
         (set && (!pid || target->state==PROC_ZOMBIE))) { x86_unlock(guard);return UOS_ECHILD; }
     if (set) {
@@ -391,7 +455,7 @@ static int64_t scheduler_ticks(struct process *p,uint64_t pid,uint64_t argument,
         target->quantum_ticks=(unsigned)argument;target->slice_left=0;
         x86_unlock(guard);return 0;
     }
-    struct uos_sched_info info={.pid=target->pid,.user_ticks=target->user_ticks,
+    struct uos_sched_info info={.pid=pid ? target->parent_view_pid : x86_visible_pid(target),.user_ticks=target->user_ticks,
         .ready_ticks=target->ready_ticks,.quantum_ticks=x86_quantum(target)};
     x86_unlock(guard);
     return x86_copy_to_user(p->mm,argument,&info,sizeof(info)) ? 0 : UOS_EFAULT;
@@ -481,7 +545,10 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
     case UOS_SYS_PIPE_RUN:case UOS_SYS_PIPE_APPEND:case UOS_SYS_PIPE_CHAIN:
         return x86_start_pipeline(p,frame,switched);
     case UOS_SYS_FORK:case UOS_SYS_SPAWN:case UOS_SYS_SPAWN_EX:
-        return x86_start_child(p,frame,number==UOS_SYS_FORK);
+        return x86_start_child(p,frame,number==UOS_SYS_FORK,false);
+    case UOS_SYS_CLONE:
+        if (a || b || c || frame->r10 || frame->r8!=UOS_CLONE_NEWPID || frame->r9) { return UOS_ERROR; }
+        return x86_start_child(p,frame,true,true);
     case UOS_SYS_EXEC:
         return x86_replace_process(p,frame);
     case UOS_SYS_WAIT:
@@ -494,7 +561,7 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
         return x86_block_wait_locked(p,frame,a,true,switched);
     case UOS_SYS_GETPID:
     case UOS_SYS_GETTID:
-        return (int64_t)p->pid;
+        return (int64_t)x86_visible_pid(p);
     case UOS_SYS_YIELD:
         frame->rax=0;
         x86_yield_to_scheduler(p,frame,switched);
@@ -516,13 +583,13 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
     case UOS_SYS_CHILD_POLL: {
         struct uos_child_info info={0};
         struct x86_lock_guard sg=x86_lock(&x86_sched_lock);
-        struct process *child=x86_find_process_locked(a);
+        struct process *child=x86_find_child_locked(p,a);
         if (!child || child->parent_pid!=p->pid || child->is_thread) { x86_unlock(sg);return UOS_ECHILD; }
-        info.pid=child->pid;
-        info.state=child->state==PROC_ZOMBIE ? UOS_PROCESS_EXITED :
+        info.pid=child->parent_view_pid;
+        info.state=child->state==PROC_ZOMBIE && !child->namespace_closing ? UOS_PROCESS_EXITED :
                     child->record_until ? UOS_PROCESS_FILE_LOCK_WAIT :
                     child->state==PROC_RUNNING ? UOS_PROCESS_RUNNING : UOS_PROCESS_READY;
-        info.finished=child->state==PROC_ZOMBIE ? 1 : 0;
+        info.finished=child->state==PROC_ZOMBIE && !child->namespace_closing ? 1 : 0;
         info.exit_code=(int32_t)child->exit_status;
         x86_unlock(sg);
         return x86_copy_to_user(p->mm,b,&info,sizeof(info)) ? 0 : UOS_EFAULT;
@@ -530,7 +597,7 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
     case UOS_SYS_SIGNAL_SEND: {
         if (b!=UOS_SIGUSR1) { return UOS_ERROR; }
         struct x86_lock_guard guard=x86_lock(&x86_sched_lock);
-        struct process *child=x86_find_process_locked(a);
+        struct process *child=x86_find_child_locked(p,a);
         int64_t result=UOS_ECHILD;
         if (child && child->parent_pid==p->pid && child->state!=PROC_ZOMBIE) {
             result=UOS_ERROR;
@@ -541,7 +608,7 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
     }
     case UOS_SYS_CHILD_CANCEL: {
         struct x86_lock_guard sg=x86_lock(&x86_sched_lock);
-        struct process *child=x86_find_process_locked(a);
+        struct process *child=x86_find_child_locked(p,a);
         if (!child || child->parent_pid!=p->pid) { x86_unlock(sg);return UOS_ECHILD; }
         if (child->state!=PROC_ZOMBIE) {
             child->cancel_pending=true;
@@ -554,17 +621,18 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
         struct uos_fault_info info={0};
         struct uos_child_core core;
         struct x86_lock_guard sg=x86_lock(&x86_sched_lock);
-        struct process *child=x86_find_process_locked(a);
+        struct process *child=x86_find_child_locked(p,a);
         if (!child || child->parent_pid!=p->pid || child->is_thread) { x86_unlock(sg);return UOS_ECHILD; }
-        if (child->state!=PROC_ZOMBIE) { x86_unlock(sg);return number==UOS_SYS_CHILD_CORE ? UOS_EAGAIN : UOS_ECHILD; }
+        if (child->state!=PROC_ZOMBIE || child->namespace_closing) { x86_unlock(sg);return number==UOS_SYS_CHILD_CORE ? UOS_EAGAIN : UOS_ECHILD; }
         if (number==UOS_SYS_CHILD_CORE) {
             if (c!=sizeof(core) || frame->r10) { x86_unlock(sg);return UOS_ERROR; }
             if (!child->core.version) { x86_unlock(sg);return UOS_ENOENT; }
             core=child->core;
+            core.fault.pid=child->parent_view_pid;
             x86_unlock(sg);
             return x86_copy_to_user(p->mm,b,&core,sizeof(core)) ? 0 : UOS_EFAULT;
         }
-        info.pid=child->pid;
+        info.pid=child->parent_view_pid;
         info.reason=child->faulted ? UOS_STOP_FAULT : UOS_STOP_EXIT;
         info.code=(uint32_t)child->exit_status;
         if (child->faulted) {
@@ -776,6 +844,7 @@ void x86_dispatch(struct x86_frame *frame)
     struct process *p=cpu->active;
     if (!p) { x86_fault_detail("dispatch-no-active",frame,0); }
     if (frame->rflags&0x200u) { __asm__ volatile("sti":::"memory"); }
+    if (p->cancel_pending) { x86_terminate_current(frame,EXIT_CANCEL,false);return; }
     if (p->pipe_stage && x86_now_ticks()>=p->deadline_tick) {
         x86_terminate_current(frame,EXIT_TIMEOUT,false);
         return;
@@ -786,6 +855,7 @@ void x86_dispatch(struct x86_frame *frame)
     }
     bool switched=false;
     int64_t ret=syscall_dispatch(p,frame,&switched);
+    if (!switched && p->cancel_pending) { x86_terminate_current(frame,EXIT_CANCEL,false);return; }
     if (!switched) { frame->rax=(uint64_t)ret; }
     (void)x86_irq_save();
     p=cpu->active;

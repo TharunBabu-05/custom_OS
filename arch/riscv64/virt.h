@@ -4,8 +4,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-enum { RV_HARTS=2, RV_PAGE=4096 };
-enum { RV_A0=10,RV_A1,RV_A2,RV_A3,RV_A7=17,RV_SEPC=32,RV_SSTATUS=33 };
+enum { RV_HARTS=4, RV_PAGE=4096 };
+enum { RV_A0=10,RV_A1,RV_A2,RV_A3,RV_A4,RV_A5,RV_A7=17,RV_SEPC=32,RV_SSTATUS=33 };
 #ifndef RV_SSTATUS_SPP
 #define RV_SSTATUS_SPP 0x100
 #endif
@@ -59,6 +59,9 @@ void rv_plic_irq(unsigned hart);
 bool rv_uart_input(unsigned char *);
 void rv_smp_run(unsigned boot);
 bool rv_smp_ensure_worker(unsigned boot);
+bool rv_smp_ensure_hart(unsigned boot,unsigned hart);
+bool rv_smp_start_hart(unsigned hart,void (*fn)(void *),void *arg);
+void rv_smp_join_hart(unsigned hart);
 bool rv_smp_worker_start(void (*fn)(void *),void *arg);
 void rv_smp_worker_join(void);
 void rv_smp_worker_kick(void);

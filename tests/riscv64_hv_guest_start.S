@@ -29,7 +29,9 @@ _start:
 .globl rv_guest_sec_entry
 rv_guest_sec_entry:
     guest_gp
-    li sp,0x8000e000
+    li sp,0x80020000
+    slli t0,a0,13
+    add sp,sp,t0
     call guest_secondary_main
 1:  wfi
     j 1b

@@ -8,7 +8,7 @@ struct uos_hv_call;
 
 enum {
     RV_HV_VMS=2,
-    RV_HV_HARTS=2,
+    RV_HV_HARTS=4,
     RV_HV_CONSOLE_CAP=1024,
     RV_HV_EVENTS=16,
     RV_HV_MAX_PAGES=512

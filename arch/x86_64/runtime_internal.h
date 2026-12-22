@@ -28,6 +28,7 @@
 #include "pc_storage.h"
 #include "partition.h"
 #include "ps2_keyboard.h"
+#include "edf.h"
 
 #define USER_BASE APP_VA_BASE
 #define ARENA_BASE X86_ARENA_BASE
@@ -42,7 +43,7 @@ enum {
     PROCESS_SLOTS=12,MM_SLOTS=12,VM_REGION_MAX=16,DATA_HANDLES=8,
     JIT_MAX_PAGES=16,PI_MUTEX_LIMIT=16,
     COM=0x3f8,UART_IRQ=4,
-    EXIT_FAULT=125,EXIT_TIMEOUT=124,EXIT_CANCEL=143
+    EXIT_FAULT=125,EXIT_TIMEOUT=124,EXIT_CANCEL=143,X86_USB_PDPT_SLOT=6
 };
 
 enum proc_state { PROC_FREE=0,PROC_RUNNABLE,PROC_RUNNING,PROC_BLOCKED,PROC_ZOMBIE,PROC_RESERVED };
@@ -80,18 +81,23 @@ struct process {
     struct data_handle files[DATA_HANDLES];
     uint64_t tcp_fds[UOS_NUMBERED_FD_MAX-3];
     uint64_t pid,parent_pid,wait_pid,fs_base;
+    uint64_t local_pid,parent_view_pid,next_namespace_pid,namespace_owner;
+    unsigned namespace_mask;
+    bool namespace_root,namespace_closing;
     uint64_t thread_stack_base;
     uint32_t thread_stack_pages;
     uint64_t deadline_tick,event_until;
     uint64_t record_until;
     uint64_t user_ticks,ready_ticks;
+    struct edf_task edf;
+    uint64_t edf_rejoin;
     struct uos_child_core core;
     enum proc_state state;
     enum wait_kind wait_kind;
     unsigned pipe_stage,stream_input,stream_output,closed_streams;
     int stream_error;
     size_t pipe_wait_bytes;
-    uint32_t affinity,visited_mask,last_cpu,slice_left;
+    uint32_t affinity,cpuset,visited_mask,last_cpu,slice_left;
     unsigned quantum_ticks;
     unsigned exit_status;
     bool is_thread,cancel_pending,faulted,record_interrupted;
@@ -142,10 +148,15 @@ int64_t x86_data_io(struct process *p,const struct x86_frame *frame);
 void x86_uart_init(void);
 void x86_console_keyboard(bool present);
 bool x86_console_keyboard_present(void);
+bool x86_usb_keyboard_init(const struct x86_efi_handoff *);
+int x86_usb_keyboard_getc(void);
+void x86_usb_keyboard_shutdown(void);
 uint64_t x86_console_idle_count(void);
 void x86_poll_power_button(void);
 int64_t x86_readline(struct process *p,uint64_t pointer,uint64_t capacity);
 struct process *x86_find_process_locked(uint64_t pid);
+struct process *x86_find_child_locked(const struct process *,uint64_t);
+uint64_t x86_visible_pid(const struct process *);
 void x86_load_mm_cr3(const struct addr_space *mm);
 struct addr_space *x86_mm_alloc_new(void);
 void x86_mm_release(struct addr_space *mm);
@@ -164,12 +175,13 @@ int64_t x86_vm_protect_region(struct addr_space *mm,uint64_t base,uint64_t bytes
 bool x86_load_user(struct addr_space *mm,const struct app_args *args,struct app_args *args_out,struct x86_frame *frame);
 void x86_wakeup_idle_cpu_locked(unsigned mask);
 struct process *x86_pick_next_locked(unsigned cpu_slot);
+struct process *x86_deadline_next_locked(unsigned cpu_slot,uint64_t now);
 bool x86_switch_to_next_in_trap(struct x86_frame *frame);
 void x86_park_current_locked(struct process *p,struct x86_frame *frame,enum wait_kind wait,
                                 struct x86_lock_guard guard,bool *switched);
 void x86_stop_all_timers(void);
 void x86_terminate_current(struct x86_frame *frame,unsigned status,bool faulted);
-int64_t x86_start_child(struct process *active,const struct x86_frame *frame,bool fork);
+int64_t x86_start_child(struct process *active,const struct x86_frame *frame,bool fork,bool new_namespace);
 int64_t x86_create_thread(struct process *active,const struct x86_frame *frame);
 int64_t x86_replace_process(struct process *active,struct x86_frame *frame);
 int64_t x86_block_wait_locked(struct process *active,struct x86_frame *frame,

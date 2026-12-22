@@ -82,8 +82,16 @@ static void handle_timer_irq(struct x86_frame *frame)
         struct process *peer=&x86_processes[i];
         if (peer->state==PROC_RUNNABLE && (peer->affinity&(1u<<cpu->slot))) { ++peer->ready_ticks; }
     }
+    uint64_t now=t*10000;
     bool disallowed=!(p->affinity&(1u<<cpu->slot));
-    bool need_preempt=disallowed || !p->slice_left || --p->slice_left==0;
+    if (p->edf.period) {
+        edf_charge(&p->edf,10000);
+        edf_refresh(&p->edf,now,true);
+        disallowed|=p->edf.cpu!=cpu->slot || p->edf.closed || !p->edf.remaining;
+    }
+    struct process *urgent=x86_deadline_next_locked(cpu->slot,now);
+    bool earlier=urgent && (!p->edf.period || urgent->edf.deadline<p->edf.deadline || urgent->cancel_pending);
+    bool need_preempt=disallowed || earlier || (!p->edf.period && (!p->slice_left || --p->slice_left==0));
     if (need_preempt) {
         struct process *next=x86_pick_next_locked(cpu->slot);
         if (next) {
@@ -126,7 +134,7 @@ static void handle_resched_irq(struct x86_frame *frame)
     if ((frame->cs&3)!=3 || !cpu->active) { return; }
     struct process *p=cpu->active;
     if (p->cancel_pending) { x86_terminate_current(frame,EXIT_CANCEL,false);return; }
-    if (!(p->affinity&(1u<<cpu->slot))) {
+    if (!(p->affinity&(1u<<cpu->slot)) || (p->edf.period && p->edf.cpu!=cpu->slot)) {
         struct x86_lock_guard sg=x86_lock(&x86_sched_lock);
         p->frame=*frame;
         __asm__ volatile("fxsave64 %0":"=m"(p->fpu)::"memory");

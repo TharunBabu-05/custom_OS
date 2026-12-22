@@ -86,7 +86,7 @@ bool rv_user_check(void)
 {
     if (!tasks[0].exited || !tasks[1].exited || tasks[0].hart==tasks[1].hart ||
         tasks[0].status!=42 || tasks[1].status!=43) { return false; }
-    for (unsigned i=0;i<RV_HARTS;++i) {
+    for (unsigned i=0;i<2;++i) {
         if (tasks[i].stack[0]!='0'+i) { return false; }
     }
     tasks[0].fault_test=true;

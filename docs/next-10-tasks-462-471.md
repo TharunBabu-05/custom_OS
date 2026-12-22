@@ -11,10 +11,10 @@ The remaining acceptance work is tracked explicitly below.
 | 464 | Implemented. AArch64 lifecycle, descriptor and package entry-point files are each under 1,000 lines. Image staging, service supervision, polling, local socket passing, I/O rings, package catalogs and trust have focused modules. |
 | 465 | Implemented the worker-local credential query using the slice identity snapshot, user-pointer validation and syscall filtering. Existing worker-local stat, descriptor and pipe paths are retained. Worker-I/O, debug lock-order and scheduler checks passed. |
 | 466 | Implemented automatic worker startup for the supported serial-shell startup path, with `ouros.smp=off` as an opt-out. QEMU verifies both startup modes and shell teardown, including restored pages and handle counts. Physical Pi 5 startup acceptance remains pending. |
-| 467 | Pending. RV64 and x86-64 still require complete PID/mount namespaces, credential enforcement and VM grant/revoke ownership semantics. Cross-architecture NSCHK and POSIXCHK acceptance remains open. |
-| 468 | Partial. x86-64 supports entropy-based PIE and library placement using RDRAND when available, and weighted scheduling quanta with policy validation. XLIB and X86SMP passed. Shared run-queue integration, CPU-mask parity and EDF admission and preemption remain open. |
-| 469 | Partial. OVMF PC and Q35 verify the GOP geometry, shared framebuffer renderer, live console output and scroll readback. UEFI PS/2 keyboard input reaches the shell. USB keyboard support and physical PC acceptance remain open. |
-| 470 | Pending. RV64 H-extension guest checkpoint/restore, VirtIO block/console guest devices and concurrent four-hart guest scheduling still require implementation and acceptance. |
+| 467 | Partial. RV64 and x86-64 now implement `UOS_CLONE_NEWPID`, nested PID allocation and direct-child visibility. x86-64 cancels and reaps surviving namespace members before publishing the namespace root's exit. FORKCHK exercises nested IDs and teardown. Mount/root namespace resolution, uid/gid/file-mask isolation, namespaced IPC/local sockets, and VM grant/revoke remain open. Full NSCHK and POSIXCHK acceptance remains open. |
+| 468 | Implemented and QEMU-verified. x86-64 uses shared run-queue selection and EDF accounting, tick-aligned deadline reservations, admission control, budget throttling, periodic release, weighted scheduling and inherited CPU sets. XLIB and X86SMP verify PIE/library entropy, scheduler validation and preemption across Multiboot and UEFI. |
+| 469 | QEMU-verified. OVMF PC and Q35 verify GOP geometry, shared framebuffer renderer, live console output and scroll readback. PS/2 and the shared xHCI USB HID path each drive the shell, including a USB-only fixture with i8042 disabled. Physical PC acceptance remains pending. |
+| 470 | Implemented for the qualified RV64 guest profile. Four guest vCPUs run concurrently via SBI host workers. Versioned SHA-256 checkpoints persist guest RAM, VS registers, timers, console queues, virtual device state and an attached read-only disk image. A four-hart QEMU fixture saves active guest harts, restores after reboot, verifies VirtIO block read/write rejection and console TX/RX, rejects corrupted checkpoints, and checks filesystem integrity. The block image is bounded to 64 KiB, MMIO access currently supports 32-bit load/store instructions, and the interrupt status is polled. |
 | 471 | Implemented. `SYSTEM_STATS` with `UOS_STATS_ABI_CAPS` reports the running kernel architecture, ABI major/minor and feature list. The v7 feature reflects the mounted filesystem. SDK clients query the live report and retain fallback compatibility with older kernels. CONTRACT.ELF live capability checks passed on all three targets. |
 
 ## Local verification
@@ -26,6 +26,15 @@ The remaining acceptance work is tracked explicitly below.
 - Final AArch64 QEMU process-policy (Cortex-A53/A76), governance (single-core/SMP), unified poll, local sockets, POSIX runtime and package ecosystem checks passed after module extraction.
 - Extracted SDK live capability test on AArch64, RV64 and x86-64.
 - Local reports and UART captures are under `build/tasks462-471/`; the directory is generated locally.
+
+## Follow-up verification
+
+- Full `build-riscv64.ps1 -Test` exercises the normal two-hart and single-hart guests as well as the four-hart checkpoint, VirtIO and corruption-rejection fixture. The checkpoint UART logs are `build/riscv64-virt/rv64-checkpoint-{save,restore,reject}.log`.
+- `build-x86_64.ps1 -Test -TestIntel` checks the shared scheduler and PID namespace regressions and boots separate UEFI PS/2 and USB keyboard fixtures.
+- The shared USB host tests and AArch64 two-tier USB hub hotplug suite pass after the keyboard-controller changes. The final AArch64 handoff and Pi 5 kernel builds also pass.
+- The three-architecture shell, exec, fork, pipeline and persistence matrix passed again. Its existing fork check now requires the RV64 and x86-64 PID namespace markers. The local report is `build/tasks462-471/follow-up-matrix.md`.
+- The checkpoint restore fixture additionally verifies malformed VirtIO descriptor-chain rejection and device queue restoration, including unchanged attached disk bytes after the source file is replaced.
+- Syscall ABI v1.1, documentation synchronization and all 199 classified evidence captures pass.
 
 GitHub Actions qualification and physical hardware acceptance require their own
 successful runs. Keep the outstanding architecture features open until their

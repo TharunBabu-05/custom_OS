@@ -72,6 +72,11 @@ def run(arch, disk, work, results, *, kernel=None, v7=False):
         if arch == "x86_64":
             guest.app("run /boot/XLIB.ELF", "PASS: x86_64 dependent PIE libraries and private relocation state.")
         guest.app("run /boot/FORKCHK.ELF", r"^PASS: .*fork (?:context|resumed)")
+        if arch != "aarch64":
+            name = "RV64" if arch == "riscv64" else "x86_64"
+            marker = f"PASS: {name} PID namespace IDs, nested visibility and teardown."
+            if marker not in guest.lines:
+                raise RuntimeError(f"Missing {marker!r}. See {guest.log}")
         results["Fork"] = "PASS"
         guest.send("echo matrix-pipe | cat")
         guest.wait(r"^matrix-pipe$")

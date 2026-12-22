@@ -456,6 +456,17 @@ static unsigned finish(struct app *app,int status)
     return 1;
 }
 static int64_t pipe_chain(struct app *,const struct app_args *,unsigned,uint64_t,const struct uos_stdio *,bool);
+static uint64_t allocate_pid(struct app *parent)
+{ return parent->pid_namespace ? parent->pid_namespace->next_namespace_pid++ : next_pid++; }
+
+static uint64_t inherit_pid(struct app *parent,struct app *child,bool new_namespace)
+{
+    uint64_t visible=allocate_pid(parent);
+    child->pid_namespace=new_namespace ? child : parent->pid_namespace;
+    child->pid=new_namespace ? 1 : visible;
+    if (new_namespace) { child->next_namespace_pid=2; }
+    return visible;
+}
 int64_t rv_spawn(struct app *p,uint64_t args_va,uint64_t seconds,uint64_t io,uint64_t flags)
 {
     struct app_args args;
@@ -467,7 +478,7 @@ int64_t rv_spawn(struct app *p,uint64_t args_va,uint64_t seconds,uint64_t io,uin
         if (!rv_copy_from_user(p,&paths,io,sizeof(paths))) { return UOS_EFAULT; }
         int64_t result=pipe_chain(p,&args,1,seconds,&paths,(flags&UOS_SPAWN_STDOUT_APPEND)!=0);
         if (result<0) { return result; }
-        p->child_status=(int)result;p->child=next_pid++;
+        p->child_status=(int)result;p->child=allocate_pid(p);
         p->child_fault=(struct uos_child_core){0};
         return (int64_t)p->child;
     }
@@ -475,15 +486,16 @@ int64_t rv_spawn(struct app *p,uint64_t args_va,uint64_t seconds,uint64_t io,uin
     child->cwd=p->cwd;
     memcpy(child->data_cwd,p->data_cwd,sizeof(child->data_cwd));
     if (!load(child,&args)) { release(child);return UOS_ENOENT; }
+    uint64_t pid=inherit_pid(p,child,false);
     uint64_t deadline=rv_time()+seconds*timer_frequency();
     run_foreground(child,deadline<p->deadline ? deadline : p->deadline,NULL,false);
-    p->child_status=child->status;p->child=next_pid++;
+    p->child_status=child->status;p->child=pid;
     p->child_fault=child->fault;
     release(child);
     return (int64_t)p->child;
 }
 
-int64_t rv_fork_app(struct app *p,uint64_t *regs)
+int64_t rv_fork_app(struct app *p,uint64_t *regs,bool new_pid_namespace)
 {
     if (p->child || p->streaming || p==&rv_apps[DEPTH-1]) { return UOS_EBUSY; }
     struct app *child=p+1;
@@ -524,8 +536,9 @@ int64_t rv_fork_app(struct app *p,uint64_t *regs)
     uint64_t copy[32];
     memcpy(copy,regs,sizeof(copy));copy[RV_A0]=0;
     child->entry=regs[RV_SEPC];
+    uint64_t pid=inherit_pid(p,child,new_pid_namespace);
     run_foreground(child,p->deadline,copy,true);
-    p->child=next_pid++;
+    p->child=pid;
     if (child->finished) { p->child_status=child->status;p->child_fault=child->fault;release(child); }
     else { p->child_pending=true; }
     return (int64_t)p->child;
@@ -658,6 +671,7 @@ static int64_t pipe_chain(struct app *parent,const struct app_args *stages,unsig
         child->cwd=parent->cwd;
         memcpy(child->data_cwd,parent->data_cwd,sizeof(child->data_cwd));
         if (!load(child,&stages[ready])) { status=UOS_ENOENT;release(child);break; }
+        (void)inherit_pid(parent,child,false);
         child->streaming=true;
         child->reader=ready ? &rings[ready-1] : NULL;
         child->writer=ready+1<count ? &rings[ready] : NULL;
@@ -1044,6 +1058,7 @@ void rv_runtime_boot(const uint64_t *kernel_root,const struct platform_boot *han
     if (!platform_bringup(rv_print,&rv_platform_ops)) { rv_fail("RV64 platform checks"); }
     platform_memory_report(rv_print);
     if (!app_args_parse("/boot/SHELL.ELF",&args) || !load(rv_apps,&args)) { rv_fail("RV64 load SHELL.ELF"); }
+    rv_apps[0].pid=next_pid++;
     execute(rv_apps,UINT64_MAX,NULL);
     int result=rv_apps[0].status;
     release(rv_apps);
@@ -1063,7 +1078,7 @@ void rv_runtime_boot(const uint64_t *kernel_root,const struct platform_boot *han
     }
     if (worker_dispatches) { rv_print("PASS: RV64 foreground children ran on the secondary hart\n"); }
     if (pipeline_overlaps) { rv_print("PASS: RV64 pipeline user slices overlapped across harts\n"); }
-    if (preempted_harts==((1u<<RV_HARTS)-1)) { rv_print("PASS: RV64 timer preempted user execution on both harts\n"); }
+    if (preempted_harts==((1u<<owner_hart)|(1u<<rv_smp_worker_hart()))) { rv_print("PASS: RV64 timer preempted user execution on both harts\n"); }
     if (library_text_reuses && library_rodata_reuses) {
         rv_print("PASS: RV64 shared resident library pages and released all mappings\n");
     }

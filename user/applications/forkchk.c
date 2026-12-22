@@ -1,5 +1,6 @@
 #include "user.h"
 #if (defined(__riscv) && __riscv_xlen == 64) || defined(__x86_64__)
+#include "libc.h"
 static volatile unsigned initialized=17;
 static volatile unsigned zeroed;
 #if defined(__riscv)
@@ -38,6 +39,32 @@ static int rv_cow_check(void)
 }
 #endif
 
+static int pid_namespace_check(void)
+{
+    int64_t outside=uos_getpid();
+    if (outside<2) { return 1; }
+    int64_t child=uos_clone_namespace(UOS_CLONE_NEWPID,NULL);
+    if (child<0) { return 1; }
+    if (child) {
+        int result=(int)uos_wait((uint64_t)child);
+        if (result || uos_getpid()!=outside) { return 1; }
+        return 0;
+    }
+    if (uos_getpid()!=1 || uos_gettid()!=1 || uos_wait((uint64_t)outside)!=UOS_ECHILD) { exit(1); }
+    int64_t nested=uos_clone_namespace(UOS_CLONE_NEWPID,NULL);
+    if (!nested) { exit(uos_getpid()!=1 || uos_gettid()!=1); }
+    if (nested!=2 || uos_wait((uint64_t)nested)) { exit(2); }
+    nested=uos_fork();
+    if (!nested) { exit(uos_getpid()!=3 || uos_gettid()!=3); }
+    if (nested!=3 || uos_wait((uint64_t)nested)) { exit(3); }
+#if defined(__x86_64__)
+    nested=uos_fork();
+    if (!nested) { for (;;) { __asm__ volatile("pause"); } }
+    if (nested!=4) { exit(4); }
+#endif
+    exit(0);
+}
+
 int app_main(void)
 {
     volatile unsigned stack=23;
@@ -72,11 +99,15 @@ int app_main(void)
         return 6;
     }
     if (pid<0 || uos_wait((uint64_t)pid)!=71 || initialized!=17 || zeroed) { return 7; }
+    if (pid_namespace_check()) { uos_puts("FAIL: x86_64 PID namespace lifecycle\n");return 18; }
+    uos_puts("PASS: x86_64 PID namespace IDs, nested visibility and teardown.\n");
     uos_puts("PASS: x86_64 fork resumed a child with private stack and writable ELF data.\n");
     uos_puts("PASS: x86_64 exec replaced a child image and preserved the old image on failure.\n");
 #else
     int result=rv_cow_check();
     if (result) { return result; }
+    if (pid_namespace_check()) { uos_puts("FAIL: RV64 PID namespace lifecycle\n");return 18; }
+    uos_puts("PASS: RV64 PID namespace IDs, nested visibility and teardown.\n");
     uos_puts("PASS: RV64 fork resumed a child with private stack and writable ELF data.\n");
 #endif
     return 0;

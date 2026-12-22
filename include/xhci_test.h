@@ -66,7 +66,7 @@ struct usb_device_info {
     bool identified,mass_storage,configured,uas_advertised;
     struct usb_ecm_info ecm;
 };
-struct xhci_accessory { unsigned port; bool keyboard; };
+struct xhci_accessory { unsigned port; bool keyboard,persistent; };
 static inline bool xhci_storage_candidate(const struct usb_port_snapshot *port)
 {
     /* A low-speed device cannot have bulk endpoints. Speed can be zero before reset. */
@@ -94,6 +94,7 @@ enum xhci_test_result xhci_ring_irq_test(struct xhci_irq_probe *,struct xhci_tes
 enum xhci_test_result xhci_device_test(const struct xhci_test_io *io,struct xhci_test_memory *memory,struct xhci_test_state *state,struct usb_device_info *info);
 enum xhci_test_result xhci_enumerate(const struct xhci_test_io *io,struct xhci_test_memory *memory,struct xhci_test_state *state,const struct xhci_snapshot *snapshot,unsigned *event_cursor,struct usb_device_info *info,struct block_device *storage,const struct xhci_accessory *accessory);
 enum xhci_test_result xhci_accessory_test(const struct xhci_test_io *,struct xhci_test_memory *,struct xhci_test_state *,const struct xhci_accessory *);
+enum xhci_test_result xhci_keyboard_start(const struct xhci_test_io *,struct xhci_test_memory *,struct xhci_test_state *);
 enum xhci_test_result xhci_storage_start(const struct xhci_test_io *io,struct xhci_test_memory *memory,struct xhci_test_state *state,struct usb_device_info *info,struct block_device *storage);
 void xhci_storage_info(void);
 void xhci_device_inventory(void);

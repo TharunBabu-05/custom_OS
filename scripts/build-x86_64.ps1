@@ -79,8 +79,9 @@ try {
     }
     Native $clang ($flags+$link+@('-include',$sourceHeader,'-Wl,-T,linker/x86_64-virt.ld','arch/x86_64/boot.S','arch/x86_64/virt.c','arch/x86_64/process.c','arch/x86_64/syscall.c','arch/x86_64/irq.c','arch/x86_64/smp.c','arch/x86_64/console.c',
         'kernel/core/platform_boot.c','kernel/memory/pages.c','kernel/memory/map.c','kernel/memory/heap.c','filesystem/ramfs.c',
-        'drivers/display/simple_framebuffer.c','drivers/display/framebuffer_terminal.c',
-        'lib/memory.c','kernel/process/app_args.c','kernel/process/elf_app.c','kernel/process/byte_pipe.c',
+        'drivers/display/simple_framebuffer.c','drivers/display/framebuffer_terminal.c','arch/x86_64/usb_keyboard.c',
+        'drivers/usb/xhci_test.c','drivers/usb/xhci_observe.c','drivers/usb/xhci_enumerate.c','drivers/usb/usb_descriptors.c','drivers/storage/usb_bot.c','drivers/audio/media_audio.c',
+        'lib/memory.c','kernel/process/app_args.c','kernel/process/elf_app.c','kernel/process/byte_pipe.c','kernel/scheduler/edf.c','kernel/scheduler/run_queue.c',
           'filesystem/fat32.c','drivers/storage/partition.c','drivers/storage/block.c','arch/x86_64/virtio_pci.c','arch/x86_64/e1000.c',
         'arch/x86_64/pc_storage.c','drivers/storage/nvme_core.c','kernel/memory/acpi.c','drivers/input/ps2_keyboard.c',
         'network/ethernet_ipv4.c','network/udp.c','network/tcp.c','lib/crypto.c','filesystem/persist.c','filesystem/ourfs_v7.c','lib/sha256.c','lib/compress.c',
