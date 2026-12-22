@@ -112,7 +112,7 @@ try {
             "user/applications/$app.c" user/runtime/tcp_io.c user/runtime/udp_io.c user/runtime/text_io.c user/runtime/http_net.c user/runtime/tls_net.c `
             network/dns.c network/ipv6.c `
             lib/http1.c lib/http2.c lib/tls13_client.c lib/tls13_auth.c lib/tls13_keys.c lib/pinned_cert.c lib/ecdsa.c lib/p256.c `
-            lib/trust_time.c lib/aes.c lib/aes_gcm.c lib/sha256.c lib/crypto.c lib/rsa_verify.c lib/sha384.c lib/x25519.c $runtime -o $exe
+            lib/trust_time.c lib/aes.c lib/aes_gcm.c lib/chacha_aead.c lib/sha256.c lib/crypto.c lib/rsa_verify.c lib/sha384.c lib/x25519.c $runtime -o $exe
         if ($LASTEXITCODE) { throw "RV64 $app build failed" }
         $applications+=$exe
     }

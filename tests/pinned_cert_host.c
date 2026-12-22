@@ -7,6 +7,12 @@
 
 int main(void)
 {
+    assert(cert_dns_match("*.example.test",14,"WWW.example.test",16));
+    assert(!cert_dns_match("*.example.test",14,"example.test",12));
+    assert(!cert_dns_match("*.example.test",14,"a.b.example.test",16));
+    assert(!cert_dns_match("*.example.test",14,"xn--a.example.test",18));
+    assert(!cert_dns_match("*.test",6,"a.test",6));
+    assert(!cert_dns_match("a*.example.test",15,"abc.example.test",16));
     struct pinned_cert cert={0};unsigned char digest[32];
     assert(trust_parse_digest("7a2c46997c1c27ba1fb3fae02cc88759655c345eb3391e3220b1966a36cca467",digest));
     assert(pinned_cert_verify(cert_demo,sizeof(cert_demo),"demo.ouros.test",&cert)==CERT_OK);

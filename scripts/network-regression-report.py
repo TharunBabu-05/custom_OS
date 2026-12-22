@@ -10,10 +10,41 @@ import re
 import struct
 
 
+def pcapng(file):
+    """Read the bounded little-endian Ethernet capture format from UPCAP."""
+    section = file.read(28)
+    if len(section) != 28 or struct.unpack("<7I", section) != (
+            0x0a0d0d0a, 28, 0x1a2b3c4d, 1, 0xffffffff, 0xffffffff, 28):
+        raise ValueError("Unsupported PCAPng section")
+    interface = file.read(20)
+    if len(interface) != 20:
+        raise ValueError("Incomplete PCAPng interface")
+    kind, length, link, snaplen, end = struct.unpack("<5I", interface)
+    if (kind, length, link, end) != (1, 20, 1, 20) or not 1 <= snaplen <= 262144:
+        raise ValueError("Unsupported PCAPng interface")
+    while header := file.read(28):
+        if len(header) != 28:
+            raise ValueError("Incomplete PCAPng packet")
+        kind, total, index, high, low, captured, wire = struct.unpack("<7I", header)
+        padded = (captured + 3) & ~3
+        if kind != 6 or index or captured > min(snaplen, wire) or total != 32 + padded:
+            raise ValueError("Invalid PCAPng packet")
+        frame = file.read(padded)
+        end = file.read(4)
+        if len(frame) != padded or len(end) != 4 or struct.unpack("<I", end)[0] != total:
+            raise ValueError("Truncated PCAPng packet")
+        yield (high << 32) | low, frame[:captured]
+
+
 def pcap(path):
     formats = {b"\xd4\xc3\xb2\xa1": ("<", 1), b"\xa1\xb2\xc3\xd4": (">", 1),
                b"\x4d\x3c\xb2\xa1": ("<", 1000), b"\xa1\xb2\x3c\x4d": (">", 1000)}
     with path.open("rb") as file:
+        if file.read(4) == b"\x0a\x0d\x0d\x0a":
+            file.seek(0)
+            yield from pcapng(file)
+            return
+        file.seek(0)
         header = file.read(24)
         if len(header) != 24 or header[:4] not in formats:
             raise ValueError("Expected classic Ethernet PCAP")

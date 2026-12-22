@@ -1,6 +1,7 @@
 #include "tls13_client.h"
 #include "tls13_keys.h"
 #include "aes_gcm.h"
+#include "chacha_aead.h"
 #include "p256.h"
 #include "x25519.h"
 #include "crypto.h"
@@ -55,7 +56,7 @@ static size_t client_hello(unsigned char *out,const unsigned char random[64],
     enum alpn_offer http,
     const struct tls13_session *session,uint64_t now)
 {
-    static const unsigned char suites[]={0,4,0x13,1,0x13,2,1,0};
+    static const unsigned char suites[]={0,6,0x13,1,0x13,2,0x13,3,1,0};
     static const unsigned char extensions[]={
         0,43,0,3,2,3,4,                    /* supported_versions */
         0,10,0,6,0,4,0,29,0,23,            /* supported_groups */
@@ -128,7 +129,8 @@ static void record_header(struct record *record,unsigned type,unsigned version,s
 static bool traffic_keys(struct tls13_traffic *out,unsigned suite,const unsigned char *secret)
 {
     out->sequence=0;
-    out->key_bytes=suite==TLS13_AES_256_GCM_SHA384 ? 32 : 16;
+    out->chacha=suite==TLS13_CHACHA20_POLY1305_SHA256;
+    out->key_bytes=suite==TLS13_AES_128_GCM_SHA256 ? 16 : 32;
     return tls13_suite_expand(suite,secret,"key",NULL,0,out->key,out->key_bytes) &&
         tls13_suite_expand(suite,secret,"iv",NULL,0,out->iv,sizeof(out->iv));
 }
@@ -146,7 +148,9 @@ static bool unprotect(struct record *record,struct tls13_traffic *keys)
     unsigned char nonce[12],*payload=record->data+RECORD_HEADER;
     size_t bytes=record->size-TAG_BYTES;
     record_nonce(keys,nonce);
-    if (!aes_gcm_open(keys->key,keys->key_bytes,nonce,record->data,RECORD_HEADER,payload,bytes,payload+bytes)) {
+    bool valid=keys->chacha ? chacha_open(keys->key,nonce,record->data,RECORD_HEADER,payload,bytes,payload+bytes) :
+        aes_gcm_open(keys->key,keys->key_bytes,nonce,record->data,RECORD_HEADER,payload,bytes,payload+bytes);
+    if (!valid) {
         return false;
     }
     while (bytes && !payload[bytes-1]) { --bytes; }
@@ -166,8 +170,12 @@ static bool send_protected(const struct tls13_io *io,struct record *record,struc
     copy_bytes(payload,data,bytes);
     payload[bytes]=(unsigned char)type;
     record_nonce(keys,nonce);
-    return aes_gcm_seal(keys->key,keys->key_bytes,nonce,record->data,RECORD_HEADER,payload,bytes+1,payload+bytes+1) &&
-        io->write_all(io->context,record->data,RECORD_HEADER+encrypted);
+    if (keys->chacha) {
+        chacha_seal(keys->key,nonce,record->data,RECORD_HEADER,payload,bytes+1,payload+bytes+1);
+    } else if (!aes_gcm_seal(keys->key,keys->key_bytes,nonce,record->data,RECORD_HEADER,payload,bytes+1,payload+bytes+1)) {
+        return false;
+    }
+    return io->write_all(io->context,record->data,RECORD_HEADER+encrypted);
 }
 
 static enum tls13_client_result read_hello(const struct tls13_io *io,struct record *record,

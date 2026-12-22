@@ -343,7 +343,11 @@ static void net_poll_virtio(uint64_t now_ms)
             x86_virtio_net_stop();
             return;
         }
-        if (item.length>NET_HEADER) { net_receive(rx_bufs[id]+NET_HEADER,item.length-NET_HEADER,now_ms); }
+        /* The negotiated legacy feature set has no receive checksum or
+         * segmentation offload. Reject unexpected offload metadata. */
+        if (item.length>=NET_HEADER+14 && !rx_bufs[id][0] && !rx_bufs[id][1]) {
+            net_receive(rx_bufs[id]+NET_HEADER,item.length-NET_HEADER,now_ms);
+        }
         submit_desc(&receive,net_io,0,(uint16_t)id);
     }
 }

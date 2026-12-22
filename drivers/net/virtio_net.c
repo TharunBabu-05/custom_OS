@@ -219,7 +219,7 @@ static enum block_result poll(void *ctx)
         const unsigned char *original=p;
         size_t bytes=size>=NET_HEADER ? size-NET_HEADER : 0;
         uint64_t now=milliseconds(NULL);
-        if (bytes>=14 && !p[-12] && !p[-11] && firewall_ingress(UOS_FW_QEMU_PRIMARY,&p,&bytes,now)) {
+        if (bytes>=14 && bytes<=1514 && !p[-12] && !p[-11] && firewall_ingress(UOS_FW_QEMU_PRIMARY,&p,&bytes,now)) {
             ++received;
             struct link_datagram datagram;
             if (sockets && !net_equal(p+6,mac,6) && link_udp_read(p,bytes,&datagram)) {
@@ -856,7 +856,8 @@ bool qemu_network_command(const char *line)
         console_write(" udp_handles=");console_u64(udp_open_count());
         console_write(" dns=");console_write(dns_status_text(dns.status));
         console_write(" answer=");if (dns.type==DNS_AAAA) { print_ip6(dns.address); }else { print_ip(dns.address); }
-        console_write(" dns_sent=");console_u64(dns.sent);console_write(" ttl=");console_u64(dns.ttl);console_write("\n");
+        console_write(" dns_sent=");console_u64(dns.sent);console_write(" ttl=");console_u64(dns.ttl);
+        console_write(" CNAME_hops=");console_u64(dns.cnames);console_write("\n");
         if (ready) {
             console_write("IPv6 link-local=");print_ip6(ipv6.local.bytes);
             console_write(" global=");print_ip6(ipv6.global.bytes);

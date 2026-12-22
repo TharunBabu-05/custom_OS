@@ -21,9 +21,9 @@ static struct uos_firewall_info counters={.default_allow={1,1}};
 static uint64_t clock_ms;
 static bool deny_profile;
 
-enum { FRAGMENT_SLOTS=8,FRAME_LIMIT=1514,FRAGMENT_TIMEOUT=15000 };
+enum { FRAGMENT_SLOTS=16,FRAME_LIMIT=1514,FRAGMENT_TIMEOUT=15000 };
 struct fragments {
-    uint64_t expires;
+    uint64_t expires,touched;
     uint32_t id;
     unsigned interface,family,protocol;
     size_t header,next_field,received,high,total;
@@ -204,7 +204,7 @@ bool firewall_frame_on(unsigned interface,unsigned direction,const void *frame,s
     if (!wire || bytes<14 || direction<UOS_FW_IN || direction>UOS_FW_OUT) { return false; }
     unsigned type=net_be16(wire+12);
 #ifdef OUROS_KERNEL_TRACE
-    packet_capture_frame(direction,type,frame,bytes);
+    packet_capture_frame(interface,direction,type,frame,bytes);
     if (direction==UOS_FW_IN) { flight_rx(type,bytes); }
 #endif
     if (type!=0x0800 && type!=0x86dd) { return true; }
@@ -277,20 +277,31 @@ malformed:
     ++counters.dropped[direction-1];return false;
 }
 
+static bool fragment_matches(const struct fragments *s,unsigned interface,unsigned family,unsigned protocol,
+                             uint32_t id,const uint8_t *addresses,uint64_t now)
+{
+    return s->expires>now && s->interface==interface && s->family==family && s->id==id &&
+        (family==6 || s->protocol==protocol) && net_equal(s->addresses,addresses,family==4 ? 8 : 32);
+}
+
 static struct fragments *fragment_slot(unsigned interface,unsigned family,unsigned protocol,uint32_t id,
                                        const uint8_t *addresses,uint64_t now)
 {
-    struct fragments *free_slot=NULL;
+    struct fragments *free_slot=NULL,*oldest=NULL;
     size_t bytes=family==4 ? 8 : 32;
     for (unsigned i=0;i<FRAGMENT_SLOTS;++i) {
         struct fragments *s=&fragment_slots[i];
         if (s->expires<=now) { if (!free_slot) { free_slot=s; }continue; }
-        if (s->interface==interface && s->family==family && s->id==id &&
-            (family==6 || s->protocol==protocol) && net_equal(s->addresses,addresses,bytes)) { return s; }
+        if (fragment_matches(s,interface,family,protocol,id,addresses,now)) {
+            s->touched=now;return s;
+        }
+        /* Retain overlap rejection records for their original lifetime. */
+        if (!s->rejected && (!oldest || s->touched<oldest->touched)) { oldest=s; }
     }
+    if (!free_slot) { free_slot=oldest; }
     if (!free_slot) { return NULL; }
     uint64_t expires=now>UINT64_MAX-FRAGMENT_TIMEOUT ? UINT64_MAX : now+FRAGMENT_TIMEOUT;
-    *free_slot=(struct fragments){.expires=expires,.family=family,.interface=interface,.id=id,.protocol=protocol};
+    *free_slot=(struct fragments){.expires=expires,.touched=now,.family=family,.interface=interface,.id=id,.protocol=protocol};
     memcpy(free_slot->addresses,addresses,bytes);
     return free_slot;
 }
@@ -359,6 +370,11 @@ bool firewall_ingress(unsigned interface,const uint8_t **frame,size_t *bytes,uin
         if (net_ipv6_view(ip,*bytes-14,&v) && v.fragmented) {
             if (v.fragment_offset || v.more) { return reassemble(interface,frame,bytes,now,6,&v); }
             /* IPv6 atomic fragments must never collide with a queued ID. */
+            for (unsigned i=0;i<FRAGMENT_SLOTS;++i) {
+                if (fragment_matches(&fragment_slots[i],interface,6,v.protocol,v.fragment_id,ip+8,now)) {
+                    return false;
+                }
+            }
             size_t header=14+v.offset-8;
             if (header+v.bytes>FRAME_LIMIT || (v.protocol==58 &&
                 (v.bytes<8 || (ip[v.offset]>=133 && ip[v.offset]<=137)))) { return false; }

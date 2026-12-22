@@ -77,6 +77,34 @@ static bool names_match(struct der a,struct der b)
     for (size_t i=0;i<a.n;++i) { if (lower(a.p[i])!=lower(b.p[i])) { return false; } }
     return true;
 }
+/* Only a complete leftmost label may be wildcarded. Require two
+ * remaining DNS labels and match exactly one nonempty host label. */
+static bool dns_pattern(struct der pattern)
+{
+    if (dns(pattern)) { return true; }
+    if (pattern.n<5 || pattern.n>253 || pattern.p[0]!='*' || pattern.p[1]!='.') { return false; }
+    struct der suffix={pattern.p+2,pattern.n-2};
+    if (!dns(suffix)) { return false; }
+    for (size_t i=0;i<suffix.n;++i) { if (suffix.p[i]=='.') { return true; } }
+    return false;
+}
+static bool san_match(struct der pattern,struct der host)
+{
+    if (!dns_pattern(pattern) || !dns(host)) { return false; }
+    if (pattern.p[0]!='*') { return names_match(pattern,host); }
+    size_t label=0;
+    while (label<host.n && host.p[label]!='.') { ++label; }
+    if (!label || label==host.n) { return false; }
+    /* Do not wildcard-match an internationalized A-label. */
+    if (label>=4 && lower(host.p[0])=='x' && lower(host.p[1])=='n' &&
+        host.p[2]=='-' && host.p[3]=='-') { return false; }
+    return names_match((struct der){pattern.p+2,pattern.n-2},
+                       (struct der){host.p+label+1,host.n-label-1});
+}
+bool cert_dns_match(const void *pattern,size_t pattern_bytes,const void *host,size_t host_bytes)
+{
+    return pattern && host && san_match((struct der){pattern,pattern_bytes},(struct der){host,host_bytes});
+}
 static bool extensions(struct der in,struct der expected,bool *matches)
 {
     static const unsigned char server_auth[]={6,8,0x2b,6,1,5,5,7,3,1};
@@ -94,8 +122,8 @@ static bool extensions(struct der in,struct der expected,bool *matches)
             if (!single(body,0x30,&sequence) || !sequence.n) { return false; }
             while (sequence.n) {
                 struct der name;
-                if (!take(&sequence,0x82,&name) || !dns(name)) { return false; }
-                *matches|=names_match(name,expected);
+                if (!take(&sequence,0x82,&name) || !dns_pattern(name)) { return false; }
+                *matches|=san_match(name,expected);
             }
             bit=1;break;
         case 15:if (!exact(body,digital_signature,sizeof(digital_signature))) { return false; }bit=2;break;
@@ -218,8 +246,8 @@ static bool chain_extensions(struct der set,struct der name,bool ca,struct chain
             if (ca || !single(body,0x30,&value) || !value.n) { return false; }
             while (value.n) {
                 struct der item;
-                if (!take(&value,0x82,&item) || !dns(item)) { return false; }
-                matches|=names_match(item,name);
+                if (!take(&value,0x82,&item) || !dns_pattern(item)) { return false; }
+                matches|=san_match(item,name);
             }
             break;
         case 19: /* Basic constraints */

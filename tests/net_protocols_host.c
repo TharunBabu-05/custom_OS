@@ -205,13 +205,25 @@ static void fragment_tests(unsigned family)
     assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,31));
     n=udp_fragment(frame,family,3,16,false,payload,8);
     assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,32));
+    if (family==6) {
+        p=frame;n=udp_fragment(frame,family,4,0,true,payload,16);
+        assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,40));
+        n=udp_fragment(frame,family,4,0,false,payload,sizeof(payload));
+        assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,41));
+        n=udp_fragment(frame,family,4,16,false,payload,8);
+        assert(firewall_ingress(UOS_FW_QEMU,&p,&n,42));
+        p=frame;
+    }
     firewall_clear();assert(firewall_policy(UOS_FW_IN,false));allow.interface=UOS_FW_QEMU;assert(firewall_add(&allow));
-    for (unsigned id=10;id<=18;++id) {
+    for (unsigned id=10;id<=26;++id) {
         n=udp_fragment(frame,family,id,0,true,payload,16);
         assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,100));
     }
-    n=udp_fragment(frame,family,18,16,false,payload,8);
-    assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,101));
+    n=udp_fragment(frame,family,26,16,false,payload,8);
+    assert(firewall_ingress(UOS_FW_QEMU,&p,&n,101));
+    p=frame;
+    n=udp_fragment(frame,family,10,16,false,payload,8);
+    assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,102));
     n=udp_fragment(frame,family,18,16,false,payload,8);
     assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,15100));
     n=udp_fragment(frame,family,18,0,true,payload,16);

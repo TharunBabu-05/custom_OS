@@ -14,7 +14,7 @@ void tls13_hash(const void *data,size_t bytes,unsigned char digest[32])
 size_t tls13_hash_size(unsigned suite)
 {
     switch (suite) {
-    case TLS13_AES_128_GCM_SHA256:return 32;
+    case TLS13_AES_128_GCM_SHA256:case TLS13_CHACHA20_POLY1305_SHA256:return 32;
     case TLS13_AES_256_GCM_SHA384:return 48;
     default:return 0;
     }
@@ -25,7 +25,7 @@ void tls13_suite_hash(unsigned suite,const void *data,size_t bytes,unsigned char
     if (suite==TLS13_AES_256_GCM_SHA384) {
         struct sha384 hash;
         sha384_init(&hash);sha384_update(&hash,data,bytes);sha384_final(&hash,out);
-    } else if (suite==TLS13_AES_128_GCM_SHA256) {
+    } else if (suite==TLS13_AES_128_GCM_SHA256 || suite==TLS13_CHACHA20_POLY1305_SHA256) {
         tls13_hash(data,bytes,out);
     }
 }
@@ -34,7 +34,7 @@ void tls13_suite_hash(unsigned suite,const void *data,size_t bytes,unsigned char
 static bool mac(unsigned suite,const unsigned char *key,const struct crypto_span *spans,
     size_t count,unsigned char *out)
 {
-    if (suite==TLS13_AES_128_GCM_SHA256) { return hmac_sha256(key,32,spans,count,out); }
+    if (suite==TLS13_AES_128_GCM_SHA256 || suite==TLS13_CHACHA20_POLY1305_SHA256) { return hmac_sha256(key,32,spans,count,out); }
     unsigned char pad[128],inner[48];
     struct sha384 hash;
     memset(pad,0x36,sizeof(pad));

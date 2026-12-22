@@ -31,6 +31,8 @@ struct ssh_peer {
     size_t queued_read,queued_end;
     uint64_t tx_bytes,rx_bytes;
     uint64_t rekey_after;
+    uint64_t rekey_ms,last_exchange_ms;
+    uint64_t (*clock_ms)(void *);
     unsigned exchanges;
     bool server,failed;
 };

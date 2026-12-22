@@ -186,8 +186,15 @@ try {
         expected: /suite=1302 group=29 signature=0804/});
     await client({...rsa, label: 'tampered AES-256-GCM record', ciphers: aes256, ecdhCurve: 'X25519',
         mode: 'damage', status: 5, expected: /suite=1302 group=29 signature=0804/});
-    await client({label: 'unsupported suite rejection', ciphers: 'TLS_CHACHA20_POLY1305_SHA256', status: 3});
+    await client({label: 'ChaCha20-Poly1305 TLS', ciphers: 'TLS_CHACHA20_POLY1305_SHA256',
+        expected: /suite=1303 group=23 signature=0403/});
+    await client({label: 'tampered ChaCha20-Poly1305 record', ciphers: 'TLS_CHACHA20_POLY1305_SHA256',
+        mode: 'damage', status: 5, expected: /suite=1303 group=23 signature=0403/});
     await client({label: 'hostname rejection', hostname: 'wrong.test', status: 3});
+    await client({label: 'single-label wildcard SAN', hostname: 'one.wild.fixture.test',
+        expected: /suite=1301 group=23 signature=0403/});
+    await client({label: 'multi-label wildcard rejection', hostname: 'two.one.wild.fixture.test', status: 3});
+    await client({label: 'bare wildcard suffix rejection', hostname: 'wild.fixture.test', status: 3});
     await client({label: 'unknown issuer rejection', ...rsa, anchor: root, status: 3});
     await client({label: 'invalid intermediate CA rejection', cert: 'badchain.pem', status: 3});
     await client({label: 'future-dated chain rejection', now: '946684800', status: 3});

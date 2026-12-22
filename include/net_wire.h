@@ -54,8 +54,10 @@ static inline bool net_ipv6_view(const uint8_t *ip,size_t size,struct net_ipv6_v
     size_t bytes=net_be16(ip+4),at=40,next=6;
     if (!bytes || bytes>size-40) { return false; }
     unsigned kind=ip[next];
-    for (unsigned count=0;kind==0 || kind==60;kind=ip[next]) {
-        if (++count>4 || bytes<8 || (kind==0 && at!=40)) { return false; }
+    bool destination=false;
+    for (;kind==0 || kind==60;kind=ip[next]) {
+        if (bytes<8 || (kind==0 && at!=40) || (kind==60 && destination)) { return false; }
+        destination|=kind==60;
         size_t length=8u*(1u+ip[at+1]);
         if (length>bytes || at+length>296) { return false; }
         for (size_t i=at+2;i<at+length;) {

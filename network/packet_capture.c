@@ -2,6 +2,7 @@
 #include "cpu.h"
 #include "irq.h"
 #include "probe_vm.h"
+#include "net_wire.h"
 #include "smp_lock.h"
 #include <string.h>
 
@@ -73,7 +74,27 @@ int64_t packet_capture_stop(uint64_t who)
     return result;
 }
 
-void packet_capture_frame(unsigned direction,unsigned type,const void *frame,size_t bytes)
+static void capture_fields(struct probe_context *context,unsigned type,const uint8_t *frame,size_t bytes)
+{
+    size_t offset=0,available=0;
+    unsigned protocol=0;
+    if (type==0x0800 && bytes>=34 && frame[14]>>4==4) {
+        size_t header=(frame[14]&15)*4u,total=net_be16(frame+16);
+        if (header<20 || total<header || total>bytes-14 || (net_be16(frame+20)&0x3fff)) { return; }
+        protocol=frame[23];offset=14+header;available=total-header;
+    } else if (type==0x86dd && bytes>=54) {
+        struct net_ipv6_view view;
+        if (!net_ipv6_view(frame+14,bytes-14,&view) || view.fragmented) { return; }
+        protocol=view.protocol;offset=14+view.offset;available=view.bytes;
+    }
+    context->field[PROBE_PROTOCOL]=protocol;
+    if ((protocol==6 || protocol==17) && available>=4) {
+        context->field[PROBE_SOURCE_PORT]=net_be16(frame+offset);
+        context->field[PROBE_TARGET_PORT]=net_be16(frame+offset+2);
+    }
+}
+
+void packet_capture_frame(unsigned interface,unsigned direction,unsigned type,const void *frame,size_t bytes)
 {
     if (!__atomic_load_n(&active,__ATOMIC_RELAXED)) { return; }
     unsigned slot=smp_current_slot();
@@ -82,6 +103,8 @@ void packet_capture_frame(unsigned direction,unsigned type,const void *frame,siz
     uint64_t counters[PROBE_COUNTERS]={1};
     if (owner && filter.count) {
         struct probe_context context={.field={type,bytes,direction}};
+        context.field[PROBE_INTERFACE]=interface;
+        capture_fields(&context,type,frame,bytes);
         counters[0]=0;
         probe_run(&filter,&context,counters);
     }

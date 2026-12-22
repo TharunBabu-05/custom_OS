@@ -23,4 +23,5 @@ enum cert_result x509_verify_chain(const struct tls13_certificate *,size_t,
 /* Exact self-signed P-256/SHA-256 leaf for a DNS name. Check its pin and
  * validity with the trust policy before using the returned public key. */
 enum cert_result pinned_cert_verify(const void *,size_t,const char *,struct pinned_cert *);
+bool cert_dns_match(const void *pattern,size_t pattern_bytes,const void *host,size_t host_bytes);
 #endif

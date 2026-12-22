@@ -18,7 +18,7 @@ try {
         $serverArgs+=" -Package `"$($file.FullName)`""
         $confirmation="PASS: authenticated TLSv1.3 client Finished and served $($file.Length) package bytes."
     }
-    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/tls13_client_host.c lib/tls13_client.c lib/tls13_auth.c lib/tls13_keys.c lib/pinned_cert.c lib/ecdsa.c lib/p256.c lib/trust_time.c lib/crypto.c lib/sha256.c lib/aes_gcm.c lib/aes.c lib/rsa_verify.c lib/sha384.c lib/x25519.c lib/http_download.c kernel/process/elf_app.c -lws2_32 -lbcrypt -o $client
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/tls13_client_host.c lib/tls13_client.c lib/tls13_auth.c lib/tls13_keys.c lib/pinned_cert.c lib/ecdsa.c lib/p256.c lib/trust_time.c lib/crypto.c lib/sha256.c lib/aes_gcm.c lib/aes.c lib/chacha_aead.c lib/rsa_verify.c lib/sha384.c lib/x25519.c lib/http_download.c kernel/process/elf_app.c -lws2_32 -lbcrypt -o $client
     if ($LASTEXITCODE) { throw 'TLS client test compilation failed' }
     if ($Package) {
         $parser=Join-Path $work 'http-download.exe'

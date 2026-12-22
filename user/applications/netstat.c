@@ -75,10 +75,11 @@ int app_main(void)
         if (uos_arg(1,arg,sizeof(arg))==2 && text_equal(arg,"-t")) {
             return text_copy_file("/proc/net/tcp") ? 0 : 1;
         }
+        if (uos_arg(1,arg,sizeof(arg))==2 && text_equal(arg,"-s")) { argc=1; }
         if (uos_arg(1,arg,sizeof(arg))==5 && arg[0]=='c' && arg[1]=='h' && arg[2]=='e' &&
             arg[3]=='c' && arg[4]=='k') { return check(); }
     }
-    if (argc!=1) { print("Usage: netstat [-t|check]\n");return 2; }
+    if (argc!=1) { print("Usage: netstat [-t|-s|check]\n");return 2; }
     struct uos_net_stats stats;
     int64_t result=uos_net_stats(&stats);
     if (result==UOS_EACCES) { print("netstat requires network permission.\n");return 1; }

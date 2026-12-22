@@ -14,6 +14,12 @@ struct channel {
     bool terminal,eof,sftp;
 };
 struct ssh_transport { struct tls_net tcp;bool numbered; };
+static uint64_t ssh_clock(void *context)
+{
+    (void)context;
+    int64_t now=uos_time_ms();
+    return now<0 ? 0 : (uint64_t)now;
+}
 
 static int64_t transport_wait(struct ssh_transport *transport,unsigned events,unsigned timeout)
 {
@@ -738,8 +744,15 @@ int app_main(void)
     char mode[16],port_text[8],username[64],path[256],command[COMMAND_BYTES]={0};
     int64_t argc=uos_argc();
     unsigned port,seconds=90;
+    unsigned rekey_bytes=0,rekey_seconds=0;
     bool have_mode=argc>=2 && uos_arg(1,mode,sizeof(mode))>0;
     if (have_mode && text_equal(mode,"trustfile")) { return install_known_hosts(); }
+    const char *option=getenv("SSH_REKEY_BYTES");
+    bool valid_rekey=!option || (text_count(option,1u<<29,&rekey_bytes) && rekey_bytes>=4096);
+    option=getenv("SSH_REKEY_SECONDS");
+    if (!valid_rekey || (option && (!text_count(option,86400,&rekey_seconds) || !rekey_seconds))) {
+        uos_puts("ssh: invalid rekey limit\n");return 2;
+    }
     bool account_mode=have_mode && text_equal(mode,"listen-account");
     bool repeat=account_mode || (have_mode && text_equal(mode,"listen"));
     bool server=repeat || (have_mode && text_equal(mode,"serve"));
@@ -845,6 +858,9 @@ int app_main(void)
             status=1;
             tcp->socket=(uint64_t)client;
             ssh->io=(struct ssh_io){&transport,read_tcp,write_tcp,random_bytes};
+            ssh->rekey_after=rekey_bytes;
+            ssh->rekey_ms=(uint64_t)rekey_seconds*1000;
+            ssh->clock_ms=ssh_clock;
             struct channel c={0};
             struct ssh_signer signer={&handle,identity,keyring_sign_ssh};
             int64_t session_deadline=tcp->deadline;

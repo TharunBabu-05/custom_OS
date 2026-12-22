@@ -375,6 +375,14 @@ bool rp1_eth_dma_ipv6_enable(struct rp1_eth_dma *s)
     uint64_t hash=rp1_eth_ipv6_hash(s->ipv6.local.bytes);
     s->ipv6_enabled=set(io,NULL,HASH_LOW,(uint32_t)hash) &&
         set(io,NULL,HASH_HIGH,(uint32_t)(hash>>32)) && set(io,NULL,NCFGR,config|MULTICAST_HASH);
+    if (!s->ipv6_enabled) {
+        /* A failed programming operation must not leave a partially
+         * replaced multicast table before the caller closes the device. */
+        bool low=set(io,NULL,HASH_LOW,s->hash_low);
+        bool high=set(io,NULL,HASH_HIGH,s->hash_high);
+        bool restored=set(io,NULL,NCFGR,config);
+        if (low && high && restored) { s->ipv6_filter_saved=false; }
+    }
     return s->ipv6_enabled;
 }
 

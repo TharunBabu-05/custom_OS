@@ -166,9 +166,14 @@ bool p256_point_valid(const unsigned char point[64])
 bool p256_multiply(const unsigned char scalar[32],const unsigned char point[64],unsigned char output[64])
 {
     if (!output) { return false; }struct { fe scalar;jac base,accum,doubled,added; } w={0};bool ok=false;
+    uint32_t valid_scalar=0;
     if (scalar && point) {
         decode(&w.scalar,scalar);decode(&w.base.x,point);decode(&w.base.y,point+32);w.base.z=one;
-        ok=p256_scalar_valid(scalar) && valid_affine(&w.base.x,&w.base.y);
+        valid_scalar=p256_scalar_valid(scalar);
+        /* Run the same multiplication for rejected scalar values using a
+         * safe substitute. Public point validation may still fail early. */
+        select_fe(&w.scalar,&one,&w.scalar,valid_scalar);
+        ok=valid_affine(&w.base.x,&w.base.y);
     }
     crypto_wipe(output,64);
     if (ok) {
@@ -178,7 +183,9 @@ bool p256_multiply(const unsigned char scalar[32],const unsigned char point[64],
         }
         ok=export_point(&w.accum,output);
     }
-    crypto_wipe(&w,sizeof(w));return ok;
+    uint8_t mask=(uint8_t)(0u-(valid_scalar&(uint32_t)ok));
+    for (unsigned i=0;i<64;++i) { output[i]&=mask; }
+    crypto_wipe(&w,sizeof(w));return (bool)(valid_scalar&(uint32_t)ok);
 }
 bool p256_add(const unsigned char a[64],const unsigned char b[64],unsigned char output[64])
 {

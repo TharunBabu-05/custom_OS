@@ -20,7 +20,7 @@ struct tls13_session {
     unsigned suite,port,ticket_bytes;
     bool http11;
 };
-struct tls13_traffic { unsigned char key[32],iv[12];unsigned key_bytes;uint64_t sequence; };
+struct tls13_traffic { unsigned char key[32],iv[12];unsigned key_bytes;uint64_t sequence;bool chacha; };
 struct tls13_channel {
     struct tls13_io io;
     struct tls13_traffic rx,tx;

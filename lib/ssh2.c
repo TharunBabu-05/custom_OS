@@ -320,6 +320,7 @@ static bool negotiate(struct ssh_peer *p,const struct ssh_fields *initiator)
     if (ok) {
         if (!p->exchanges) { memcpy(p->session,exchange,sizeof(p->session)); }
         ok=setup_keys(p,p->server,&secret,exchange);
+        if (ok && p->clock_ms) { p->last_exchange_ms=p->clock_ms(p->io.context); }
     }
     crypto_wipe(shared,sizeof(shared));
     return ok;
@@ -347,7 +348,11 @@ static bool handshake(struct ssh_peer *p,bool server,const uint8_t identity[],co
 bool ssh_send(struct ssh_peer *p,const struct ssh_message *message)
 {
     uint64_t limit=p->rekey_after ? p->rekey_after : (1ULL<<29);
-    if (p->exchanges && !p->failed && p->tx_bytes>=limit && !negotiate(p,NULL)) {
+    uint64_t now=p->clock_ms ? p->clock_ms(p->io.context) : 0;
+    bool elapsed=p->clock_ms && p->rekey_ms && now>=p->last_exchange_ms &&
+        now-p->last_exchange_ms>=p->rekey_ms;
+    if (p->exchanges && !p->failed && (p->tx_bytes>=limit || p->rx_bytes>=limit || elapsed) &&
+        !negotiate(p,NULL)) {
         return fail_transport(p);
     }
     return send_packet(p,message);

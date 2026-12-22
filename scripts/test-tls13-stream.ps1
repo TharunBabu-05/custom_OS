@@ -15,7 +15,7 @@ Push-Location $project
 try {
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/tls13_stream_host.c `
         lib/tls13_client.c lib/tls13_auth.c lib/tls13_keys.c lib/pinned_cert.c lib/ecdsa.c lib/p256.c `
-        lib/trust_time.c lib/aes_gcm.c lib/aes.c lib/crypto.c lib/sha256.c lib/rsa_verify.c lib/sha384.c lib/x25519.c -lbcrypt -o (Join-Path $out 'peer.exe')
+        lib/trust_time.c lib/aes_gcm.c lib/aes.c lib/chacha_aead.c lib/crypto.c lib/sha256.c lib/rsa_verify.c lib/sha384.c lib/x25519.c -lbcrypt -o (Join-Path $out 'peer.exe')
     if ($LASTEXITCODE) { throw 'TLS stream fixture failed to compile' }
     & (Join-Path $out 'peer.exe') vectors
     if ($LASTEXITCODE) { throw 'TLS cryptographic vectors failed' }
@@ -24,7 +24,7 @@ try {
         @('basicConstraints=critical,CA:TRUE,pathlen:0','keyUsage=critical,keyCertSign,cRLSign',
           'subjectKeyIdentifier=hash','authorityKeyIdentifier=keyid:always') | Set-Content -Encoding ASCII intermediate.cnf
         @('basicConstraints=critical,CA:FALSE','keyUsage=critical,digitalSignature','extendedKeyUsage=serverAuth',
-          'subjectAltName=DNS:fixture.test,DNS:peer.fixture.test','subjectKeyIdentifier=hash','authorityKeyIdentifier=keyid:always') |
+          'subjectAltName=DNS:fixture.test,DNS:peer.fixture.test,DNS:*.wild.fixture.test','subjectKeyIdentifier=hash','authorityKeyIdentifier=keyid:always') |
             Set-Content -Encoding ASCII leaf.cnf
         Invoke-OpenSsl @('req','-new','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1',
             '-sha256','-days','2','-nodes','-subj','/CN=OurOS Fixture Root','-keyout','root.key','-out','root.pem',

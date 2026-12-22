@@ -264,7 +264,7 @@ def udp_echo():
 def capture(work,out):
     data=work/"LARGE.BIN"
     data.write_bytes(bytes(range(256))*64)
-    boot=disk(work,("TCPCHK.ELF","UDPCHK.ELF","NETSTAT.ELF","SHELL.ELF"),[data])
+    boot=disk(work,("TCPCHK.ELF","UDPCHK.ELF","NETSTAT.ELF","SHELL.ELF","UPCAP.ELF","HEXDUMP.ELF"),[data])
     log,pcap=out/"packet-fixture.log",out/"packet-fixture.pcap"
     with GUEST(QEMU,KERNEL,boot,0,log,network_args=["-object",f"filter-dump,id=trace,netdev=lan,file={pcap.as_posix()}"]) as guest:
         guest.boot(data_expected="/data: OurFS v7",net=True)
@@ -274,8 +274,19 @@ def capture(work,out):
         with peer(16384) as tcp_port:
             guest.app(f"run -t 35 /boot/TCPCHK.ELF 10.0.2.2 {tcp_port} echo","PASS: TCP echoed 16384 bytes.")
         with udp_echo() as udp_port:
+            guest.expect(f"bg 12 /boot/UPCAP.ELF /data/filtered.pcapng 3 udp:{udp_port}",
+                         "upcap: capturing Ethernet")
             guest.app(f"run /boot/UDPCHK.ELF 10.0.2.2 {udp_port} pcap-fixture","PASS: UDP echo matched")
-        guest.app("run /boot/NETSTAT.ELF")
+            guest.wait(r"upcap: saved ([1-9]\d*) packets, queue drops=0",timeout=12)
+        guest.app("run /boot/NETSTAT.ELF -s")
+        begin=len(guest.lines)
+        guest.app("run /boot/HEXDUMP.ELF -n 4096 /data/filtered.pcapng")
+        captured=bytearray()
+        for line in guest.lines[begin:]:
+            row=re.fullmatch(r"([0-9a-f]{8})  ([0-9a-f ]+)\|.*\|",line)
+            if row:
+                assert int(row.group(1),16)==len(captured)
+                captured.extend(bytes.fromhex(row.group(2)))
         guest.expect("exit","App resources restored")
         guest.poweroff()
     report=PACKET["report"](pcap,log,"10.0.2.15",tcp_port,udp_port)
@@ -285,8 +296,16 @@ def capture(work,out):
             protocol,field=name.split("_")
             assert report["guest_counters"][protocol][f"{field}_{direction}"]==expected, report
     assert report["syn_options"].keys()=={"tx","rx"}
+    capture_path=out/"filtered.pcapng"
+    capture_path.write_bytes(captured)
+    filtered=list(PACKET["pcap"](capture_path))
+    assert len(filtered)==2, filtered
+    for _,frame in filtered:
+        assert frame[12:14]==b"\x08\x00" and frame[23]==17 and (
+            int.from_bytes(frame[34:36],"big")==udp_port or int.from_bytes(frame[36:38],"big")==udp_port)
     (out/"network-regression.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
     print("PASS: TCP payload, UDP packet counts and SYN options reconciled with guest counters.")
+    print("PASS: filtered PCAPng records matched the requested UDP port.")
 
 
 def deployment(work,out):
