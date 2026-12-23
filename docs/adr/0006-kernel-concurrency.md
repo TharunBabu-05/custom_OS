@@ -30,11 +30,15 @@ before it is enabled by default, and a Pi capture before it is called "works".
 1. **Measure.** Report per-syscall broker time and the longest IRQ-masked
    interval; the scheduler already prints `broker_svc` and `dispatch_samples`.
    Exit: a regression check that fails if the longest masked interval grows.
-2. **Split long operations.** Run long kernel jobs as preemptible kernel
-   tasks with IRQs enabled between bounded steps: software signature
-   checks, filesystem scrubs and repairs, package verification. The calling
-   process waits; others keep running. Exit: a QEMU test runs a P-256
-   verification while another process meets a 10 ms timer deadline.
+2. **Stop waiting on devices inside syscalls, then split long operations.**
+   First the console: `uart_putc()` busy-waits while the PL011 transmit FIFO
+   is full, and `UOS_SYS_WRITE` runs it with IRQs masked (see Progress). Then
+   long kernel jobs become preemptible tasks with IRQs enabled between bounded
+   steps: software signature checks, filesystem scrubs and repairs, package
+   verification. The calling process waits; others keep running. Before each
+   change, extend the stage 1 workload so it exercises the path. Exit: a QEMU
+   test runs the slow operation while another process meets a 10 ms timer
+   deadline, and the warm latency budget is lowered to match.
 3. **Per-subsystem locks.** Replace "boot CPU owns it" with an `smp_lock` on
    a cacheable word for one subsystem at a time, in this order: page
    allocator (already locked), VFS read paths, TCP/UDP socket tables,
@@ -50,16 +54,31 @@ before it is enabled by default, and a Pi capture before it is called "works".
 - **Stage 1 (2026-12-23): done.** Every EL0 exception handled by the kernel,
   direct or brokered, is timed in `kernel/process/kernel_latency.c`. The
   monitor command `kernellatency [reset]` prints the count, mean, maximum, a
-  histogram from under 10 µs to 1 s or more, and the five slowest sources
-  (syscall number, `irq` or `fault`).
+  histogram from under 10 µs to 1 s or more, and the five slowest sources:
+  a syscall number, `irq`, `data-abort`, `instruction-abort`, `fp-trap`,
+  `fatal-fault` or `other-exception`.
   [`scripts/test-kernel-latency-qemu.py`](../../scripts/test-kernel-latency-qemu.py)
-  runs a fixed workload and fails against
-  [`docs/kernel-latency-budget.json`](../kernel-latency-budget.json).
-  On QEMU cortex-a76 ×4: about 13,950 exceptions, mean 5–6 µs, worst
-  3.2–3.3 ms, no exception at 10 ms or more. The worst source is the `fault`
-  path, where demand-loaded program pages are read from USB storage with IRQs
-  masked, which makes it the first target for stage 2. A deliberate 30 ms
-  stall in one syscall made the check fail and named that syscall.
+  runs a fixed workload twice in one boot and checks the second (warm) pass
+  against [`docs/kernel-latency-budget.json`](../kernel-latency-budget.json).
+  A deliberate 30 ms stall in one syscall made the check fail and named that
+  syscall.
+- **Correction to the first stage 1 note.** It blamed the 3.3 ms worst case on
+  demand-loaded program pages read from USB storage. That was wrong. Lazy
+  program pages are copied from a kernel-memory copy of the ELF segment
+  (`struct legacy_elf`), so a page fault does no storage I/O. Timing each phase
+  and repeating the workload in the same boot showed the real cause: QEMU
+  translates each kernel code path to host code the first time it runs. On
+  the cold pass the worst case is 2.8–6.8 ms (usually an instruction abort);
+  on the warm pass it is 290–694 µs over four runs, mean 3–6 µs, none at
+  1 ms or more. Code-page faults cost about 130 µs warm, and the I-cache sync
+  at most 19 µs.
+- **Main hardware blocker (estimated, not measured).** The warm worst case is
+  `UOS_SYS_WRITE` to the console. QEMU's PL011 never fills its transmit FIFO,
+  so it hides the real cost. On the Pi 5 at 115200 baud, every byte beyond the
+  FIFO costs about 87 µs with IRQs masked: about 4 ms for an 80-byte line and
+  about 42 ms for a 512-byte write, assuming a 32-byte FIFO. No Pi capture shows
+  the PL011 in interrupt mode, so a transmit design that relies on UART
+  interrupts cannot be verified until the hardware freeze is lifted.
 
 ## Alternatives considered
 

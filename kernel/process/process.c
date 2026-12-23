@@ -1056,10 +1056,18 @@ bool proc_dispatch_exception(struct exception_frame *f,unsigned events,bool irq_
     proc_view_owner=space->owner;
     vfs_identity(space->uid,space->gid);
     /* Classify before dispatch: scheduling may replace the frame. */
+    unsigned ec=(unsigned)(f->esr>>26)&63;
     uint64_t slot=f->vector==9 ? PROC_LATENCY_IRQ :
-        f->vector==8 && ((f->esr>>26)&63)==0x15 && !(f->esr&0xffff) ? f->x[8] : PROC_LATENCY_FAULT;
+        f->vector!=8 ? PROC_LATENCY_FAULT :
+        ec==0x15 && !(f->esr&0xffff) ? f->x[8] :
+        ec==0x24 ? PROC_LATENCY_DATA_ABORT : ec==0x20 ? PROC_LATENCY_INSTRUCTION_ABORT :
+        ec==0x07 ? PROC_LATENCY_FP_TRAP : PROC_LATENCY_FAULT;
+    struct process *faulting=proc_task_at(proc_current);
     uint64_t started=timer_ticks();
     bool handled=proc_settle_copy_fault(f,dispatch_user_exception(f,events,irq_ok));
+    if ((slot==PROC_LATENCY_DATA_ABORT || slot==PROC_LATENCY_INSTRUCTION_ABORT) && !proc_live(faulting)) {
+        slot=PROC_LATENCY_FATAL_FAULT;
+    }
     proc_latency_record(slot,timer_ticks()-started);
     vfs_identity(0,0);
     proc_view_owner=0;

@@ -35,7 +35,11 @@ void proc_latency_record(uint64_t slot,uint64_t ticks)
 static void slot_name(uint64_t slot)
 {
     if (slot==PROC_LATENCY_IRQ) { console_write("irq"); }
-    else if (slot==PROC_LATENCY_FAULT) { console_write("fault"); }
+    else if (slot==PROC_LATENCY_DATA_ABORT) { console_write("data-abort"); }
+    else if (slot==PROC_LATENCY_INSTRUCTION_ABORT) { console_write("instruction-abort"); }
+    else if (slot==PROC_LATENCY_FP_TRAP) { console_write("fp-trap"); }
+    else if (slot==PROC_LATENCY_FATAL_FAULT) { console_write("fatal-fault"); }
+    else if (slot==PROC_LATENCY_FAULT) { console_write("other-exception"); }
     else { console_write("svc");console_u64(slot); }
 }
 

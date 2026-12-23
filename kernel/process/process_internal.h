@@ -1036,8 +1036,10 @@ int64_t proc_ptrace_call(struct process *p,const struct exception_frame *frame);
 bool proc_dispatch_exception(struct exception_frame *f,unsigned events,bool irq_ok);
 
 /* Kernel blocking time per handled EL0 exception (kernel_latency.c). Slots
- * are syscall numbers, then one for IRQs and one for faults. */
-enum { PROC_LATENCY_IRQ=UOS_SYS_LAST+1,PROC_LATENCY_FAULT=UOS_SYS_LAST+2 };
+ * are syscall numbers, then IRQs, then non-syscall exceptions by kind.
+ * A data or instruction abort that ends the process counts as fatal. */
+enum { PROC_LATENCY_IRQ=UOS_SYS_LAST+1,PROC_LATENCY_DATA_ABORT,PROC_LATENCY_INSTRUCTION_ABORT,
+       PROC_LATENCY_FP_TRAP,PROC_LATENCY_FATAL_FAULT,PROC_LATENCY_FAULT };
 void proc_latency_record(uint64_t slot,uint64_t ticks);
 
 void proc_run_remote(unsigned worker_mask,unsigned workers,uint64_t flags);
