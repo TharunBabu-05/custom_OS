@@ -281,6 +281,22 @@ static bool key_exchange(struct ssh_peer *p,bool server,const uint8_t identity[]
     }
     return verify(sig,identity,digest);
 }
+static void compact_queue(struct ssh_peer *p)
+{
+    if (!p->queued_read) { return; }
+    size_t remain=p->queued_end-p->queued_read;
+    if (remain) { memmove(p->queued,p->queued+p->queued_read,remain); }
+    p->queued_read=0;p->queued_end=remain;
+}
+static bool rekey_due(const struct ssh_peer *p)
+{
+    if (!p->exchanges || p->failed) { return false; }
+    uint64_t limit=p->rekey_after ? p->rekey_after : (1ULL<<29);
+    uint64_t now=p->clock_ms ? p->clock_ms(p->io.context) : 0;
+    bool elapsed=p->clock_ms && p->rekey_ms && now>=p->last_exchange_ms &&
+        now-p->last_exchange_ms>=p->rekey_ms;
+    return p->tx_bytes>=limit || p->rx_bytes>=limit || elapsed;
+}
 static bool negotiate(struct ssh_peer *p,const struct ssh_fields *initiator)
 {
     uint8_t buffer[384],cookie[16],scalar[32],public[65],shared[37],exchange[32];
@@ -303,6 +319,7 @@ static bool negotiate(struct ssh_peer *p,const struct ssh_fields *initiator)
         for (;;) {
             if (!receive_packet(p,&remote)) { return false; }
             if (remote.p[0]==20) { break; }
+            compact_queue(p);
             if (!p->exchanges || remote.n+4>sizeof(p->queued)-p->queued_end) { return false; }
             net_put32(p->queued+p->queued_end,(uint32_t)remote.n);
             memcpy(p->queued+p->queued_end+4,remote.p,remote.n);
@@ -347,12 +364,7 @@ static bool handshake(struct ssh_peer *p,bool server,const uint8_t identity[],co
 
 bool ssh_send(struct ssh_peer *p,const struct ssh_message *message)
 {
-    uint64_t limit=p->rekey_after ? p->rekey_after : (1ULL<<29);
-    uint64_t now=p->clock_ms ? p->clock_ms(p->io.context) : 0;
-    bool elapsed=p->clock_ms && p->rekey_ms && now>=p->last_exchange_ms &&
-        now-p->last_exchange_ms>=p->rekey_ms;
-    if (p->exchanges && !p->failed && (p->tx_bytes>=limit || p->rx_bytes>=limit || elapsed) &&
-        !negotiate(p,NULL)) {
+    if (rekey_due(p) && !negotiate(p,NULL)) {
         return fail_transport(p);
     }
     return send_packet(p,message);
@@ -371,7 +383,13 @@ enum ssh_receive_result ssh_receive_step(struct ssh_peer *p,struct ssh_fields *m
         p->queued_read+=bytes+4;
         if (!ssh_pending(p)) { p->queued_read=p->queued_end=0; }
         *message=(struct ssh_fields){p->wire,bytes,false};
-    } else { received=receive_packet(p,message); }
+    } else {
+        if (rekey_due(p) && !negotiate(p,NULL)) {
+            (void)fail_transport(p);
+            return SSH_RECEIVE_ERROR;
+        }
+        received=receive_packet(p,message);
+    }
     if (received) {
         unsigned type=message->p[0];
         if (type==20 && p->exchanges) {

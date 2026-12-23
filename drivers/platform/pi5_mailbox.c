@@ -76,13 +76,21 @@ static enum pi5_reply transfer(struct pi5_mailbox *mailbox,const struct pi5_mail
         trace->received=true;
         trace->status=message[1];
         trace->tag_status=tag_response;
-        trace->selector=message[5];
-        trace->value=message[end-1];
-        if (trace->status!=RESPONSE_OK || !(tag_response&RESPONSE_OK)) { return PI5_REPLY_REJECTED; }
         const uint32_t reply_bytes=tag_response&~RESPONSE_OK;
         /* RTC properties may return a short value or just acknowledge a SET.
          * There is one tag in flight, and the SET result is checked by GET. */
         bool short_reply=(rtc && reply_bytes==4) || ((rtc || reboot) && set && !reply_bytes);
+        if (rtc && reply_bytes==4) {
+            trace->selector=0;
+            trace->value=message[5];
+        } else if (rtc && !reply_bytes) {
+            trace->selector=0;
+            trace->value=0;
+        } else {
+            trace->selector=message[5];
+            trace->value=message[end-1];
+        }
+        if (trace->status!=RESPONSE_OK || !(tag_response&RESPONSE_OK)) { return PI5_REPLY_REJECTED; }
         if (message[0]!=message_bytes || message[2]!=tag || message[3]!=value_bytes ||
             (reply_bytes!=value_bytes && !short_reply) || message[end] ||
             (rtc && reply_bytes && trace->selector && trace->selector!=selector)) { return PI5_REPLY_INVALID; }

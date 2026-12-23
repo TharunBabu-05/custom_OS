@@ -50,10 +50,10 @@ try {
         'lib/memory.c','kernel/process/app_args.c','user/runtime/allocator.c','user/runtime/allocator_svc.c',
         'user/runtime/libc.c','-o',"$out/libuos.so"))
     $applications=@()
-    foreach ($source in @('posix','posix_main','pthread','inet')) {
+    foreach ($source in @('posix','posix_main','pthread','inet','dlfcn')) {
         Native $clang ($flags+@('-mcmodel=large','-Iuser/runtime/posix','-c',"user/runtime/$source.c",'-o',"$out/$source.o"))
     }
-    Native $ar @('rcsD',"$out/libposix.a","$out/posix.o","$out/posix_main.o","$out/pthread.o","$out/inet.o")
+    Native $ar @('rcsD',"$out/libposix.a","$out/posix.o","$out/posix_main.o","$out/pthread.o","$out/inet.o","$out/dlfcn.o")
     foreach ($app in @('hello','shell','badptr','forkchk','spin','echo','cat','portdiag','grep','wc','head','tail','cut','sort','uniq','tr','cmp','hexdump','forth')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
         Native $clang ($flags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',

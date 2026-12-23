@@ -31,6 +31,7 @@ static uint16_t rx_index,tx_index;
 static bool tx_pending,ready,sockets;
 static unsigned char mac[6];
 static struct dhcp_client dhcp;
+static struct dhcp_renewal renewal;
 static struct netprobe probe;
 static struct dns_query dns;
 static struct dns_cache dns_cache[NET_LINK_COUNT];
@@ -239,6 +240,7 @@ static enum block_result poll(void *ctx)
                 continue;
             }
             dhcp_receive(&dhcp,p,bytes);
+            if (renewal.exchange.armed) { dhcp_receive(&renewal.exchange,p,bytes); }
             netprobe_receive(&probe,p,bytes);
             if (sockets) {
                 if (p==original) { ourhv_nat_observe(p,bytes,now); }
@@ -519,6 +521,8 @@ static bool start_dns(const char *text,unsigned type)
     dns=next;dns_socket=(uint64_t)socket;dns_retry=milliseconds(NULL);dns_deadline=dns_retry+10000;
     return true;
 }
+static bool renew_random(void *ctx,unsigned char out[32])
+{ (void)ctx;return virtio_rng_read(out,32)==BLOCK_OK; }
 static void run(void *ctx)
 {
     (void)ctx;
@@ -561,7 +565,25 @@ static void run(void *ctx)
     uint32_t dhcp6_seed=net_be32(entropy+6);
     while (network_worker_pause()) {
         uint64_t now=milliseconds(NULL);
-        if (!link_ready(NULL) || !dhcp_lease_remaining(lease,now,lease_origin)) { outcome=BLOCK_NOT_READY;break; }
+        if (!link_ready(NULL)) { outcome=BLOCK_NOT_READY;break; }
+        if (!static_prefix && !primary_paused) {
+            struct dhcp_lease prior=*lease;
+            const struct dhcp_renew_io renew_io={NULL,frame_send,renew_random,milliseconds};
+            enum block_result renewed=dhcp_renew_service(&renew_io,&renewal,mac,&dhcp.lease,&lease_origin);
+            if (renewed!=BLOCK_OK) { outcome=renewed;break; }
+            if (!net_equal(prior.address,lease->address,4) || !net_equal(prior.mask,lease->mask,4)) {
+                outcome=BLOCK_NOT_READY;break;
+            }
+            if (prior.have_dns!=lease->have_dns || !net_equal(prior.dns,lease->dns,4) ||
+                prior.have_router!=lease->have_router || !net_equal(prior.router,lease->router,4)) {
+                tcp_link_resolver(NET_LINK_PRIMARY,lease->have_dns ? lease->dns : NULL);
+                ipv4_routes(lease);
+                ourhv_nat_uplink(true,mac,lease->address,lease->mask,
+                                 lease->have_router ? lease->router : NULL,
+                                 lease->have_dns ? lease->dns : NULL);
+            }
+        }
+        if (!dhcp_lease_remaining(lease,now,lease_origin)) { outcome=BLOCK_NOT_READY;break; }
         if (backup.online) {
             enum block_result backup_result=backup_service(now);
             if (backup_result!=BLOCK_OK && backup_result!=BLOCK_NOT_READY) { (void)backup_stop(); }
@@ -618,7 +640,7 @@ static bool start(void)
     for (unsigned i=0;i<6;++i) { mac[i]=*(volatile uint8_t *)(nic.base+VMMIO_CONFIG+i); }
     if (virtio_mmio_read(nic.base,VMMIO_CONFIG_GENERATION)!=generation || (mac[0]&1)) { (void)virtio_mmio_release(&nic);return false; }
     rx_index=0;tx_index=0;received=sent=0;tx_pending=false;
-    dhcp=(struct dhcp_client){0};probe=(struct netprobe){0};dns=(struct dns_query){0};memset(dns_cache,0,sizeof(dns_cache));
+    dhcp=(struct dhcp_client){0};renewal=(struct dhcp_renewal){0};probe=(struct netprobe){0};dns=(struct dns_query){0};memset(dns_cache,0,sizeof(dns_cache));
     dhcp6=(struct dhcp6){0};mdns=(struct mdns){0};(void)mdns_configure(&mdns,"ouros.local",0);
     memset(tunnel_mac4,0,sizeof(tunnel_mac4));
     forward_deadline=forward_retry=forwarded_to_tunnel=forwarded_from_tunnel=0;
@@ -690,6 +712,7 @@ bool qemu_network_command(const char *line)
         } else {
             if (dns_socket || dns_tcp) { finish_dns(DNS_CANCELLED); }
             primary_paused=true;tcp_link_down();udp_link_down();
+            ip_route_remove_interface(&routes,VIRTIO_IFACE);
             ourhv_nat_uplink(false,NULL,NULL,NULL,NULL,NULL);
             console_write("virtio-net primary paused.\n");
         }
@@ -699,7 +722,9 @@ bool qemu_network_command(const char *line)
             tcp_link_up(mac,ipv4.address,ipv4.mask,primary_secret)) {
             tcp_enable_loopback();udp_enable_loopback();ipv4_routes(&dhcp.lease);
             tcp_link_resolver(NET_LINK_PRIMARY,dhcp.lease.have_dns ? dhcp.lease.dns : NULL);
-            ourhv_nat_uplink(true,mac,dhcp.lease.address,dhcp.lease.mask,NULL,NULL);
+            ourhv_nat_uplink(true,mac,dhcp.lease.address,dhcp.lease.mask,
+                             dhcp.lease.have_router ? dhcp.lease.router : NULL,
+                             dhcp.lease.have_dns ? dhcp.lease.dns : NULL);
             primary_paused=false;
             console_write("virtio-net primary restored.\n");
         } else {

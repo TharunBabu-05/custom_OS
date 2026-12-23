@@ -17,6 +17,8 @@ static uint64_t trim_cursor,trim_blocks,scrub_bad_inode,scrub_bad_offset,scrub_b
 static bool trimming;
 static struct ourfs_v7_scrub scrub;
 static uint64_t scrub_budget,scrub_deadline,scrub_revision,poll_at;
+static unsigned scrub_restarts;
+enum { SCRUB_RESTART_LIMIT=8 };
 static bool scrubbing;
 static _Alignas(16) unsigned char scrub_buffer[OURFS_V7_BLOCK_SECTORS*OURFS_V7_SECTOR];
 
@@ -51,15 +53,19 @@ void maintenance_poll(uint64_t now)
     unsigned uid,gid;
     fs_get_identity(&uid,&gid);vfs_identity(0,0);
     if (!scrubbing && scrub_schedule.period && now>=scrub_schedule.next) {
-        scrub=(struct ourfs_v7_scrub){0};scrubbing=true;
+        scrub=(struct ourfs_v7_scrub){0};scrubbing=true;scrub_restarts=0;
         scrub_deadline=now+scrub_budget;scrub_revision=vfs_v7_revision();
         scrub_schedule.next=now+scrub_schedule.period;
     }
     if (scrubbing) {
         if (now>=scrub_deadline) { log_scrub("timeout"); }
         else if (scrub_revision!=vfs_v7_revision()) {
-            scrub=(struct ourfs_v7_scrub){0};
-            scrub_revision=vfs_v7_revision();
+            if (++scrub_restarts>=SCRUB_RESTART_LIMIT) {
+                log_scrub("deferred");
+            } else {
+                scrub=(struct ourfs_v7_scrub){0};
+                scrub_revision=vfs_v7_revision();
+            }
         }
         else if (vfs_data_v7_scrub_step(&scrub,scrub_buffer)!=FS_OK) { log_scrub("error"); }
         else if (scrub.done) { log_scrub("ok"); }

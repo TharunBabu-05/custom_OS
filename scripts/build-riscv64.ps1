@@ -30,13 +30,29 @@ try {
         drivers/virtio/virtio_mmio.c drivers/random/virtio_rng.c network/ethernet_ipv4.c network/tcp.c network/udp.c `
         lib/crypto.c lib/memory.c kernel/process/app_args.c kernel/process/elf_app.c -o $elf
     if ($LASTEXITCODE) { throw 'RV64 build failed' }
-    $objcopy=Join-Path (Split-Path -Parent $clang) 'llvm-objcopy.exe'
-    if (!(Test-Path -LiteralPath $objcopy)) { $objcopy=(Get-Command llvm-objcopy -ErrorAction Stop).Source }
+    $python=$null
+    foreach ($candidate in @('python3','python')) {
+        $cmd=Get-Command $candidate -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source -notmatch 'WindowsApps') { $python=$cmd.Source; break }
+    }
+    if (!$python) { $python=(Get-Command python -ErrorAction Stop).Source }
+    function Find-Tool([string]$BaseName,[string]$Directory) {
+        foreach ($candidate in @($BaseName, "$BaseName.exe")) {
+            if ($Directory) {
+                $full=Join-Path $Directory $candidate
+                if (Test-Path -LiteralPath $full) { return $full }
+            }
+        }
+        $cmd=Get-Command $BaseName -ErrorAction SilentlyContinue
+        if ($cmd) { return $cmd.Source }
+        return (Get-Command "$BaseName.exe" -ErrorAction Stop).Source
+    }
+    $clangDir=Split-Path -Parent $clang
+    $objcopy=Find-Tool 'llvm-objcopy' $clangDir
     $image="$out/OurOS-QEMU-RV64.img"
     & $objcopy -O binary $elf $image
     if ($LASTEXITCODE) { throw 'RV64 flat image build failed' }
-    $ar=Join-Path (Split-Path -Parent $clang) 'llvm-ar.exe'
-    if (!(Test-Path -LiteralPath $ar)) { $ar=(Get-Command llvm-ar -ErrorAction Stop).Source }
+    $ar=Find-Tool 'llvm-ar' $clangDir
     $objects=@()
     $libSources=@('user/runtime/call-riscv64.S','lib/memory.c','kernel/process/app_args.c',
                   'user/runtime/allocator.c','user/runtime/allocator_svc.c','user/runtime/libc.c')
@@ -62,11 +78,11 @@ try {
         user/runtime/sdk-note.S @libSources -o $library
     if ($LASTEXITCODE) { throw 'RV64 libuos shared build failed' }
     $applications=@()
-    foreach ($source in @('posix','posix_main','pthread','inet')) {
+    foreach ($source in @('posix','posix_main','pthread','inet','dlfcn')) {
         & $clang @flags -Iuser/runtime/posix -Iuser/runtime -c "user/runtime/$source.c" -o "$out/$source.o"
         if ($LASTEXITCODE) { throw "RV64 POSIX $source build failed" }
     }
-    & $ar rcsD "$out/libposix.a" "$out/posix.o" "$out/posix_main.o" "$out/pthread.o" "$out/inet.o"
+    & $ar rcsD "$out/libposix.a" "$out/posix.o" "$out/posix_main.o" "$out/pthread.o" "$out/inet.o" "$out/dlfcn.o"
     if ($LASTEXITCODE) { throw 'RV64 POSIX archive failed' }
     foreach ($app in @('shell','hello','badptr','forkchk','spin','echo','cat','wc','portdiag','grep','head','tail','cut','sort','uniq','tr','cmp','hexdump','forth')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
@@ -128,7 +144,7 @@ try {
     if ($LASTEXITCODE) { throw 'RV64 jit_wx build failed' }
     $applications+=$jitWx
     $wasmDir="$out/wasm"
-    python scripts/wasm_fixtures.py $wasmDir
+    & $python scripts/wasm_fixtures.py $wasmDir
     if ($LASTEXITCODE) { throw 'RV64 wasm fixture generation failed' }
     foreach ($name in @('QTESTJIT.BIN','QTESTJOP.BIN','QTESTWLP.BIN','QTESTWNM.BIN','QTESTWOB.BIN','QTESTWNF.BIN','QTESTWIO.BIN','QTESTIN.BIN')) {
         $applications+="$wasmDir/$name"
@@ -156,27 +172,28 @@ try {
     . "$PSScriptRoot/data-format.ps1"
     $data="$out/data-v5.bin"
     [IO.File]::WriteAllBytes((Join-Path $ProjectRoot $data),(New-OurOSDataPartition -Version 5))
-    python scripts/image-riscv64.py $disk $data @applications --library $library
+    & $python scripts/image-riscv64.py $disk $data @applications --library $library
     if ($LASTEXITCODE) { throw 'RV64 FAT32 boot disk build failed' }
     if ($Test) {
-        $qemu=Join-Path (Split-Path -Parent $QemuExe) 'qemu-system-riscv64.exe'
+        $qemuDir=if ($QemuExe) { Split-Path -Parent $QemuExe } else { '' }
+        $qemu=Find-Tool 'qemu-system-riscv64' $qemuDir
         $testDisk="$out/rv64-persistence-test.img"
         Copy-Item -LiteralPath $disk -Destination $testDisk -Force
         try {
-            python scripts/test-riscv64.py $qemu $elf $testDisk write
+            & $python scripts/test-riscv64.py $qemu $elf $testDisk write
             if ($LASTEXITCODE) { throw 'RV64 ELF guest checks failed' }
-            python scripts/test-riscv64.py $qemu $image $testDisk reopen
+            & $python scripts/test-riscv64.py $qemu $image $testDisk reopen
             if ($LASTEXITCODE) { throw 'RV64 flat image guest checks failed' }
-            python scripts/test-riscv64.py $qemu $image $testDisk reopen 1
+            & $python scripts/test-riscv64.py $qemu $image $testDisk reopen 1
             if ($LASTEXITCODE) { throw 'RV64 single-hart checks failed' }
         } finally { Remove-Item -LiteralPath $testDisk -ErrorAction SilentlyContinue }
-        python scripts/test-riscv64-runtime.py $qemu $image $disk --host-compiler $clang
+        & $python scripts/test-riscv64-runtime.py $qemu $image $disk --host-compiler $clang
         if ($LASTEXITCODE) { throw 'RV64 library rejection or v7 replay checks failed' }
     }
     Write-Output "Built $elf"
     if ($Archive) {
         $zip='image_files/OurOS-QEMU-RV64.zip'
-        python scripts/image-riscv64.py --archive $zip $elf $image $disk
+        & $python scripts/image-riscv64.py --archive $zip $elf $image $disk
         if ($LASTEXITCODE) { throw 'RV64 boot ZIP verification failed' }
         Remove-Item -LiteralPath $image,$disk
     } else {

@@ -113,6 +113,25 @@ def check_status_lines(status_lines):
         raise ValueError(f"Unignored or newly added binary archive(s): {', '.join(bad[:5])}")
 
 
+def check_status_nul(raw_bytes):
+    """Reject staged or unignored working-tree .zip/.img additions from `git status --porcelain -uall -z`."""
+    tokens = raw_bytes.decode("utf-8", errors="surrogateescape").split("\0")
+    lines = []
+    i = 0
+    while i < len(tokens):
+        entry = tokens[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        code = entry[:2]
+        path = entry[3:]
+        if "R" in code or "C" in code:
+            if i < len(tokens):
+                i += 1
+        lines.append(f"{code} {path}")
+    check_status_lines(lines)
+
+
 def check_gitignore_rules(root=ROOT):
     """Verify .gitignore rejects new .zip/.img files everywhere while keeping manifests."""
     ignored_probes = ("release.zip", "disk.img", "image_files/new-release.zip", "image_files/new-release.img")
@@ -132,8 +151,8 @@ def run_check(root=ROOT, allowlist_path=ALLOWLIST_PATH):
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode("utf-8").split("\0")
     tracked = [item for item in tracked if item]
     zip_count = check_tracked_archives(tracked, allowlist)
-    status = subprocess.check_output(["git", "status", "--porcelain"], cwd=root, text=True).splitlines()
-    check_status_lines(status)
+    status = subprocess.check_output(["git", "status", "--porcelain", "-uall", "-z"], cwd=root)
+    check_status_nul(status)
     check_gitignore_rules(root)
     retirement = root / RETIREMENT_PATH.relative_to(ROOT)
     check_retirement(root, allowlist, json.loads(retirement.read_text(encoding="utf-8")))

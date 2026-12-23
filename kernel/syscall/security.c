@@ -273,6 +273,7 @@ int64_t syscall_security(struct process *p,struct exception_frame *f)
         unsigned char sample[UOS_RANDOM_MAX];
         if (!b || b>sizeof(sample)) { return UOS_ERROR; }
         if (!proc_user_range(p,a,(size_t)b,true)) { return UOS_EFAULT; }
+        if (proc_entropy_dtb) { (void)platform_rng_prepare(proc_entropy_dtb); }
         bool ok=platform_random_bytes(sample,(size_t)b)==BLOCK_OK;
         if (ok) { proc_user_copy(p,a,sample,(size_t)b,true); }
         crypto_wipe(sample,sizeof(sample));

@@ -189,14 +189,33 @@ enum bt_hci_result bt_h4_rx_feed(struct bt_h4_rx *rx,uint8_t byte)
     return BT_HCI_OK;
 }
 
+static void drain_rx(const struct bt_uart_io *io)
+{
+    uint64_t limit=io->hz/500u+1u;
+    uint64_t start=io->ticks(io->context),last=start;
+    unsigned idle_spins=0;
+    for (unsigned count=0;count<512u;++count) {
+        uint64_t now=io->ticks(io->context);
+        if (now-start>=limit) { break; }
+        uint8_t stale=0;
+        if (!io->rx_byte(io->context,&stale)) { break; }
+        if (now!=last) { last=now;idle_spins=0; }
+        else if (++idle_spins>=2048u) { break; }
+    }
+}
+
 static enum bt_hci_result wait_event(const struct bt_uart_io *io,uint16_t opcode,
                                      uint8_t *reply,size_t reply_cap,size_t *reply_len)
 {
     struct bt_h4_rx rx;
     bt_h4_rx_reset(&rx);
     uint64_t limit=io->hz/2u+io->hz%2u;
-    uint64_t start=io->ticks(io->context);
-    for (unsigned spins=0;spins<2000000u && io->ticks(io->context)-start<limit;++spins) {
+    uint64_t start=io->ticks(io->context),last=start;
+    for (unsigned idle_spins=0;idle_spins<2000000u;) {
+        uint64_t now=io->ticks(io->context);
+        if (now-start>=limit) { break; }
+        if (now!=last) { last=now;idle_spins=0; }
+        else { ++idle_spins; }
         uint8_t b=0;
         if (!io->rx_byte(io->context,&b)) { continue; }
         enum bt_hci_result fr=bt_h4_rx_feed(&rx,b);
@@ -277,8 +296,12 @@ enum bt_hci_result bt_hci_passive_scan(const struct bt_uart_io *io,unsigned seco
     if (r==BT_HCI_OK) {
         struct bt_h4_rx rx;
         bt_h4_rx_reset(&rx);
-        uint64_t start=io->ticks(io->context),limit=io->hz*seconds;
-        for (unsigned spins=0;spins<20000000u && io->ticks(io->context)-start<limit;++spins) {
+        uint64_t start=io->ticks(io->context),last=start,limit=io->hz*seconds;
+        for (unsigned idle_spins=0;idle_spins<20000000u;) {
+            uint64_t now=io->ticks(io->context);
+            if (now-start>=limit) { break; }
+            if (now!=last) { last=now;idle_spins=0; }
+            else { ++idle_spins; }
             uint8_t byte;
             if (!io->rx_byte(io->context,&byte)) { continue; }
             r=bt_h4_rx_feed(&rx,byte);
@@ -302,7 +325,9 @@ enum bt_hci_result bt_hci_passive_scan(const struct bt_uart_io *io,unsigned seco
         }
         if (r==BT_HCI_OK && io->ticks(io->context)-start<limit) { r=BT_HCI_TIMEOUT; }
     }
+    drain_rx(io);
     enum bt_hci_result stopped=bt_hci_cmd_sync(io,BT_HCI_OP_LE_SCAN_ENABLE,disable,sizeof(disable),NULL,0,NULL);
+    if (stopped!=BT_HCI_OK && r!=BT_HCI_OK) { return BT_HCI_RESTORE; }
     return r==BT_HCI_OK ? stopped : r;
 }
 

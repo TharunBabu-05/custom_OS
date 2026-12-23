@@ -631,6 +631,7 @@ static enum fs_result check_fat_table(struct fat32_volume *v,const unsigned char
                 if (changed) {
                     r=write_sector(v,lba+mirror*v->fat_sectors,updated);
                     if (r!=FS_OK) { return r; }
+                    if (!j && v->fats>1 && block_flush(&v->device)!=BLOCK_OK) { return FS_IO; }
                 }
             }
         }

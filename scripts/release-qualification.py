@@ -142,10 +142,15 @@ def main():
     if len(archives) == 1:
         report = qualify(args.directory, archives[0], args.revision, jobs)
     else:
-        report = {"source_revision": args.revision, "verdict": "UNQUALIFIED",
+        job_status = {job: jobs.get(job, {}).get("result", "missing") for job in REQUIRED_JOBS}
+        report = {"source_revision": args.revision,
+                  "created_at": datetime.now(timezone.utc).isoformat(),
+                  "jobs": job_status,
+                  "targets": {},
+                  "physical_pi5": {"status": "Pending hardware", "procedure": "docs/pi5-release-handoff.md"},
                   "errors": [f"Expected one SDK artifact, found {len(archives)}"] + [
-                      f"{job}: {jobs.get(job, {}).get('result', 'missing')}"
-                      for job in REQUIRED_JOBS if jobs.get(job, {}).get("result") != "success"]}
+                      f"{job}: {state}" for job, state in job_status.items() if state != "success"],
+                  "verdict": "UNQUALIFIED"}
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"Release qualification: {report['verdict']}")

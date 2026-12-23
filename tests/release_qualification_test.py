@@ -38,7 +38,12 @@ class QualificationTest(unittest.TestCase):
                                      str(root), str(report), "--revision", "1" * 40, "--jobs", str(jobs)],
                                     capture_output=True, check=False)
             self.assertEqual(result.returncode, 1)
-            errors = json.loads(report.read_text(encoding="utf-8"))["errors"]
+            payload = json.loads(report.read_text(encoding="utf-8"))
+            self.assertEqual(payload["verdict"], "UNQUALIFIED")
+            for key in ("created_at", "jobs", "targets", "physical_pi5"):
+                self.assertIn(key, payload)
+            self.assertEqual(payload["jobs"]["windows-qemu"], "failure")
+            errors = payload["errors"]
             self.assertIn("Expected one SDK artifact, found 0", errors)
             self.assertIn("windows-qemu: failure", errors)
             self.assertIn("release-target: failure", errors)

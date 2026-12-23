@@ -41,7 +41,8 @@ def handoff(directory, sdk, output):
         targets[target] = row
     report = {"format": "OurOS-candidate-v1", "created_at": datetime.now(timezone.utc).isoformat(),
               "source": verified["source"], "sdk": {"name": sdk.name, "sha256": verified["sdk_sha256"],
-              "version": inventory["sdk_version"], "syscall_abi": inventory["syscall_abi"]}, "targets": targets,
+              "version": inventory["sdk_version"], "syscall_abi": inventory["syscall_abi"],
+              "syscall_abi_minor": inventory.get("syscall_abi_minor", 0)}, "targets": targets,
               "promotion": "BLOCKED", "required": ["Exact-revision hosted CI", "Reproducibility",
                   "Signed physical installation and boot", "Physical version upgrade and watchdog rollback",
                   "Physical recovery and multi-hour independent daily use", "Independent artifact replay"]}
@@ -49,7 +50,7 @@ def handoff(directory, sdk, output):
     (output / "candidate.json").write_text(json.dumps(report, indent=2)+"\n", encoding="utf-8")
     lines = ["# OurOS release candidate", "", f"Revision `{report['source']['revision']}`",
              f"Source inputs SHA-256 `{report['source']['inputs_sha256']}`",
-             f"SDK {report['sdk']['version']}, syscall ABI {report['sdk']['syscall_abi']}",
+             f"SDK {report['sdk']['version']}, syscall ABI {report['sdk']['syscall_abi']}.{report['sdk']['syscall_abi_minor']}",
              f"SDK SHA-256 `{report['sdk']['sha256']}`", "", "Promotion blocked pending qualification.", "",
              "## Compatibility and evidence", "", "| Target | Filesystem | Local evidence | Archive SHA-256 |",
              "| --- | --- | --- | --- |"]
@@ -58,9 +59,11 @@ def handoff(directory, sdk, output):
     lines += ["", "## Installation and recovery", "", "- Pi 5 guided install and rollback procedures in docs/pi5-installation-and-acceptance.md.",
               "- QEMU target launch information in docs/riscv64.md, docs/x86_64.md and docs/pi5-disaster-recovery.md.",
               "- Keep the previous installation and its verified backup until the upgrade and recovery checks pass.",
-              "", "## Changes in this candidate", "", "- RV64 shared mappings, private COW and packaged descriptor checks.",
-              "- x86_64 PIE libraries and UEFI keyboard/storage recovery.", "- OurHV persistent admission and stopped guest migration.",
-              "- Signed guided installer, factory reset, version-upgrade and extended daily-use qualification.",
+              "", "## Changes in this candidate", "",
+              "- Syscall ABI v1.1 (`UOS_ESTOPPED` unique error, `abi_minor` compatibility checks, and updated SDK metadata).",
+              "- Kernel, storage, hypervisor, and networking stability fixes across AArch64, RV64, and x86_64.",
+              "- Repository bloat controls with NUL-delimited status verification and consistent qualification report schemas.",
+              "- Cross-platform script and SDK packaging updates; physical Pi 5 hardware qualification remains pending.",
               "", "## Promotion requirements", "", *[f"- {item}" for item in report["required"]], "",
               "Use scripts/promote-release.py --preview with matching reports before publishing."]
     (output / "handoff.md").write_text("\n".join(lines)+"\n", encoding="utf-8")

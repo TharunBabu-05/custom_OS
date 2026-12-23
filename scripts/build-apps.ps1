@@ -104,8 +104,9 @@ try {
         Invoke-Tool gcc ($flags+@('-c','user/runtime/posix_main.c','-o',"$out/posix_main.o"))
         Invoke-Tool gcc ($flags+@('-c','user/runtime/pthread.c','-o',"$out/pthread.o"))
         Invoke-Tool gcc ($flags+@('-c','user/runtime/inet.c','-o',"$out/inet.o"))
+        Invoke-Tool gcc ($flags+@('-c','user/runtime/dlfcn.c','-o',"$out/dlfcn.o"))
         Invoke-Tool gcc @('-mcpu=cortex-a53','-c','user/runtime/sigreturn.S','-o',"$out/sigreturn.o")
-        Invoke-Tool ar @('rcsD',"$out/libposix.a","$out/posix.o","$out/posix_main.o","$out/sigreturn.o","$out/pthread.o","$out/inet.o")
+        Invoke-Tool ar @('rcsD',"$out/libposix.a","$out/posix.o","$out/posix_main.o","$out/sigreturn.o","$out/pthread.o","$out/inet.o","$out/dlfcn.o")
     }
     $imageLimit=16777216
     $built=0

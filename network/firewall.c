@@ -21,7 +21,7 @@ static struct uos_firewall_info counters={.default_allow={1,1}};
 static uint64_t clock_ms;
 static bool deny_profile;
 
-enum { FRAGMENT_SLOTS=16,FRAME_LIMIT=1514,FRAGMENT_TIMEOUT=15000 };
+enum { FRAGMENT_SLOTS=16,ATOMIC_SEEN_SLOTS=16,FRAME_LIMIT=1514,FRAGMENT_TIMEOUT=15000 };
 struct fragments {
     uint64_t expires,touched;
     uint32_t id;
@@ -30,7 +30,14 @@ struct fragments {
     bool first,last,rejected;
     uint8_t addresses[32],frame[FRAME_LIMIT],present[(FRAME_LIMIT+7)/8];
 };
+struct atomic_seen {
+    uint64_t expires,touched;
+    uint32_t id;
+    unsigned interface;
+    uint8_t addresses[32];
+};
 static struct fragments fragment_slots[FRAGMENT_SLOTS];
+static struct atomic_seen atomic_records[ATOMIC_SEEN_SLOTS];
 static uint8_t atomic_frame[FRAME_LIMIT];
 
 static bool prefix(const uint8_t *a,const uint8_t *b,unsigned bits)
@@ -284,10 +291,41 @@ static bool fragment_matches(const struct fragments *s,unsigned interface,unsign
         (family==6 || s->protocol==protocol) && net_equal(s->addresses,addresses,family==4 ? 8 : 32);
 }
 
+static bool atomic_collides(unsigned interface,uint32_t id,const uint8_t *addresses,uint64_t now)
+{
+    for (unsigned i=0;i<ATOMIC_SEEN_SLOTS;++i) {
+        const struct atomic_seen *a=&atomic_records[i];
+        if (a->expires>now && a->interface==interface && a->id==id && net_equal(a->addresses,addresses,32)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void atomic_record(unsigned interface,uint32_t id,const uint8_t *addresses,uint64_t now)
+{
+    struct atomic_seen *slot=NULL,*oldest=NULL;
+    for (unsigned i=0;i<ATOMIC_SEEN_SLOTS;++i) {
+        struct atomic_seen *a=&atomic_records[i];
+        if (a->expires<=now) { if (!slot) { slot=a; } continue; }
+        if (a->interface==interface && a->id==id && net_equal(a->addresses,addresses,32)) {
+            a->touched=now;
+            a->expires=now>UINT64_MAX-FRAGMENT_TIMEOUT ? UINT64_MAX : now+FRAGMENT_TIMEOUT;
+            return;
+        }
+        if (!oldest || a->touched<oldest->touched) { oldest=a; }
+    }
+    if (!slot) { slot=oldest; }
+    if (!slot) { return; }
+    slot->expires=now>UINT64_MAX-FRAGMENT_TIMEOUT ? UINT64_MAX : now+FRAGMENT_TIMEOUT;
+    slot->touched=now;slot->id=id;slot->interface=interface;
+    memcpy(slot->addresses,addresses,32);
+}
+
 static struct fragments *fragment_slot(unsigned interface,unsigned family,unsigned protocol,uint32_t id,
                                        const uint8_t *addresses,uint64_t now)
 {
-    struct fragments *free_slot=NULL,*oldest=NULL;
+    struct fragments *free_slot=NULL,*oldest=NULL,*oldest_rejected=NULL;
     size_t bytes=family==4 ? 8 : 32;
     for (unsigned i=0;i<FRAGMENT_SLOTS;++i) {
         struct fragments *s=&fragment_slots[i];
@@ -295,10 +333,14 @@ static struct fragments *fragment_slot(unsigned interface,unsigned family,unsign
         if (fragment_matches(s,interface,family,protocol,id,addresses,now)) {
             s->touched=now;return s;
         }
-        /* Retain overlap rejection records for their original lifetime. */
-        if (!s->rejected && (!oldest || s->touched<oldest->touched)) { oldest=s; }
+        /* Prefer evicting active slots over overlap rejection records, but
+         * allow evicting the oldest rejected slot so 16 bad packets cannot
+         * block all fragment reassembly for FRAGMENT_TIMEOUT. */
+        if (s->rejected) {
+            if (!oldest_rejected || s->touched<oldest_rejected->touched) { oldest_rejected=s; }
+        } else if (!oldest || s->touched<oldest->touched) { oldest=s; }
     }
-    if (!free_slot) { free_slot=oldest; }
+    if (!free_slot) { free_slot=oldest ? oldest : oldest_rejected; }
     if (!free_slot) { return NULL; }
     uint64_t expires=now>UINT64_MAX-FRAGMENT_TIMEOUT ? UINT64_MAX : now+FRAGMENT_TIMEOUT;
     *free_slot=(struct fragments){.expires=expires,.touched=now,.family=family,.interface=interface,.id=id,.protocol=protocol};
@@ -311,9 +353,14 @@ static bool reassemble(unsigned interface,const uint8_t **frame,size_t *bytes,ui
 {
     const uint8_t *p=*frame,*ip=p+14,*payload=ip+v->offset;
     size_t header=14+v->offset-(family==6 ? 8u : 0u),offset=v->fragment_offset,end=offset+v->bytes;
-    if ((p[0]&1) || !v->bytes || (v->more && (v->bytes&7)) || end>FRAME_LIMIT-header) { return false; }
+    if ((p[0]&1) || !v->bytes || (v->more && (v->bytes&7)) || end>FRAME_LIMIT-header) {
+        ++counters.dropped[0];return false;
+    }
+    if (family==6 && atomic_collides(interface,v->fragment_id,ip+8,now)) {
+        ++counters.dropped[0];return false;
+    }
     struct fragments *s=fragment_slot(interface,family,v->protocol,v->fragment_id,ip+(family==4 ? 12 : 8),now);
-    if (!s || s->rejected) { return false; }
+    if (!s || s->rejected) { ++counters.dropped[0];return false; }
     if ((s->header && (s->protocol!=v->protocol || s->header!=header || s->next_field!=v->next_field ||
                        !net_equal(s->frame,p,12) || (family==6 && (s->frame[20]!=p[20] ||
                         !net_equal(s->frame+54,p+54,header-54))))) ||
@@ -350,6 +397,7 @@ static bool reassemble(unsigned interface,const uint8_t **frame,size_t *bytes,ui
     return firewall_frame_on(interface,UOS_FW_IN,*frame,*bytes,now);
 discard:
     s->rejected=true;
+    ++counters.dropped[0];
     return false;
 }
 
@@ -360,7 +408,7 @@ bool firewall_ingress(unsigned interface,const uint8_t **frame,size_t *bytes,uin
     if (*bytes>=34 && net_be16(p+12)==0x0800 && (net_be16(ip+6)&0x3fff)) {
         unsigned total=net_be16(ip+2),bits=net_be16(ip+6);
         if (ip[0]!=0x45 || !ip[8] || total<20 || total>*bytes-14 || (bits&0xc000) ||
-            net_checksum(ip,20,0)) { return false; }
+            net_checksum(ip,20,0)) { ++counters.dropped[0];return false; }
         struct net_ipv6_view v={.offset=20,.bytes=total-20,.protocol=ip[9],.fragment_id=net_be16(ip+4),
             .fragment_offset=(bits&0x1fff)*8,.more=(bits&0x2000)!=0};
         return reassemble(interface,frame,bytes,now,4,&v);
@@ -372,12 +420,15 @@ bool firewall_ingress(unsigned interface,const uint8_t **frame,size_t *bytes,uin
             /* IPv6 atomic fragments must never collide with a queued ID. */
             for (unsigned i=0;i<FRAGMENT_SLOTS;++i) {
                 if (fragment_matches(&fragment_slots[i],interface,6,v.protocol,v.fragment_id,ip+8,now)) {
-                    return false;
+                    ++counters.dropped[0];return false;
                 }
             }
             size_t header=14+v.offset-8;
             if (header+v.bytes>FRAME_LIMIT || (v.protocol==58 &&
-                (v.bytes<8 || (ip[v.offset]>=133 && ip[v.offset]<=137)))) { return false; }
+                (v.bytes<8 || (ip[v.offset]>=133 && ip[v.offset]<=137)))) {
+                ++counters.dropped[0];return false;
+            }
+            atomic_record(interface,v.fragment_id,ip+8,now);
             memcpy(atomic_frame,p,header);memcpy(atomic_frame+header,ip+v.offset,v.bytes);
             atomic_frame[14+v.next_field]=(uint8_t)v.protocol;
             net_put16(atomic_frame+18,(unsigned)(v.bytes+header-54));

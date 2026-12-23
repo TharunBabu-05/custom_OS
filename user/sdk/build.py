@@ -71,7 +71,7 @@ def check_compat(manifest_path, target):
                 raise ValueError("invalid compat.txt")
             req_abi = int(value)
         elif key == "abi_minor":
-            if req_minor is not None or not re.fullmatch(r"[0-9]+", value) or not 0 < int(value) <= 0xffffffff:
+            if req_minor is not None or not re.fullmatch(r"[0-9]+", value) or not 0 <= int(value) <= 0xffffffff:
                 raise ValueError("invalid compat.txt")
             req_minor = int(value)
         elif key == "arch":

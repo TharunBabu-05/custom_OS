@@ -243,6 +243,33 @@ static void fragment_tests(unsigned family)
         assert(firewall_ingress(nic,&p,&n,15200)==(nic==UOS_FW_QEMU_SECONDARY));
     }
     firewall_clear();
+    if (family==6) {
+        firewall_profile(true);allow.interface=UOS_FW_QEMU;assert(firewall_add(&allow));
+        p=frame;n=udp_fragment(frame,6,77,0,false,payload,sizeof(payload));
+        assert(firewall_ingress(UOS_FW_QEMU,&p,&n,20000));
+        p=frame;n=udp_fragment(frame,6,77,0,true,payload,16);
+        assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,20001));
+        p=frame;n=udp_fragment(frame,6,77,16,false,payload,8);
+        assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,20002));
+        firewall_info(&info);
+        assert(info.dropped[0]==2);
+        firewall_clear();
+    }
+    /* 16 overlap-rejected fragment IDs must not block legitimate traffic for 15s. */
+    firewall_profile(true);allow.interface=UOS_FW_QEMU;assert(firewall_add(&allow));
+    for (unsigned id=40;id<56;++id) {
+        p=frame;n=udp_fragment(frame,family,id,0,true,payload,16);
+        assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,30000+id));
+        n=udp_fragment(frame,family,id,8,false,payload,16);
+        assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,30000+id));
+    }
+    firewall_info(&info);
+    assert(info.dropped[0]>=16);
+    p=frame;n=udp_fragment(frame,family,99,0,true,payload,16);
+    assert(!firewall_ingress(UOS_FW_QEMU,&p,&n,30100));
+    n=udp_fragment(frame,family,99,16,false,payload,8);
+    assert(firewall_ingress(UOS_FW_QEMU,&p,&n,30101));
+    firewall_clear();
 }
 
 static enum block_result nd_output(void *context,const void *frame,size_t bytes)

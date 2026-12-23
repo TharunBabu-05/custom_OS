@@ -82,9 +82,14 @@ static void write_reg(uintptr_t base, unsigned offset, uint32_t word)
         }
         if (!set) {
             const uint32_t registers[]={rtc_time,alarm_time,alarm_pending,alarm_enabled};
-            message[6]=registers[selector];
-            if (selector==3 && mode==ENABLE_FLAGS) { message[6]=2; }
-            if (selector==3 && mode==STALE_ENABLE) { message[6]=0; }
+            if (reply_bytes==4) {
+                message[5]=registers[selector];
+                message[6]=0xdeadbeefu;
+            } else {
+                message[6]=registers[selector];
+                if (selector==3 && mode==ENABLE_FLAGS) { message[6]=2; }
+                if (selector==3 && mode==STALE_ENABLE) { message[6]=0; }
+            }
         }
     } else if (reboot) {
         if (set && mode!=REFUSED && mode!=UNSUPPORTED && mode!=SET_NO_EFFECT) { reboot_flags=selector; }

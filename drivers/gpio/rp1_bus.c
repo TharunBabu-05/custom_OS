@@ -519,11 +519,70 @@ static void report_bus_table(const void *dtb)
 
 static bool same(const char *a,const char *b) { while (*a && *a==*b) { ++a; ++b; } return *a==*b; }
 
+static bool starts_with(const char *s,const char *prefix)
+{ while (*prefix && *s==*prefix) { ++s; ++prefix; } return !*prefix; }
+
+#ifdef OUROS_PI5
+static bool parse_i2c_addr(const char *text,uint16_t *out)
+{
+    if (!text || !text[0]) { return false; }
+    unsigned base=10u;
+    if (text[0]=='0' && (text[1]=='x' || text[1]=='X')) { base=16u;text+=2; }
+    if (!text[0]) { return false; }
+    unsigned value=0;
+    for (;*text;++text) {
+        unsigned d;
+        if (*text>='0' && *text<='9') { d=(unsigned)(*text-'0'); }
+        else if (base==16u && *text>='a' && *text<='f') { d=(unsigned)(*text-'a'+10); }
+        else if (base==16u && *text>='A' && *text<='F') { d=(unsigned)(*text-'A'+10); }
+        else { return false; }
+        value=value*base+d;
+        if (value>0x7fu) { return false; }
+    }
+    if (value<0x08u || value>0x77u) { return false; }
+    *out=(uint16_t)value;
+    return true;
+}
+#endif
+
 bool rp1_bus_command(const char *line,uintptr_t dtb,uintptr_t uart)
 {
 #ifdef OUROS_PI5
     if (same(line,"rp1businfo")) {
         report_bus_table((const void *)dtb);
+        return true;
+    }
+    if (same(line,"rp1i2cprobe") || starts_with(line,"rp1i2cprobe ")) {
+        uint16_t addr=0;
+        if (!starts_with(line,"rp1i2cprobe ") || !parse_i2c_addr(line+12,&addr)) {
+            console_write("Usage: rp1i2cprobe <addr7> (0x08..0x77)\n");
+            return true;
+        }
+        struct rp1_bus_desc d;
+        if (uart!=RP1_LIVE_BASE+0x30000 || !rp1_bus_discover((const void *)dtb,0x200000,RP1_BUS_I2C,0u,&d)) {
+            console_write("RP1 I2C node unavailable.\n"); return true;
+        }
+        if (!d.enabled) { console_write("RP1 I2C probe skipped: disabled in device tree.\n"); return true; }
+        uint64_t base;uint32_t last;
+        const struct xhci_observer bridge={mmio_read,(void *)RP1_PCIE_BASE,0x4100};
+        if (!rp1_bus_live_range(&d,&base,&last) || !mmu_ensure_enabled() ||
+            !mmu_device_mapped(RP1_PCIE_BASE,bridge.span) || !mmu_device_mapped(base,(size_t)d.bytes) ||
+            rp1_reachable(&bridge,last)!=RP1_SNAPSHOT_OK) {
+            console_write("RP1 I2C probe skipped: live PCIe register span unavailable.\n"); return true;
+        }
+        const struct resource_range claim={RESOURCE_MMIO,0,base,d.bytes};
+        unsigned ticket=resource_acquire("rp1-i2c-probe",&claim,1);
+        if (!ticket) { console_write("RP1 I2C claim busy.\n"); return true; }
+        const struct rp1_bus_io io={(void *)(uintptr_t)base,mmio_read,mmio_write,bus_ticks,timer_frequency()};
+        uint8_t byte=0;
+        uint32_t abort=0;
+        enum rp1_bus_result res=rp1_i2c_xfer(&io,addr,NULL,0u,&byte,1u,&abort);
+        if (res!=RP1_BUS_RESTORE) { (void)resource_release(ticket); }
+        console_write(res==RP1_BUS_OK ? "PASS: RP1 I2C probe read 1 byte and restored controller.\n" : rp1_bus_error(res));
+        if (res!=RP1_BUS_OK) {
+            if (abort) { console_write(" abort="); console_hex(abort); }
+            console_write("\n");
+        }
         return true;
     }
     if (same(line,"rp1gpioirq")) {
@@ -583,7 +642,8 @@ bool rp1_bus_command(const char *line,uintptr_t dtb,uintptr_t uart)
     }
 #else
     (void)dtb; (void)uart;
-    if (same(line,"rp1businfo") || same(line,"rp1gpioirq") || same(line,"rp1spitest") || same(line,"rp1pwmtest")) {
+    if (same(line,"rp1businfo") || same(line,"rp1gpioirq") || same(line,"rp1spitest") ||
+        same(line,"rp1pwmtest") || same(line,"rp1i2cprobe") || starts_with(line,"rp1i2cprobe ")) {
         console_write("RP1 header bus commands require a Raspberry Pi 5.\n");
         return true;
     }

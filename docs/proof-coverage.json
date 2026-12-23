@@ -25,7 +25,7 @@
     },
     "Automatic trial health gate": {
       "maturity": "works",
-      "source_sha256": "a40cf53857be4079357833f18ff1620cf91441bf16e2c708e5bd9a30333152c9",
+      "source_sha256": "bad1029db0234fa13924a87ff4e99a90d6c08fed089618b7d2d288d068593bb1",
       "physical_captures": 1,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-automatic-trial-health-2026-12-12.txt",
@@ -36,7 +36,7 @@
     },
     "RISC-V 64": {
       "maturity": "partial",
-      "source_sha256": "f6fde1531b9bdd59b776f76dc7f21c0d17120b9d226bd43f1c6e10f239923c03",
+      "source_sha256": "d20033aa8f3f1dfa10369df2d0b582579c5d7a6050054b884d5c6955c4d77a7e",
       "physical_captures": 0,
       "documentation_links": 1,
       "last_capture": null,
@@ -46,7 +46,7 @@
     },
     "x86_64": {
       "maturity": "partial",
-      "source_sha256": "934e8c1e0393dd0597650b98c500404aae28f124e085362b4d336eb361ee1dc8",
+      "source_sha256": "de45177e8571fd3a1af3daac5439ae7504ba0392fcf8db79b96e334568853b61",
       "physical_captures": 0,
       "documentation_links": 1,
       "last_capture": null,
@@ -56,7 +56,7 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "fe3b09eeb55a89c6fbb0654257647a67a778a8297e90456cd8059f607658a02f",
+      "source_sha256": "60133824b206a9c82bc4a67cfa578fde65b952b68747204c92fae042435eea72",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -67,7 +67,7 @@
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "f2e36eea50c6d9ac3f2f11881a9831d4e19bb8a494bf52e3c0c3fc85d3c545ca",
+      "source_sha256": "526f7bafb6827f0f54617da4ce602b28c2b4af6143b0624c1d654f354f357af3",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "7cf1dc932ca2966666147b90f19882cee8467069570f2d8d6934ebd434c7aea1",
+      "source_sha256": "f807f6ed5f0298c2e9204e4de4bd50bb545b4ecc3c9fd41861d81723f389c661",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,7 +89,7 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "4c68529bd478e17262d3e963795c80127e5bff047483e64e8d5eed9c12418f54",
+      "source_sha256": "81416dee35a4add3df2b94e7e34063ec37b4b15737b32269fd50c6d39188801b",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -122,7 +122,7 @@
     },
     "ELF runtime and native tools": {
       "maturity": "partial",
-      "source_sha256": "8a9ca5ee17530b67391e65e9d45bea249684073d3c09aec3ee202366dfc5d66a",
+      "source_sha256": "b14a2ef7e925e5b6fc7ae566f0891b390e1d41bbd2b5a97bb749ee63e5f24eb7",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -133,7 +133,7 @@
     },
     "Local filesystems and package management": {
       "maturity": "works",
-      "source_sha256": "58c962ab4a1784a0c052967cda20220b94a91cb7194c04f83f25925e98f399f8",
+      "source_sha256": "43c08520c629603e69b5deb75f9ba4b4a939dc01cc88742becd6ac9ba787c32f",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-storage-migration-power-cut-2026-11-27.txt",
@@ -144,7 +144,7 @@
     },
     "OurFS v7": {
       "maturity": "partial",
-      "source_sha256": "fbd08f330193ae48d241c382a1b2d34b9f42dbddb6d47d37b5c07a340c9bcbaa",
+      "source_sha256": "bd2e3feb40e7bd7be825e741fc2f9b36a7dfd3a11d70b395c57f7b41ea66fdbb",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -155,7 +155,7 @@
     },
     "Wired Ethernet and DHCP": {
       "maturity": "works",
-      "source_sha256": "bb14849ae8803ad9fe493422a9545d9194bbc86da8580dfe32bbffe9bc319fa5",
+      "source_sha256": "25898752ea48f1c6133f7e7a745b5593f9c1c64bb31ce359024ca6d8f025c1b9",
       "physical_captures": 3,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -166,7 +166,7 @@
     },
     "Wired DHCP recovery": {
       "maturity": "works",
-      "source_sha256": "20fc7f432213109a9fd854d9c8d4fa40e124caf2f2a64cb13f9b2029bb85bab9",
+      "source_sha256": "339d87e33c90fedd7eaa2622eb2c095419cd0414ef10fc442a4500155d7a4ad6",
       "physical_captures": 4,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-wired-dhcp-renewal-2026-12-13.txt",
@@ -188,7 +188,7 @@
     },
     "WPA3 Wi-Fi, DNS and ping": {
       "maturity": "works",
-      "source_sha256": "09c368671c28822870222daf89f48c992054e636521d4708f83db5b14aa368b2",
+      "source_sha256": "dbb0e8ca9f46e8ec6cd220e44178647c4a5f9fadf634fb8d6fd2549d816c4d00",
       "physical_captures": 3,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -199,7 +199,7 @@
     },
     "TLS and HTTPS": {
       "maturity": "partial",
-      "source_sha256": "dab0a1234c8bc3b0e740044866dc26f8749a71ca7d1e8a45d5fb9cf0f7d2aec5",
+      "source_sha256": "4b6c56f6a0ee737705757f124f16fd4d6ae0f5daa69975cbb6b5bf89494031e6",
       "physical_captures": 3,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -210,7 +210,7 @@
     },
     "SSH, HTTP, chat and distributed networking": {
       "maturity": "partial",
-      "source_sha256": "cc6c8192d729ebf184149cd7b24843427c8e164592cc2ce8600f8fac9e89d8a8",
+      "source_sha256": "3f6cff61e817e6caec4d4f4301b24fc4317c9337ccfb23282b94a06c611b65f8",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -253,7 +253,7 @@
     },
     "Pi 5 external PCIe and NVMe": {
       "maturity": "probe-only",
-      "source_sha256": "676421871a3c4cc19902c7026ec0d8aa9fd94b927306a08f0acf28daa0bb0f49",
+      "source_sha256": "753118b42a45b0ff9632a09212a82ebe0f62f7a1bd8bcdfd40de510c396a1bdc",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-pcie-inventory-pass-2026-11-24.txt",
@@ -264,7 +264,7 @@
     },
     "Pi 5 RP1 GPIO, DMA and MSI-X": {
       "maturity": "partial",
-      "source_sha256": "d0e11413b2816b2569543802c292c887a9af9013b5bb911d5b1715772f363da5",
+      "source_sha256": "d152940bfb4b93f12be27a409539d2c61e99cb003b715fe124f391a4a5ab3ded",
       "physical_captures": 3,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-rp1-msix-2026-11-22.txt",
@@ -275,7 +275,7 @@
     },
     "Pi 5 I2C, SPI, PWM and Bluetooth": {
       "maturity": "probe-only",
-      "source_sha256": "8c4c37c37df74ec25779e8dc0ba5de3272a0ab0eeaaec30b9a4cfd530bcf976b",
+      "source_sha256": "a4446ee2447ea0bb64148eb02edce46d44bdb37122c1560bfaa98f85b22d2278",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -286,7 +286,7 @@
     },
     "Pi 5 thermal, RTC and power": {
       "maturity": "partial",
-      "source_sha256": "d48eef3055503b80adb1a708b879b456586638e671a54e899ab69ada6e286849",
+      "source_sha256": "6c1269a57f333c73a647ce922d5831db19e6c8961f082d31c8195fd229677eb5",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-rtc-power-2026-11-24.txt",
@@ -308,7 +308,7 @@
     },
     "Measured boot and integrity": {
       "maturity": "partial",
-      "source_sha256": "db2ebe81dbe80417ac9c13dc62f8d5c92bc113c16b38d9fbd91edd75ae665d64",
+      "source_sha256": "eee0ddebb96d659bfebfb30923a76ac519ba5718bf22d13d78d73e00d6a0b21a",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-slot-b-cold-boot-2026-12-12.txt",

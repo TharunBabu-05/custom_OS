@@ -23,6 +23,11 @@ class RepoBloatTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unignored or newly added binary"):
             BLOAT["check_status_lines"](["A  build/disk.img"])
         BLOAT["check_status_lines"]([" M README.md", "?? docs/notes.txt"])
+        BLOAT["check_status_nul"](b" M README.md\0R  docs/new name.md\0docs/old.zip\0")
+        with self.assertRaisesRegex(ValueError, "Unignored or newly added binary"):
+            BLOAT["check_status_nul"](b"?? untracked dir/my archive.zip\0")
+        with self.assertRaisesRegex(ValueError, "Unignored or newly added binary"):
+            BLOAT["check_status_nul"](b"A  images/new disk.img\0")
         BLOAT["check_gitignore_rules"](ROOT)
         self.assertEqual(BLOAT["run_check"](),len(BLOAT["load_allowlist"]()))
 

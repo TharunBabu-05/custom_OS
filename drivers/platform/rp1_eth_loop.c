@@ -365,22 +365,24 @@ bool rp1_eth_dma_ipv6_enable(struct rp1_eth_dma *s)
 {
     if (s->ipv6_enabled) { return true; }
     const struct rp1_dma_io *io=s->io;
-    uint32_t config;
-    if (!io->read(io->context,NCFGR,&config) || !io->read(io->context,HASH_LOW,&s->hash_low) ||
-        !io->read(io->context,HASH_HIGH,&s->hash_high)) { return false; }
-    s->ipv6_filter_saved=true;
+    if (!s->ipv6_filter_saved) {
+        if (!io->read(io->context,NCFGR,&s->ipv6_config) ||
+            !io->read(io->context,HASH_LOW,&s->hash_low) ||
+            !io->read(io->context,HASH_HIGH,&s->hash_high)) { return false; }
+        s->ipv6_filter_saved=true;
+    }
     s->routes6=(struct ip_route_table){0};
     ipv6_init(&s->ipv6,&s->routes6,1,rp1_eth_mac);
     /* Link-local and SLAAC addresses share the MAC-derived interface ID. */
     uint64_t hash=rp1_eth_ipv6_hash(s->ipv6.local.bytes);
     s->ipv6_enabled=set(io,NULL,HASH_LOW,(uint32_t)hash) &&
-        set(io,NULL,HASH_HIGH,(uint32_t)(hash>>32)) && set(io,NULL,NCFGR,config|MULTICAST_HASH);
+        set(io,NULL,HASH_HIGH,(uint32_t)(hash>>32)) && set(io,NULL,NCFGR,s->ipv6_config|MULTICAST_HASH);
     if (!s->ipv6_enabled) {
         /* A failed programming operation must not leave a partially
          * replaced multicast table before the caller closes the device. */
         bool low=set(io,NULL,HASH_LOW,s->hash_low);
         bool high=set(io,NULL,HASH_HIGH,s->hash_high);
-        bool restored=set(io,NULL,NCFGR,config);
+        bool restored=set(io,NULL,NCFGR,s->ipv6_config);
         if (low && high && restored) { s->ipv6_filter_saved=false; }
     }
     return s->ipv6_enabled;
@@ -480,8 +482,13 @@ static enum block_result poll_dma(struct rp1_eth_dma *s,struct dhcp_client *dhcp
                     struct link_datagram packet;
                     if (s->ipv6.local.active && link_udp_read(frame,bytes,&packet) &&
                         dhcp6_receive(&s->dhcp6,&packet,s->ipv6.local.bytes,now_ms)) {
+                        uint32_t old_low=0,old_high=0;
+                        bool had_low=io->read(io->context,HASH_LOW,&old_low);
+                        bool had_high=io->read(io->context,HASH_HIGH,&old_high);
                         uint64_t hash=rp1_eth_ipv6_hash(s->ipv6.local.bytes)|rp1_eth_ipv6_hash(s->dhcp6.address);
                         if (!set(io,NULL,HASH_LOW,(uint32_t)hash) || !set(io,NULL,HASH_HIGH,(uint32_t)(hash>>32))) {
+                            if (had_low) { (void)set(io,NULL,HASH_LOW,old_low); }
+                            if (had_high) { (void)set(io,NULL,HASH_HIGH,old_high); }
                             return BLOCK_IO;
                         }
                         dhcp6_apply(&s->dhcp6,&s->ipv6,now_ms);

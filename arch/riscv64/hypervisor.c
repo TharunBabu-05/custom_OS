@@ -734,7 +734,7 @@ static void handle_sbi(struct rv_hv_vm *vm,struct rv_hv_vcpu *vcpu,bool is_worke
         break;
     case RV_SBI_EID_SRST:
         vm_lock(vm);
-        vm->halted=true;
+        __atomic_store_n(&vm->halted,true,__ATOMIC_RELEASE);
         __atomic_store_n(&vm->stop_workers,true,__ATOMIC_RELEASE);
         record_event_locked(vm,HV_EXIT_HALT,vcpu->sepc,vcpu->scause,0,vcpu->x[11]);
         vm_unlock(vm);
@@ -769,9 +769,10 @@ static void run_vcpu_lane(struct rv_hv_lane *lane)
     uint64_t hz=timer_frequency();
     uint64_t slice=hz/2000+1;
     for (unsigned step=0;step<256 && !lane->reason;++step) {
-        if (__atomic_load_n(&vm->halted,__ATOMIC_ACQUIRE) ||
+        bool halted=__atomic_load_n(&vm->halted,__ATOMIC_ACQUIRE);
+        if (halted ||
             (lane->is_worker && __atomic_load_n(&vm->stop_workers,__ATOMIC_ACQUIRE))) {
-            lane->reason=vm->halted ? HV_EXIT_HALT : HV_EXIT_BUDGET;break;
+            lane->reason=halted ? HV_EXIT_HALT : HV_EXIT_BUDGET;break;
         }
         uint64_t now=rv_time();
         if ((int64_t)(now-lane->end)>=0) { lane->reason=HV_EXIT_BUDGET;break; }
@@ -813,7 +814,7 @@ static void run_vcpu_lane(struct rv_hv_lane *lane)
         if ((cause==RV_CAUSE_LOAD_GUEST_PF || cause==RV_CAUSE_STORE_GUEST_PF) &&
             device_fault(vm,vcpu,gpa,cause==RV_CAUSE_STORE_GUEST_PF)) { continue; }
         vm_lock(vm);
-        vm->halted=true;
+        __atomic_store_n(&vm->halted,true,__ATOMIC_RELEASE);
         __atomic_store_n(&vm->stop_workers,true,__ATOMIC_RELEASE);
         record_event_locked(vm,HV_EXIT_FAULT,vcpu->sepc,cause,gpa,vcpu->htinst);
         vm_unlock(vm);

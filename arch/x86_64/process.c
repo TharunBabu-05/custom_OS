@@ -1085,19 +1085,41 @@ int64_t x86_start_child(struct process *active,const struct x86_frame *frame,boo
     child->mm=child_mm;
     child->args=child_args;
     if (fork) {
+        bool file_oom=false;
+        unsigned copied=0;
         for (unsigned i=0;i<DATA_HANDLES;++i) {
             if (!active->files[i].used) { continue; }
             child->files[i]=active->files[i];
             if (active->files[i].buf) {
                 child->files[i].buf=x86_kheap_alloc(active->files[i].capacity);
-                if (child->files[i].buf) { memcpy(child->files[i].buf,active->files[i].buf,active->files[i].size); }
-                else { child->files[i].used=false; }
+                if (!child->files[i].buf) {
+                    child->files[i].used=false;
+                    file_oom=true;
+                    break;
+                }
+                memcpy(child->files[i].buf,active->files[i].buf,active->files[i].size);
             }
-            if (child->files[i].used && child->files[i].record_inode) {
+            copied=i+1;
+            if (child->files[i].record_inode) {
                 struct x86_lock_guard files=x86_lock(&x86_fs_lock);
                 ++x86_record_open_refs[child->files[i].record_inode];
                 x86_unlock(files);
             }
+        }
+        if (file_oom) {
+            for (unsigned i=0;i<copied;++i) {
+                if (!child->files[i].used) { continue; }
+                if (child->files[i].record_inode) {
+                    struct x86_lock_guard files=x86_lock(&x86_fs_lock);
+                    --x86_record_open_refs[child->files[i].record_inode];
+                    x86_unlock(files);
+                }
+                if (child->files[i].buf) { (void)x86_kheap_free(child->files[i].buf); }
+            }
+            memset(child,0,sizeof(*child));
+            x86_unlock(sg);
+            x86_mm_release(child_mm);
+            return UOS_ENOMEM;
         }
     }
     child->pid=__atomic_fetch_add(&x86_next_pid,1,__ATOMIC_RELAXED);

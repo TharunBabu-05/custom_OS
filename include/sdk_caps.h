@@ -56,7 +56,7 @@ static inline bool sdk_caps_eq(const char *a,const char *b)
     return *a==*b;
 }
 
-static inline bool sdk_caps_parse_u32(const char *text,size_t len,uint32_t *out)
+static inline bool sdk_caps_parse_u32_any(const char *text,size_t len,uint32_t *out)
 {
     if (!len || !out) { return false; }
     uint64_t value=0;
@@ -67,7 +67,12 @@ static inline bool sdk_caps_parse_u32(const char *text,size_t len,uint32_t *out)
         if (value>UINT32_MAX) { return false; }
     }
     *out=(uint32_t)value;
-    return *out!=0;
+    return true;
+}
+
+static inline bool sdk_caps_parse_u32(const char *text,size_t len,uint32_t *out)
+{
+    return sdk_caps_parse_u32_any(text,len,out) && *out!=0;
 }
 
 static inline bool sdk_caps_token_valid(const char *text,size_t len)
@@ -266,7 +271,7 @@ static inline bool sdk_compat_check(const char *text,size_t bytes,
                 }
                 has_abi=true;
             } else if (sdk_caps_eq(key,"abi_minor")) {
-                if (has_minor || !sdk_caps_parse_u32(v,vlen,&req_minor)) {
+                if (has_minor || !sdk_caps_parse_u32_any(v,vlen,&req_minor)) {
                     if (reason) { sdk_caps_copy(reason,SDK_REASON_MAX,"invalid compat.txt"); }
                     return false;
                 }

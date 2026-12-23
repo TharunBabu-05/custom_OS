@@ -57,7 +57,7 @@ struct rp1_eth_dma {
     struct netprobe *claim;
     uint64_t submitted,reply_due[2];
     uint32_t bus,dhcp6_seed;
-    uint32_t hash_low,hash_high;
+    uint32_t ipv6_config,hash_low,hash_high;
     unsigned head,tx_head,dhcp_other;
     bool pending,tcp_enabled,tcp_first,ipv6_filter_saved,ipv6_enabled;
 };

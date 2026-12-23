@@ -641,7 +641,10 @@ static enum fs_result read_leaf_sector(const struct ourfs_v7_volume *v,const uns
             unsigned within=(unsigned)(relative%OURFS_V7_SECTOR);
             size_t n=OURFS_V7_SECTOR-within;
             if (n>end-sec_at) { n=(size_t)(end-sec_at); }
-            if (block_read(v->device,block_lba(v,physical)+relative/OURFS_V7_SECTOR,sector)!=BLOCK_OK) { return FS_IO; }
+            if (block_read(v->device,block_lba(v,physical)+relative/OURFS_V7_SECTOR,sector)!=BLOCK_OK) {
+                if (failed_block) { *failed_block=physical; }
+                return FS_IO;
+            }
             memcpy(output+(size_t)(sec_at-offset),sector+within,n);sec_at+=n;
         }
     }
@@ -684,9 +687,11 @@ static enum fs_result read_index_tree(const struct ourfs_v7_volume *v,const unsi
             bool done=false;
             r=read_leaf_sector(v,child,c_first,c_end,true,file_blocks,length,offset,bytes,output,&ignored,&done,
                                allocated,failed_block);
+            if (r!=FS_OK && failed_block && !*failed_block) { *failed_block=c_blk; }
         } else {
             r=read_index_tree(v,child,file_blocks,length,offset,bytes,output,c_first,c_end,true,level-1,true,
                               allocated,failed_block);
+            if (r!=FS_OK && failed_block && !*failed_block) { *failed_block=c_blk; }
         }
         if (r!=FS_OK) { return r; }
     }
@@ -714,8 +719,9 @@ static enum fs_result read_file_inode(const struct ourfs_v7_volume *v,const unsi
     size_t bytes=length-offset<capacity ? (size_t)(length-offset) : capacity;
     unsigned char *output=buffer;
     memset(output,0,bytes);
+    if (failed_block) { *failed_block=0; }
     if (!extent) { *count=bytes;return FS_OK; }
-    if (extent<v->data || extent>=v->blocks) { return FS_CORRUPT; }
+    if (extent<v->data || extent>=v->blocks) { if (failed_block) { *failed_block=extent; } return FS_CORRUPT; }
     uint64_t file_blocks=(length-1)/V7_BLOCK_BYTES+1;
     unsigned char root[OURFS_V7_SECTOR];
     if (read_block(v,extent,root)!=FS_OK) {
@@ -725,17 +731,27 @@ static enum fs_result read_file_inode(const struct ourfs_v7_volume *v,const unsi
     if (same(root,idx_magic,sizeof(idx_magic))) {
         r=read_index_tree(v,root,file_blocks,length,offset,bytes,output,0,file_blocks,false,0,false,allocated,
                           failed_block);
+        if (r!=FS_OK && failed_block && !*failed_block) { *failed_block=extent; }
     } else {
         uint64_t prior=0,walked=0;
         bool done=false;
         for (;;) {
-            if (++walked>v->blocks) { r=FS_CORRUPT;break; }
+            if (++walked>v->blocks) {
+                if (failed_block && !*failed_block) { *failed_block=extent; }
+                r=FS_CORRUPT;break;
+            }
             r=read_leaf_sector(v,root,0,file_blocks,false,file_blocks,length,offset,bytes,output,&prior,&done,
                                allocated,failed_block);
-            if (r!=FS_OK || done) { break; }
+            if (r!=FS_OK || done) {
+                if (r!=FS_OK && failed_block && !*failed_block) { *failed_block=extent; }
+                break;
+            }
             extent=get64(root);
             if (!extent) { break; }
-            if (extent<v->data || extent>=v->blocks) { r=FS_CORRUPT;break; }
+            if (extent<v->data || extent>=v->blocks) {
+                if (failed_block) { *failed_block=extent; }
+                r=FS_CORRUPT;break;
+            }
             if (read_block(v,extent,root)!=FS_OK) {
                 if (failed_block) { *failed_block=extent; }
                 r=FS_IO;break;

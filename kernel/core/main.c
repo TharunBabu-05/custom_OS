@@ -404,14 +404,15 @@ static void startup(bool record,bool report)
     }
     if (profile==1) { console_write("Startup desktop unavailable; starting serial shell.\n"); }
     bool multicore=false,started_workers=false;
-    if (record && !boot_requested(firmware_dtb,"ouros.smp=","off")) {
+    bool smp_default=!boot_requested(firmware_dtb,"ouros.smp=",NULL);
+    if (record && (smp_default || boot_requested(firmware_dtb,"ouros.smp=","on"))) {
         unsigned mask=0;
         (void)smp_command("smpstart",(const void *)firmware_dtb);
         struct smp_worker_counts counts=smp_count_workers();
         started_workers=counts.ready || counts.parked || counts.faulted || counts.transitioning;
         if (counts.ready) {
             (void)smp_command("smpirq on",(const void *)firmware_dtb);
-            multicore=smp_user_workers(&mask)>=2;
+            multicore=smp_user_workers(&mask)>=1;
         }
         console_write(multicore ? "Startup SMP: routed EL0 workers ready.\n" : "Startup SMP: boot CPU shell.\n");
     }

@@ -2,7 +2,7 @@
 
 ## Start from a clean checkout
 
-Clone the repository with Git and work from its root. Use Python 3.12, Git for Windows, Node.js and the native host compiler from the [Windows setup guide](windows.md). Run the setup script to fetch and verify the pinned Arm toolchain and QEMU. The release BOM records the verified build-tool digests and firmware pins.
+Clone the repository with Git and work from its root. Use Python 3.12, Git for Windows, Node.js (required by the Windows verification scripts and SDK/web test helpers) and the native host compiler from the [Windows setup guide](windows.md). Run the setup script to fetch and verify the pinned Arm toolchain and QEMU. The release BOM records the verified build-tool digests and firmware pins.
 
 ```powershell
 git clone https://github.com/TharunBabu-05/custom_OS.git
@@ -36,6 +36,8 @@ New-Item -ItemType Directory -Force build/bench | Out-Null
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/serial-console.ps1 -Port $uart -Log build/bench/uart.log
 ```
 
+On Linux or macOS, capture at 115200 8N1 without flow control to `build/bench/uart.log` using `screen /dev/ttyUSB0 115200` (or `/dev/ttyACM0`, `/dev/cu.usbserial-*`) or `picocom -b 115200 -f n --imap lfcrlf /dev/ttyUSB0 | tee build/bench/uart.log`.
+
 After closing the capture and adding its catalog entry, run the archive checks.
 
 ```powershell
@@ -45,4 +47,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-proof.ps1 -Al
 
 ## Stage a candidate release
 
-Build and verify the four target archives plus the exact matching SDK. Review the qualification, then stage `release-sbom.json` and `SHA256SUMS.txt`. Perform a `publish-release.py publish --dry-run` rehearsal before the hosted tag workflow. Promotion requires the matching CI result, independent replay and physical acceptance evidence. [Release procedure](portable-release.md) · [Archive policy](adr/0005-release-archives.md)
+Build and verify the four target archives plus the exact matching SDK. Review the qualification, then stage `release-sbom.json` and `SHA256SUMS.txt`. Perform a dry-run rehearsal with `python scripts/publish-release.py publish <release_dir> <summary_dir> --output <staging_dir> --tag <tag> --dry-run` (passing `--sdk <path>` when the SDK ZIP lives outside `<release_dir>`) before the hosted tag workflow. Promotion requires the matching CI result, independent replay and physical acceptance evidence. [Release procedure](portable-release.md) · [Archive policy](adr/0005-release-archives.md)
