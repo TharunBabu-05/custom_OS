@@ -66,7 +66,7 @@ try {
     $applications+=$uwasm
     foreach ($fixture in @(@('X86SMP.ELF','tests/x86_64_smp.c'),@('X86NET.ELF','tests/x86_64_net.c'),
                            @('X86PIPE.ELF','tests/x86_64_pipe.c'),@('JITWX.ELF','tests/jit_wx.c'),
-                           @('MIXPOLL.ELF','tests/mixed_poll.c'))) {
+                           @('MIXPOLL.ELF','tests/mixed_poll.c'),@('POLICY.ELF','tests/policy_check.c'))) {
         $exe=Join-Path $out $fixture[0]
         Native $clang ($flags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',
             $fixture[1],"$out/libuos.a",'-o',$exe))
@@ -88,7 +88,7 @@ try {
         'kernel/core/platform_boot.c','kernel/memory/pages.c','kernel/memory/map.c','kernel/memory/heap.c','filesystem/ramfs.c',
         'drivers/display/simple_framebuffer.c','drivers/display/framebuffer_terminal.c','arch/x86_64/usb_keyboard.c',
         'drivers/usb/xhci_test.c','drivers/usb/xhci_observe.c','drivers/usb/xhci_enumerate.c','drivers/usb/usb_descriptors.c','drivers/storage/usb_bot.c','drivers/audio/media_audio.c',
-        'lib/memory.c','kernel/process/app_args.c','kernel/process/elf_app.c','kernel/process/byte_pipe.c','kernel/scheduler/edf.c','kernel/scheduler/run_queue.c',
+        'lib/memory.c','kernel/process/app_args.c','kernel/process/elf_app.c','kernel/process/byte_pipe.c','kernel/syscall/policy.c','kernel/scheduler/edf.c','kernel/scheduler/run_queue.c',
           'filesystem/fat32.c','drivers/storage/partition.c','drivers/storage/block.c','arch/x86_64/virtio_pci.c','arch/x86_64/e1000.c',
         'arch/x86_64/pc_storage.c','drivers/storage/nvme_core.c','kernel/memory/acpi.c','drivers/input/ps2_keyboard.c',
         'network/ethernet_ipv4.c','network/udp.c','network/tcp.c','lib/crypto.c','filesystem/persist.c','filesystem/ourfs_v7.c','lib/sha256.c','lib/compress.c',

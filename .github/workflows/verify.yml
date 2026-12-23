@@ -282,6 +282,8 @@ jobs:
           & scripts/test-gdb.ps1
           python scripts/test-speculation-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-kernel-latency-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-irq-qemu.ps1 -Handoff
           & scripts/test-mmu-qemu.ps1 -Handoff
           & scripts/test-tasks-qemu.ps1 -Handoff

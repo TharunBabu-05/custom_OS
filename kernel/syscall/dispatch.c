@@ -28,33 +28,12 @@ static bool thread_syscall(uint64_t call)
            call==UOS_SYS_WRITE;
 }
 
+/* The table itself is shared with the x86-64 and RV64 kernels. */
 static unsigned syscall_permission(const struct process *p,const struct exception_frame *f)
 {
-    uint64_t call=f->x[8];
-    if ((call>=UOS_SYS_UDP_OPEN && call<=UOS_SYS_TCP_CLOSE) || call==UOS_SYS_TCP_SHUTDOWN ||
-        call==UOS_SYS_TCP_LISTEN || call==UOS_SYS_TCP_ACCEPT) {
-        return UOS_ALLOW_NETWORK;
-    }
-    switch (call) {
-    case UOS_SYS_NET_STATS:case UOS_SYS_SOCKET_INFO:case UOS_SYS_IPV6_SOCKET:return UOS_ALLOW_NETWORK;
-    case UOS_SYS_SPAWN:case UOS_SYS_SPAWN_IO:case UOS_SYS_SPAWN_APPEND:
-    case UOS_SYS_SPAWN_EX:case UOS_SYS_SPAWN_LIMITED:case UOS_SYS_THREAD_CREATE:case UOS_SYS_CLONE:
-    case UOS_SYS_PIPE_RUN:case UOS_SYS_PIPE_APPEND:case UOS_SYS_PIPE_CHAIN:
-        return UOS_ALLOW_SPAWN;
-    case UOS_SYS_MKDIR:case UOS_SYS_REMOVE:case UOS_SYS_REPLACE:case UOS_SYS_COPY:
-    case UOS_SYS_RENAME:case UOS_SYS_PUBLISH:case UOS_SYS_SYNC:
-    case UOS_SYS_WRITE_FILE:case UOS_SYS_PWRITE:case UOS_SYS_FTRUNCATE:case UOS_SYS_RELEASE:
-        return UOS_ALLOW_FILE_WRITE;
-    case UOS_SYS_WRITE: {
-        uint64_t owner;
-        return proc_descriptor_file(p,p->numbered[1],&owner) ? UOS_ALLOW_FILE_WRITE : 0;
-    }
-    case UOS_SYS_OPEN:return f->x[2]&UOS_WRITE ? UOS_ALLOW_FILE_WRITE : 0;
-    case UOS_SYS_ENV_PROFILE:return f->x[0]==UOS_PROFILE_SAVE ? UOS_ALLOW_FILE_WRITE : 0;
-    case UOS_SYS_FD_DUP:return f->x[1]&UOS_WRITE ? UOS_ALLOW_FILE_WRITE : 0;
-    case UOS_SYS_FD_SET:return f->x[1]==UOS_APPEND ? UOS_ALLOW_FILE_WRITE : 0;
-    default:return 0;
-    }
+    uint64_t owner;
+    bool stdout_file=f->x[8]==UOS_SYS_WRITE && proc_descriptor_file(p,p->numbered[1],&owner);
+    return syscall_policy_required(f->x[8],f->x,stdout_file);
 }
 
 int64_t syscall_result(struct process *p,struct exception_frame *f)

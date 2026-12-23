@@ -322,6 +322,11 @@ def boot_with_network(image, disk, network, check, firmware, intel=False, usb_ke
                                "PASS: descriptor pipe EOF after writer teardown."):
                     print(guest.wait(marker, 45))
                 guest.wait("pipeline exit=0", 45)
+            if check in ("write", "v7-write"):
+                # Needs a writable /data for the files it opens before restricting itself.
+                print(guest.check("run /boot/POLICY.ELF",
+                                  "PASS: sandbox permissions, filters, handle revocation and inheritance.", 45))
+                guest.wait("child exit=0", 45)
             if check in ("readonly", "uefi"):
                 guest.check("run -t 1 /boot/SPIN.ELF", "EL0 timeout test: infinite user loop.", 45)
                 guest.wait("child exit=124", 45)

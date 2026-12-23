@@ -1055,7 +1055,12 @@ bool proc_dispatch_exception(struct exception_frame *f,unsigned events,bool irq_
     const struct process *space=proc_address_space(proc_task_at(proc_current));
     proc_view_owner=space->owner;
     vfs_identity(space->uid,space->gid);
+    /* Classify before dispatch: scheduling may replace the frame. */
+    uint64_t slot=f->vector==9 ? PROC_LATENCY_IRQ :
+        f->vector==8 && ((f->esr>>26)&63)==0x15 && !(f->esr&0xffff) ? f->x[8] : PROC_LATENCY_FAULT;
+    uint64_t started=timer_ticks();
     bool handled=proc_settle_copy_fault(f,dispatch_user_exception(f,events,irq_ok));
+    proc_latency_record(slot,timer_ticks()-started);
     vfs_identity(0,0);
     proc_view_owner=0;
     return handled;

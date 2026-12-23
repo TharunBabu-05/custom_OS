@@ -36,7 +36,7 @@
     },
     "RISC-V 64": {
       "maturity": "partial",
-      "source_sha256": "d20033aa8f3f1dfa10369df2d0b582579c5d7a6050054b884d5c6955c4d77a7e",
+      "source_sha256": "ec6ee5d02774076f1156fe72e830e2e2c6732452d686e217d0c9fbb293950b28",
       "physical_captures": 0,
       "documentation_links": 1,
       "last_capture": null,
@@ -46,7 +46,7 @@
     },
     "x86_64": {
       "maturity": "partial",
-      "source_sha256": "de45177e8571fd3a1af3daac5439ae7504ba0392fcf8db79b96e334568853b61",
+      "source_sha256": "c5d46c92dcc98ff83b10edc132d65d64e3c6f468f1692f07de5124041ade5a10",
       "physical_captures": 0,
       "documentation_links": 1,
       "last_capture": null,
@@ -56,7 +56,7 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "9cedc0f71589f1dcdcefa33264fd109b3819b586a9c52a0e03c4ece233de1a80",
+      "source_sha256": "f01549cf8e43ed6b825c3c8abb12e090b35c2f24e96f7022e1203c8c51f8c2a7",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -67,7 +67,7 @@
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "c859534f7b9b1e954914fb9da6cf488195ed6065d470dde3ff26393e9f96a1b1",
+      "source_sha256": "05691a92b1448ff19153b2b72dfda17ecf17c2f49f3c888240dbbe011677ae54",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "df6c7b34f629d98381ae425a1524c177897528f55acaa909b8d2bc99248b339f",
+      "source_sha256": "2827ac8c4ed1477bf453ffbad0b0c004487ba16a670131d58cbcefed82354a2d",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,7 +89,7 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "14cfab1ff32bc7c88cfadc1d4951af859713fe35b49498845da4ef8f2a8e8034",
+      "source_sha256": "e5f847815f96b3f0b6d1b8a7eb753946cf270859a9af3a6f0c08123ee24f3760",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -308,7 +308,7 @@
     },
     "Measured boot and integrity": {
       "maturity": "partial",
-      "source_sha256": "750d061ac823f7af4ebae109eea4a935ba2fcccf523f62f150f134e5029f1ff8",
+      "source_sha256": "33384b38bad123ac7d4fc89047ff8ad9ca4fa97a8eb005a158ad5759f2dd6d00",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-slot-b-cold-boot-2026-12-12.txt",
@@ -319,7 +319,7 @@
     },
     "Diagnostics and build verification": {
       "maturity": "works",
-      "source_sha256": "916efa800a6736b80c85f684134d90bfc8f6bdb7257204360383cbac255f876e",
+      "source_sha256": "2a60a06e2b32bdf3db15f4836ddeec2244907e46663443688f5f0ed633bd395b",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

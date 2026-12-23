@@ -40,6 +40,8 @@ void process_asid_info(void);
 void process_elf_share_info(void);
 void process_fork_info(void);
 void process_oom_info(void);
+/* Monitor "kernellatency [reset]": how long handled EL0 exceptions blocked. */
+void process_latency_info(bool reset);
 void process_vm_pressure(unsigned low,unsigned high);
 void process_io_park(unsigned cycles,bool reset);
 bool process_restore_disk_swap(void);

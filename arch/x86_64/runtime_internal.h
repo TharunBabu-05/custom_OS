@@ -29,6 +29,7 @@
 #include "partition.h"
 #include "ps2_keyboard.h"
 #include "edf.h"
+#include "syscall_policy.h"
 
 #define USER_BASE APP_VA_BASE
 #define ARENA_BASE X86_ARENA_BASE
@@ -101,6 +102,8 @@ struct process {
     unsigned quantum_ticks;
     unsigned exit_status;
     bool is_thread,cancel_pending,faulted,record_interrupted;
+    /* Sandbox permissions and syscall filter; zero allows everything. */
+    struct syscall_policy policy;
 };
 
 static inline unsigned x86_quantum(const struct process *p)
@@ -185,6 +188,8 @@ void x86_terminate_current(struct x86_frame *frame,unsigned status,bool faulted)
 int64_t x86_start_child(struct process *active,const struct x86_frame *frame,bool fork,bool new_namespace);
 int64_t x86_create_thread(struct process *active,const struct x86_frame *frame);
 int64_t x86_replace_process(struct process *active,struct x86_frame *frame);
+/* UOS_SYS_POLICY_GET and UOS_SYS_POLICY_RESTRICT (shared rules, syscall_policy.h). */
+int64_t x86_policy_call(struct process *p,const struct x86_frame *frame);
 int64_t x86_block_wait_locked(struct process *active,struct x86_frame *frame,
                                  uint64_t target_pid,bool thread,bool *switched);
 void x86_yield_to_scheduler(struct process *active,struct x86_frame *frame,bool *switched);

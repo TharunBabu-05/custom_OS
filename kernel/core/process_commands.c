@@ -340,6 +340,13 @@ bool process_command(const char *line)
         else { process_oom_info(); }
         return true;
     }
+    if (same(verb,"kernellatency")) {
+        space(&p);
+        bool reset=p[0]=='r' && p[1]=='e' && p[2]=='s' && p[3]=='e' && p[4]=='t' && !p[5];
+        if (*p && !reset) { console_write("Usage: kernellatency [reset]\n"); }
+        else { process_latency_info(reset); }
+        return true;
+    }
     if (same(verb,"asidinfo")) {
         space(&p);
         if (*p) { console_write("Usage: asidinfo\n"); }

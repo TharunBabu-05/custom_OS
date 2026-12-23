@@ -1,7 +1,10 @@
 #include "runtime_internal.h"
 
+/* Numbered TCP descriptors reach tcp_io and tcp_acquire directly, so both
+ * check the network permission themselves. */
 static int64_t tcp_io(struct app *p,uint64_t call,uint64_t token,uint64_t address,uint64_t size)
 {
+    if (p->policy.denied&UOS_ALLOW_NETWORK) { return UOS_EACCES; }
     uintptr_t owner=(uintptr_t)p;
     if (call==UOS_SYS_TCP_STATUS) { return tcp_status(owner,token); }
     ++rv_network_generation;
@@ -88,6 +91,7 @@ static int64_t record_call(struct app *p,unsigned handle,uint64_t address)
 
 static int64_t tcp_acquire(struct app *p,uint64_t call,uint64_t arg,bool numbered)
 {
+    if (p->policy.denied&UOS_ALLOW_NETWORK) { return UOS_EACCES; }
     unsigned fd=numbered ? free_numbered_slot(p) : 0;
     if (numbered && !fd) { return UOS_ENOSPC; }
     int64_t token;
@@ -210,11 +214,53 @@ static int64_t network_wait(struct app *p,uint64_t address,uint64_t count,uint64
     }
 }
 
+/* UOS_SYS_POLICY_RESTRICT with the shared rules (syscall_policy.h). */
+static int64_t policy_restrict(struct app *p,uint64_t a,uint64_t b,uint64_t c)
+{
+    struct syscall_policy next=p->policy;
+    unsigned lost=0;
+    int64_t result;
+    if (a==UOS_POLICY_FILTER) {
+        if (!syscall_filter_size_valid(c)) { return UOS_ERROR; }
+        struct uos_syscall_filter update;
+        memset(&update,0,sizeof(update));
+        if (!rv_copy_from_user(p,&update,b,(size_t)c)) { return UOS_EFAULT; }
+        result=syscall_filter_merge(&next.filter,&update);
+    } else {
+        result=syscall_policy_restrict(&next,a,&lost);
+    }
+    if (result) { return result; }
+    /* Revoke handles that would keep a dropped permission. */
+    if (lost&UOS_ALLOW_NETWORK) {
+        udp_close_owner((uintptr_t)p);
+        tcp_close_owner((uintptr_t)p,rv_time()/(timer_frequency()/1000));
+        memset(p->tcp_fds,0,sizeof(p->tcp_fds));
+        ++rv_network_generation;
+    }
+    if (lost&UOS_ALLOW_FILE_WRITE) {
+        for (unsigned i=0;i<HANDLES;++i) {
+            if (p->files[i].live && p->files[i].writable) { (void)rv_close_file(p,&p->files[i]); }
+        }
+    }
+    p->policy=next;
+    return 0;
+}
+
 int64_t rv_syscall(struct app *p,uint64_t *regs)
 {
     uint64_t a=regs[RV_A0],b=regs[RV_A1],c=regs[RV_A2],d=regs[RV_A3],call=regs[RV_A7];
     char path[RAMFS_PATH_MAX];
+    /* Recursive numbered-descriptor calls (for example NFD_WRITE as
+     * WRITE_FILE) come back through here, so check permissions here too. */
+    const uint64_t args[6]={a,b,c,d,regs[RV_A4],regs[RV_A5]};
+    if (syscall_policy_required(call,args,p->output!=NULL || p->staged_output!=NULL)&p->policy.denied) {
+        return UOS_EACCES;
+    }
     switch (call) {
+    case UOS_SYS_POLICY_GET:
+        if (!a) { return syscall_policy_allowed(&p->policy); }
+        return a==p->child && p->child_pending ? (int64_t)syscall_policy_allowed(&(p+1)->policy) : UOS_ECHILD;
+    case UOS_SYS_POLICY_RESTRICT:return policy_restrict(p,a,b,c);
     case UOS_SYS_SYSTEM_STATS: {
         if (c!=UOS_STATS_ABI_CAPS) { return UOS_ERROR; }
         char text[SDK_CAPS_TEXT_MAX];
@@ -416,6 +462,7 @@ int64_t rv_syscall(struct app *p,uint64_t *regs)
                 if (p->hv_fd) { return UOS_EBUSY; }
                 p->hv_fd=true;return RV_HV_FD;
             }
+            if ((d&UOS_WRITE) && (p->policy.denied&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
             unsigned fd=free_numbered_slot(p);
             if (!fd) { return UOS_ENOSPC; }
             int64_t handle=rv_open_file(p,path,(unsigned)d);

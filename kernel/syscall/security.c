@@ -2,8 +2,8 @@
 
 static int64_t restrict_policy(struct process *p,uint64_t permissions)
 {
-    if (permissions>UOS_POLICY_ALL) { return UOS_ERROR; }
-    if (permissions&~(uint64_t)p->permissions) { return UOS_EACCES; }
+    int64_t valid=syscall_policy_narrow(p->permissions,permissions);
+    if (valid) { return valid; }
     unsigned lost=p->permissions&~(unsigned)permissions;
     if ((lost&UOS_ALLOW_FILE_WRITE) && !user_vm_restrict(&p->vm,p->asid)) { return UOS_ERROR; }
     p->permissions=(unsigned)permissions;
@@ -36,28 +36,16 @@ static int64_t restrict_policy(struct process *p,uint64_t permissions)
 static int64_t restrict_syscalls(struct process *p,uint64_t address,uint64_t bytes)
 {
     struct uos_syscall_filter update={0};
-    /* Preserve both earlier fixed-size filter ABIs. */
-    if (bytes!=UOS_SYS_CGROUP+1 && bytes!=UOS_SYS_PTRACE+1 && bytes!=UOS_SYS_CAPTURE+1 &&
-        bytes!=UOS_SYS_RELEASE+1 && bytes!=sizeof(update)) { return UOS_ERROR; }
+    if (!syscall_filter_size_valid(bytes)) { return UOS_ERROR; }
     if (!proc_user_range(p,address,bytes,false)) { return UOS_EFAULT; }
     proc_user_copy(p,address,&update,bytes,false);
-    for (unsigned i=0;i<sizeof(update.rule);++i) {
-        unsigned previous=p->syscall_filter.rule[i],rule=update.rule[i];
-        if (rule && rule!=UOS_FILTER_KILL) {
-            if (rule>UOS_FILTER_ERRNO_MAX) { return UOS_ERROR; }
-            if (previous && previous!=rule) { return UOS_EACCES; }
-        }
-    }
-    for (unsigned i=0;i<sizeof(update.rule);++i) {
-        if (update.rule[i]) { p->syscall_filter.rule[i]=update.rule[i]; }
-    }
-    return 0;
+    return syscall_filter_merge(&p->syscall_filter,&update);
 }
 
 unsigned proc_syscall_rule(const uint8_t *rules,const struct exception_frame *f)
 {
-    return rules && f->vector==8 && f->esr==UINT64_C(0x56000000) && f->x[8]<=UOS_SYS_LAST ?
-        rules[nospec_index(f->x[8],(uint64_t)UOS_SYS_LAST+1)] : 0;
+    if (!rules || f->vector!=8 || f->esr!=UINT64_C(0x56000000)) { return 0; }
+    return syscall_filter_rule((const struct uos_syscall_filter *)rules,f->x[8]);
 }
 
 static void account_environment(struct process *p)

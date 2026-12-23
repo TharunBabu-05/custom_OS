@@ -45,6 +45,22 @@ before it is enabled by default, and a Pi capture before it is called "works".
    to IRQ-driven paths on QEMU first. The RP1, xHCI and SDHCI drivers follow
    only after the hardware freeze is lifted.
 
+## Progress
+
+- **Stage 1 (2026-12-23): done.** Every EL0 exception handled by the kernel,
+  direct or brokered, is timed in `kernel/process/kernel_latency.c`. The
+  monitor command `kernellatency [reset]` prints the count, mean, maximum, a
+  histogram from under 10 µs to 1 s or more, and the five slowest sources
+  (syscall number, `irq` or `fault`).
+  [`scripts/test-kernel-latency-qemu.py`](../../scripts/test-kernel-latency-qemu.py)
+  runs a fixed workload and fails against
+  [`docs/kernel-latency-budget.json`](../kernel-latency-budget.json).
+  On QEMU cortex-a76 ×4: about 13,950 exceptions, mean 5–6 µs, worst
+  3.2–3.3 ms, no exception at 10 ms or more. The worst source is the `fault`
+  path, where demand-loaded program pages are read from USB storage with IRQs
+  masked, which makes it the first target for stage 2. A deliberate 30 ms
+  stall in one syscall made the check fail and named that syscall.
+
 ## Alternatives considered
 
 - **Rewrite as a fully preemptible SMP kernel in one step:** rejected. It

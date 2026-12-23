@@ -217,6 +217,8 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
                 ("/boot/RVTCP.ELF s | /boot/RVTCP.ELF c",
                  "user:/$ /boot/RVTCP.ELF s | /boot/RVTCP.ELF c", "pipeline exit=0"),
                 ("echo p | /boot/MIXPOLL.ELF", "user:/$ echo p | /boot/MIXPOLL.ELF", "pipeline exit=0"),
+                ("run /boot/POLICY.ELF", "user:/$ run /boot/POLICY.ELF",
+                 "PASS: sandbox permissions, filters, handle revocation and inheritance."),
                 ("mkdir /data/rv64", "user:/$ mkdir /data/rv64", ""),
                 ("echo rv-redirection > /data/rv64/input", "user:/$ echo rv-redirection > /data/rv64/input", "child exit=0"),
                 ("cat < /data/rv64/input | cat > /data/rv64/output",
@@ -325,7 +327,7 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
                             streamed |= int(fields[2])>32768
                         expected = {marker for marker in expected if not line.startswith(marker)}
                 if (guest.wait(timeout=2) or sent != selftest or expected or writes != 2*selftest
-                        or step != len(interaction) or exits != 6+wasm_exits+2*selftest+4*(storage == "write")
+                        or step != len(interaction) or exits != 6+wasm_exits+2*selftest+5*(storage == "write")
                         or not streamed or trap_count < 2):
                     raise RuntimeError(f"Missing RV64 checks {sorted(expected)}; step={step}, child exits={exits}, traps={trap_count}")
                 if len(pie_bases) != 3 or (storage == "write" and

@@ -11,10 +11,10 @@ process and syscall implementations (`arch/x86_64/process.c`,
 `arch/x86_64/syscall.c`, `arch/riscv64/runtime*.c`) and share only libraries:
 the page allocator, heap, FAT32, OurFS v7, TCP and crypto. Fixes therefore land
 up to three times; commit `1472fb4` fixed fork and futex bugs that existed
-only on x86-64. Behaviour also differs. For example, x86-64 and RV64 do not
-implement `UOS_SYS_POLICY_GET` or `UOS_SYS_POLICY_RESTRICT`. Both return
-`UOS_ERROR`, so nothing is bypassed, but per-process sandbox permissions only
-exist on AArch64.
+only on x86-64. Behaviour also differs. For example, until stage 1 x86-64 and
+RV64 did not implement `UOS_SYS_POLICY_GET` or `UOS_SYS_POLICY_RESTRICT`. Both
+returned `UOS_ERROR`, so nothing was bypassed, but per-process sandbox
+permissions only existed on AArch64.
 
 ## Decision
 
@@ -38,6 +38,22 @@ in the meantime.
    RV64 runtime.
 4. **Port x86-64** the same way.
 
+## Progress
+
+- **Stage 1 (2026-12-23): done.** [`kernel/syscall/policy.c`](../../kernel/syscall/policy.c)
+  holds the permission table, narrow-only permission checks, filter
+  validation and merging, and the filter lookup. AArch64 calls it instead of
+  its private copies; a host test checks the shared table against the former
+  AArch64 table for every syscall number. x86-64 and RV64 now implement
+  `UOS_SYS_POLICY_GET` and `UOS_SYS_POLICY_RESTRICT`, apply filter rules at
+  syscall entry and permissions in their file and network paths, revoke
+  writable files and sockets when those permissions are dropped, and copy the
+  policy to forked, spawned, threaded and pipeline children. The pipeline
+  output file counts as a write by the caller. `tests/policy_check.c` gives
+  the same result on all three architectures in QEMU. One difference
+  remains: x86-64 refuses to restrict a process that has live threads
+  (`UOS_EBUSY`) instead of revoking handles on other CPUs.
+
 ## Alternatives considered
 
 - **Keep three kernels:** rejected; every security fix needs three reviews.
@@ -46,6 +62,6 @@ in the meantime.
 
 ## Consequences
 
-- Until stage 3, release notes must state that sandbox permissions are
-  AArch64-only.
+- Sandbox permissions and syscall filters now apply on all three
+  architectures; other process features still differ until stage 3.
 - The ABI stays frozen at v1.1 throughout; only kernel internals move.

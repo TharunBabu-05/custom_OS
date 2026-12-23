@@ -1,7 +1,9 @@
 #include "runtime_internal.h"
 
+/* All socket operations, numbered or not, pass here. */
 static int64_t net_syscall(struct process *p,const struct x86_frame *frame)
 {
+    if (p->policy.denied&UOS_ALLOW_NETWORK) { return UOS_EACCES; }
     uint64_t number=frame->rax,a=frame->rdi,b=frame->rsi,c=frame->rdx,d=frame->r10;
     switch (number) {
     case UOS_SYS_UDP_OPEN: {
@@ -829,6 +831,8 @@ static int64_t syscall_dispatch(struct process *p,struct x86_frame *frame,bool *
         return net_syscall(p,frame);
     case UOS_SYS_EVENT_WAIT:
         return event_wait_call(p,frame,switched);
+    case UOS_SYS_POLICY_GET:case UOS_SYS_POLICY_RESTRICT:
+        return x86_policy_call(p,frame);
     default:return UOS_ERROR;
     }
 }
@@ -845,12 +849,20 @@ void x86_dispatch(struct x86_frame *frame)
         x86_terminate_current(frame,EXIT_TIMEOUT,false);
         return;
     }
-    if (frame->rax==UOS_SYS_EXIT) {
+    /* Shared sandbox policy: filter rule first, then permissions. */
+    const uint64_t args[6]={frame->rdi,frame->rsi,frame->rdx,frame->r10,frame->r8,frame->r9};
+    int64_t ret=0;
+    enum syscall_verdict verdict=syscall_policy_check(&p->policy,frame->rax,args,p->stream_output!=0,&ret);
+    if (verdict==SYSCALL_KILL) {
+        x86_terminate_current(frame,128+UOS_SIGSYS,false);
+        return;
+    }
+    if (verdict==SYSCALL_RUN && frame->rax==UOS_SYS_EXIT) {
         x86_terminate_current(frame,(unsigned)(frame->rdi&255),false);
         return;
     }
     bool switched=false;
-    int64_t ret=syscall_dispatch(p,frame,&switched);
+    if (verdict==SYSCALL_RUN) { ret=syscall_dispatch(p,frame,&switched); }
     if (!switched && p->cancel_pending) { x86_terminate_current(frame,EXIT_CANCEL,false);return; }
     if (!switched) { frame->rax=(uint64_t)ret; }
     (void)x86_irq_save();

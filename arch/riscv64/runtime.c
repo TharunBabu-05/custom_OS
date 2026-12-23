@@ -484,6 +484,7 @@ int64_t rv_spawn(struct app *p,uint64_t args_va,uint64_t seconds,uint64_t io,uin
     }
     struct app *child=p+1;
     child->cwd=p->cwd;
+    child->policy=p->policy;
     memcpy(child->data_cwd,p->data_cwd,sizeof(child->data_cwd));
     if (!load(child,&args)) { release(child);return UOS_ENOENT; }
     uint64_t pid=inherit_pid(p,child,false);
@@ -518,7 +519,7 @@ int64_t rv_fork_app(struct app *p,uint64_t *regs,bool new_pid_namespace)
     rv_fp_save(&p->fpu);
     child->fpu=p->fpu;
     memcpy(child->regions,p->regions,sizeof(child->regions));
-    child->args=p->args;child->cwd=p->cwd;
+    child->args=p->args;child->cwd=p->cwd;child->policy=p->policy;
     memcpy(child->image_sha256,p->image_sha256,sizeof(child->image_sha256));
     memcpy(child->data_cwd,p->data_cwd,sizeof(child->data_cwd));
     for (unsigned i=0;i<HANDLES;++i) {
@@ -616,6 +617,8 @@ static int64_t pipe_chain(struct app *parent,const struct app_args *stages,unsig
     char output_path[RAMFS_PATH_MAX],*output=NULL;
     struct pipe_output *staged=NULL;
     size_t prefix=0;
+    /* The kernel writes the output file for the last stage; that is a write by the caller. */
+    if (io && io->output[0] && (parent->policy.denied&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
     if (io && io->output[0]) {
         if (!rv_data_route(parent,io->output) || !rv_data_writable() ||
             !rv_data_path(parent,io->output,output_path)) { return UOS_EACCES; }
@@ -669,6 +672,7 @@ static int64_t pipe_chain(struct app *parent,const struct app_args *stages,unsig
     while (!status && ready<count) {
         struct app *child=&rv_stages_pool[ready];
         child->cwd=parent->cwd;
+        child->policy=parent->policy;
         memcpy(child->data_cwd,parent->data_cwd,sizeof(child->data_cwd));
         if (!load(child,&stages[ready])) { status=UOS_ENOENT;release(child);break; }
         (void)inherit_pid(parent,child,false);
@@ -1012,6 +1016,18 @@ unsigned rv_runtime_trap(uint64_t *regs,uint64_t cause)
             p->fault.registers[0]=0;
             memcpy(p->fault.image_sha256,p->image_sha256,sizeof(p->image_sha256));
             rv_print("RV64: user exception\n");return finish(p,125);
+        }
+        /* Shared sandbox filter at entry; permissions are also checked in
+         * rv_syscall so that its recursive numbered-descriptor calls see them. */
+        const uint64_t args[6]={regs[RV_A0],regs[RV_A1],regs[RV_A2],regs[RV_A3],regs[RV_A4],regs[RV_A5]};
+        int64_t verdict_result=0;
+        enum syscall_verdict verdict=syscall_policy_check(&p->policy,regs[RV_A7],args,
+            p->output!=NULL || p->staged_output!=NULL,&verdict_result);
+        if (verdict==SYSCALL_KILL) { return finish(p,128+UOS_SIGSYS); }
+        if (verdict==SYSCALL_RETURN) {
+            regs[RV_SEPC]+=4;regs[RV_A0]=(uint64_t)verdict_result;
+            if (deferred) { goto yield; }
+            return 0;
         }
         if (regs[RV_A7]==UOS_SYS_EXIT) { return finish(p,(int)(regs[RV_A0]&255)); }
         regs[RV_SEPC]+=4;

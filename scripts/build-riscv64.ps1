@@ -28,7 +28,7 @@ try {
         filesystem/ramfs.c filesystem/fat32.c drivers/storage/partition.c filesystem/persist.c filesystem/ourfs_v7.c lib/sha256.c lib/compress.c `
         drivers/storage/block.c drivers/storage/virtio_blk.c `
         drivers/virtio/virtio_mmio.c drivers/random/virtio_rng.c network/ethernet_ipv4.c network/tcp.c network/udp.c `
-        lib/crypto.c lib/memory.c kernel/process/app_args.c kernel/process/elf_app.c -o $elf
+        lib/crypto.c lib/memory.c kernel/process/app_args.c kernel/process/elf_app.c kernel/syscall/policy.c -o $elf
     if ($LASTEXITCODE) { throw 'RV64 build failed' }
     $python=$null
     foreach ($candidate in @('python3','python')) {
@@ -106,6 +106,10 @@ try {
     & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/mixed_poll.c $runtime -o $mixedPoll
     if ($LASTEXITCODE) { throw 'RV64 mixed poll fixture build failed' }
     $applications+=$mixedPoll
+    $policyCheck="$out/POLICY.ELF"
+    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/policy_check.c $runtime -o $policyCheck
+    if ($LASTEXITCODE) { throw 'RV64 policy fixture build failed' }
+    $applications+=$policyCheck
     foreach ($name in @('RVPIE','RVBADPIE')) {
         $exe=Join-Path $out "$name.ELF"
         $pieFlags=@()

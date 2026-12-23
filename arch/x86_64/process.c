@@ -1124,6 +1124,7 @@ int64_t x86_start_child(struct process *active,const struct x86_frame *frame,boo
     }
     child->pid=__atomic_fetch_add(&x86_next_pid,1,__ATOMIC_RELAXED);
     child->parent_pid=active->pid;
+    child->policy=active->policy;
     namespace_inherit(active,child,new_namespace);
     child->fs_base=fork ? active->fs_base : 0;
     child->deadline_tick=deadline;
@@ -1186,6 +1187,7 @@ int64_t x86_create_thread(struct process *active,const struct x86_frame *frame)
     t->args=active->args;
     t->pid=__atomic_fetch_add(&x86_next_pid,1,__ATOMIC_RELAXED);
     t->parent_pid=active->pid;
+    t->policy=active->policy;
     namespace_inherit(active,t,false);
     t->fs_base=tls;
     t->thread_stack_base=stack_base;
@@ -1232,6 +1234,58 @@ int64_t x86_replace_process(struct process *active,struct x86_frame *frame)
     x86_wrmsr(0xc0000100,0);
     x86_irq_restore(flags);
     x86_mm_release(old_mm);
+    return 0;
+}
+
+int64_t x86_policy_call(struct process *p,const struct x86_frame *frame)
+{
+    uint64_t a=frame->rdi,b=frame->rsi,c=frame->rdx;
+    if (frame->rax==UOS_SYS_POLICY_GET) {
+        if (!a) { return syscall_policy_allowed(&p->policy); }
+        struct x86_lock_guard sg=x86_lock(&x86_sched_lock);
+        struct process *child=x86_find_child_locked(p,a);
+        int64_t result=child && child->parent_pid==p->pid && !child->is_thread ?
+            (int64_t)syscall_policy_allowed(&child->policy) : UOS_ECHILD;
+        x86_unlock(sg);
+        return result;
+    }
+    /* Process-wide configuration stays with the leader, as on AArch64. */
+    if (p->is_thread) { return UOS_EACCES; }
+    struct syscall_policy next=p->policy;
+    unsigned lost=0;
+    int64_t result;
+    if (a==UOS_POLICY_FILTER) {
+        if (!syscall_filter_size_valid(c)) { return UOS_ERROR; }
+        struct uos_syscall_filter update;
+        memset(&update,0,sizeof(update));
+        if (!x86_copy_from_user(p->mm,&update,b,(size_t)c)) { return UOS_EFAULT; }
+        result=syscall_filter_merge(&next.filter,&update);
+    } else {
+        result=syscall_policy_restrict(&next,a,&lost);
+    }
+    if (result) { return result; }
+    /* Threads keep their own handle tables and may be running on another
+     * CPU, so refuse rather than revoke handles under them. */
+    struct x86_lock_guard sg=x86_lock(&x86_sched_lock);
+    for (unsigned i=0;i<PROCESS_SLOTS;++i) {
+        const struct process *t=&x86_processes[i];
+        if (t->state!=PROC_FREE && t->state!=PROC_ZOMBIE && t->is_thread && t->parent_pid==p->pid) {
+            x86_unlock(sg);
+            return UOS_EBUSY;
+        }
+    }
+    x86_unlock(sg);
+    /* Revoke handles that would keep a dropped permission, then publish. */
+    if (lost&UOS_ALLOW_NETWORK) {
+        close_process_net(p);
+        memset(p->tcp_fds,0,sizeof(p->tcp_fds));
+    }
+    if (lost&UOS_ALLOW_FILE_WRITE) {
+        for (unsigned i=0;i<DATA_HANDLES;++i) {
+            if (p->files[i].used && p->files[i].writable) { (void)x86_close_file_handle(p,&p->files[i],true); }
+        }
+    }
+    p->policy=next;
     return 0;
 }
 
@@ -1382,6 +1436,8 @@ int64_t x86_start_pipeline(struct process *p,struct x86_frame *frame,bool *switc
     size_t output_bytes=stream_path_length(io.output,sizeof(io.output));
     if (input_bytes==sizeof(io.input) || output_bytes==sizeof(io.output) ||
         (append && !output_bytes)) { return UOS_ERROR; }
+    /* The kernel opens the output file for the last stage; that is a write by the caller. */
+    if (output_bytes && (p->policy.denied&UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
     struct app_args args[UOS_PIPE_STAGES];
     if (chain) {
         if (!x86_copy_from_user(p->mm,args,frame->rdi,(size_t)count*sizeof(args[0]))) { return UOS_EFAULT; }
@@ -1441,6 +1497,7 @@ int64_t x86_start_pipeline(struct process *p,struct x86_frame *frame,bool *switc
         struct process *stage=x86_pipeline.stages[i];
         stage->pid=__atomic_fetch_add(&x86_next_pid,1,__ATOMIC_RELAXED);
         stage->parent_pid=p->pid;
+        stage->policy=p->policy;
         namespace_inherit(p,stage,false);
         stage->pipe_stage=i+1;
         stage->deadline_tick=deadline;

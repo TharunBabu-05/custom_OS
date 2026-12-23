@@ -1,0 +1,6 @@
+{
+  "note": "Budget for scripts/test-kernel-latency-qemu.py (ADR 0006 stage 1). Measured 2026-12-23 on QEMU cortex-a76 x4 (handoff-test kernel): about 13950 exceptions, mean 5-6 us, worst 3.2-3.3 ms in the fault path (demand-loaded program pages read from USB storage), no exception at 10 ms or more. The limits allow about 6x the measured worst case for slower CI hosts. Lower them as later stages cut blocking; never raise them to hide a regression.",
+  "min_samples": 10000,
+  "max_us": 20000,
+  "max_over_10ms": 2
+}

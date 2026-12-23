@@ -583,8 +583,17 @@ int64_t x86_data_io_path(struct process *p,const struct x86_frame *frame,const c
     return x86_data_result(result);
 }
 
+/* Every user file operation, including numbered-descriptor opens and writes,
+ * passes here, so the shared permission table is applied once more after the
+ * syscall-entry check. Reflinks and snapshots also write. */
 int64_t x86_data_io(struct process *p,const struct x86_frame *frame)
-{ return x86_data_io_path(p,frame,NULL); }
+{
+    const uint64_t args[6]={frame->rdi,frame->rsi,frame->rdx,frame->r10,frame->r8,frame->r9};
+    unsigned needed=syscall_policy_required(frame->rax,args,false);
+    if (frame->rax==UOS_SYS_VFS_CONTROL) { needed|=UOS_ALLOW_FILE_WRITE; }
+    if (needed&p->policy.denied) { return UOS_EACCES; }
+    return x86_data_io_path(p,frame,NULL);
+}
 
 static void shared_kernel_init(struct memory_range arena)
 {

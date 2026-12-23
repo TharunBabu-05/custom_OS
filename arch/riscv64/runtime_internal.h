@@ -19,6 +19,7 @@
 #include "user_abi.h"
 #include "sdk_caps.h"
 #include "virtio_rng.h"
+#include "syscall_policy.h"
 #include <string.h>
 
 enum { IMAGE_PAGES=192,MMAP_FIRST=IMAGE_PAGES+1,STACK_PAGES=16,USER_SLOTS=512,
@@ -92,6 +93,8 @@ struct app {
     bool streaming,resumed,finished,deferred;
     bool output_full;
     bool hv_fd,child_pending,record_interrupted;
+    /* Sandbox permissions and syscall filter; zero allows everything. */
+    struct syscall_policy policy;
 };
 
 
