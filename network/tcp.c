@@ -483,14 +483,36 @@ static unsigned owned(uint64_t owner)
     }
     return n;
 }
-static bool initial_sequence(const struct tcp_link *l, uint32_t *isn)
+/* RFC 6528: ISN = M + F(local address, local port, remote address, remote
+ * port, secret). F is a keyed hash of the connection, so an off-path host
+ * cannot predict another connection's ISN. M advances once every 4 us (250
+ * per millisecond of now), plus a counter so two connections opened within
+ * the same millisecond still differ, and a reused 4-tuple starts ahead of
+ * the old connection's sequence space. */
+static bool initial_sequence(
+    const struct tcp_link *l, const void *local, const void *remote, size_t address_bytes, uint16_t local_port,
+    uint16_t remote_port, uint64_t now, uint32_t *isn)
 {
-    uint64_t input_value = ++isn_sequence;
+    const unsigned char ports[4] = {
+        (unsigned char)(local_port >> 8), (unsigned char)local_port, (unsigned char)(remote_port >> 8),
+        (unsigned char)remote_port};
     unsigned char hash[32];
-    const struct crypto_span input[] = {{&input_value, sizeof(input_value)}};
-    if (!hmac_sha256(l->secret, sizeof(l->secret), input, 1, hash)) { return false; }
-    *isn = net_be32(hash);
+    const struct crypto_span input[] = {{local, address_bytes}, {remote, address_bytes}, {ports, sizeof(ports)}};
+    if (!hmac_sha256(l->secret, sizeof(l->secret), input, 3, hash)) { return false; }
+    *isn = net_be32(hash) + (uint32_t)(now * 250) + (uint32_t)++isn_sequence;
     crypto_wipe(hash, sizeof(hash));
+    return true;
+}
+static bool assign_sequence(
+    struct connection *slot, const struct tcp_link *l, const void *local, const void *remote, size_t address_bytes,
+    uint64_t now)
+{
+    uint32_t isn;
+    if (!initial_sequence(l, local, remote, address_bytes, slot->port, slot->peer.port, now, &isn)) {
+        memset(slot, 0, sizeof(*slot));
+        return false;
+    }
+    slot->una = slot->next = slot->high = isn;
     return true;
 }
 static struct connection *open_slot(enum net_link_id interface, uint64_t owner, uint64_t now)
@@ -503,12 +525,9 @@ static struct connection *open_slot(enum net_link_id interface, uint64_t owner, 
     do {
         local_port = local_port == 65535 ? 49152 : local_port + 1;
     } while (port_used(local_port));
-    uint32_t isn;
-    if (!initial_sequence(&links[interface], &isn)) { return NULL; }
     uint64_t handle = ++generation;
     memset(slot, 0, sizeof(*slot));
     slot->large = default_large;
-    slot->una = slot->next = slot->high = isn;
     slot->interface = interface;
     slot->phase = ARP;
     slot->owner = owner;
@@ -528,6 +547,7 @@ int64_t tcp_open(uint64_t owner, const struct uos_tcp_peer *peer, uint64_t now)
     struct connection *slot = open_slot(interface, owner, now);
     if (!slot) { return UOS_ENOSPC; }
     slot->peer = *peer;
+    if (!assign_sequence(slot, &links[interface], links[interface].ip, peer->ipv4, 4, now)) { return UOS_ENOSPC; }
     memcpy(slot->hop, hop, 4);
     if (net_equal(peer->ipv4, loop4, 4)) {
         slot->phase = SYN;
@@ -544,6 +564,7 @@ tcp_open6(uint64_t owner, const struct uos_ipv6_peer *peer, const uint8_t *sourc
     if (!slot) { return UOS_ENOSPC; }
     slot->v6 = true;
     slot->peer.port = peer->port;
+    if (!assign_sequence(slot, &links[NET_LINK_PRIMARY], source, peer->address, 16, now)) { return UOS_ENOSPC; }
     memcpy(slot->target6, peer->address, 16);
     memcpy(slot->source6, source, 16);
     memcpy(slot->hop6, hop, 16);
@@ -1246,7 +1267,7 @@ static void receive_syn(
     bool reject = !l || (l->connections && admitted >= l->connections);
     uint32_t isn = 0;
     if (!slot || (!reject && pending >= PENDING_LIMIT) || !read_syn(t, header, &options) ||
-        (!reject && !initial_sequence(net, &isn))) {
+        (!reject && !initial_sequence(net, to, from, v6 ? 16 : 4, port, peer_port, net->service_time, &isn))) {
         return;
     }
     memset(slot, 0, sizeof(*slot));

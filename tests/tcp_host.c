@@ -479,6 +479,39 @@ static void routed(void)
     tcp_close_owner(1, 3);
     tcp_link_down();
 }
+/* RFC 6528: the ISN hashes the 4-tuple, so two connections that differ only
+ * in the peer port get unrelated sequence numbers, not consecutive ones. */
+static void per_connection_isn(void)
+{
+    assert(tcp_link_up(local_mac, local_ip, mask, secret));
+    int64_t listener = tcp_listen(1, 9090);
+    assert(listener > 0);
+    tick(50);
+    frame_from(remote_mac, remote_ip, 41000, 9090, TCP_SYN, 7000, 0, 1024, NULL, 0);
+    tick(50);
+    assert(last.flags == (TCP_SYN | TCP_ACK) && last.peer_port == 41000);
+    uint32_t first = last.seq;
+    frame_from(remote_mac, remote_ip, 41001, 9090, TCP_SYN, 7000, 0, 1024, NULL, 0);
+    tick(50);
+    assert(last.flags == (TCP_SYN | TCP_ACK) && last.peer_port == 41001);
+    uint32_t second = last.seq;
+    uint32_t gap = second - first;
+    assert(gap > 0x10000 && gap < 0xffff0000u);
+    tcp_close_owner(1, 51);
+    tcp_link_down();
+    /* Reusing the first 4-tuple 10 ms later starts 10 * 250 ahead, plus the
+     * two ISNs drawn since: the old connection's sequence space is behind. */
+    assert(tcp_link_up(local_mac, local_ip, mask, secret));
+    assert(tcp_listen(1, 9090) > 0);
+    tick(60);
+    frame_from(remote_mac, remote_ip, 41000, 9090, TCP_SYN, 9000, 0, 1024, NULL, 0);
+    tick(60);
+    assert(last.flags == (TCP_SYN | TCP_ACK) && last.peer_port == 41000);
+    assert(last.seq - first == 10 * 250 + 2);
+    tcp_close_owner(1, 61);
+    tcp_link_down();
+}
+
 int main(void)
 {
     assert(tcp_open(1, &ep, 0) == UOS_ENETDOWN && tcp_link_up(local_mac, local_ip, mask, secret));
@@ -613,6 +646,8 @@ int main(void)
     listener_quota();
     passive_peer_first_close();
     routed();
+    per_connection_isn();
+    puts("PASS: initial sequence numbers hash the connection 4-tuple (RFC 6528).");
     puts(
         "PASS: TCP handshake, lost SYN/data, partial ACK, reordering, duplicate/overlap, sequence wrap, FIN, reset, timeout and ownership.");
     puts("PASS: TCP window scaling, SACK reassembly, NewReno fast recovery, timeout reduction, and gateway routing.");
