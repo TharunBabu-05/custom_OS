@@ -381,7 +381,7 @@ static enum fs_result open_catalog_and_run(const char *source,const char *index,
     unsigned trusted_keys=0;
     enum fs_result result=package_trust_info(NULL,&trusted_keys,NULL);
     if (result!=FS_OK) { return result; }
-    if (!trusted_keys) { return FS_ACCESS; }
+    if (!trusted_keys && !package_trust_builtin_count()) { return FS_ACCESS; }
     uint32_t bytes=0;
     vfs_package_edit(true);
     result=vfs_file_size(source,&bytes);

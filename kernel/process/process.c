@@ -1055,7 +1055,7 @@ bool proc_dispatch_exception(struct exception_frame *f,unsigned events,bool irq_
     const struct process *space=proc_address_space(proc_task_at(proc_current));
     proc_view_owner=space->owner;
     vfs_identity(space->uid,space->gid);
-    bool handled=dispatch_user_exception(f,events,irq_ok);
+    bool handled=proc_settle_copy_fault(f,dispatch_user_exception(f,events,irq_ok));
     vfs_identity(0,0);
     proc_view_owner=0;
     return handled;

@@ -1,0 +1,30 @@
+{
+  "reason": "No Raspberry Pi 5 is available for verification. These paths run only on physical Pi 5 hardware, and no QEMU or host suite exercises their hardware paths, so changes to them cannot be checked. Lift the freeze with a fresh Pi capture.",
+  "since": "da54bcc13bc86e451bafe87f3a654be8507f98ed",
+  "paths": [
+    "boards/rpi5",
+    "boot/rpi5",
+    "drivers/platform/rp1_probe.c",
+    "drivers/platform/rp1_dma_test.c",
+    "drivers/platform/rp1_msix.c",
+    "drivers/platform/rp1_eth.c",
+    "drivers/platform/rp1_eth_loop.c",
+    "drivers/platform/pi5_pcie.c",
+    "drivers/platform/pi5_health.c",
+    "drivers/platform/pi5_mailbox.c",
+    "drivers/storage/pi5_sd.c",
+    "drivers/storage/pi5_sd_probe.c",
+    "drivers/storage/pi5_wifi_probe.c",
+    "drivers/storage/pi5_wifi_power.c",
+    "drivers/storage/sdio.c",
+    "drivers/storage/wifi_target.c",
+    "drivers/storage/brcm_*.c",
+    "drivers/usb/pi5_dma.c",
+    "drivers/usb/pi5_xhci_test.c",
+    "drivers/usb/pi5_usb_dt.c",
+    "drivers/random/rng200.c",
+    "drivers/gpio/rp1_bus.c",
+    "drivers/uart/bt_hci.c"
+  ],
+  "approved": []
+}

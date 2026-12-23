@@ -1,5 +1,9 @@
 # Security administration
 
+Read the [security threat model](security-threat-model.md) first. It states
+which attackers package and update signing stops, and how to build a release
+kernel with an embedded signing-key pin.
+
 ## Signed service sandbox
 
 An installed package may include a signed `sandbox.bin` member. Build

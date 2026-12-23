@@ -146,19 +146,51 @@ def capture_table(records):
     return rows
 
 
+def hardware_check(row):
+    """Describe the newest physical capture for one feature, from proof-coverage.json."""
+    status = row.get("status") if row else None
+    if status is None:
+        return "Not tracked"
+    if status == "no-physical-capture":
+        return "None (QEMU or host only)"
+    date, revision, changed = row.get("capture_date"), row.get("capture_commit"), row.get("changed_files")
+    if revision:
+        dirty = revision.endswith("-dirty")
+        revision = f"`{revision.removesuffix('-dirty')[:7]}{'-dirty' if dirty else ''}`"
+    files = f"{changed} covered file{'' if changed == 1 else 's'} changed since"
+    if status == "current":
+        return f"{revision} {date}; no covered file changed since"
+    if status == "stale":
+        return f"{revision} {date}; **{files}**"
+    if status == "dirty-capture":
+        return f"{revision} {date} (uncommitted build); **{files}**"
+    if status == "unrecorded-commit":
+        return f"{date}; build commit not recorded"
+    if status == "commit-unavailable":
+        return f"{revision} {date}; commit not in this history"
+    raise ValueError(f"unknown proof coverage status {status!r}")
+
+
 def feature_table(root, records):
     source = root / "docs/feature-status.yml"
     # This file uses the JSON subset of YAML so the check needs only Python.
     entries = read_json(source)
     names = set()
     capture_names = {entry[0] for entry in records}
+    # Read the committed coverage file, not live Git history, so the table is
+    # identical in shallow clones. verify() refreshes that file first.
+    coverage_path = root / "docs/proof-coverage.json"
+    hardware = read_json(coverage_path)["features"] if coverage_path.exists() else {}
     rows = [
         "Maturity describes the scope in each row. A QEMU result covers the emulator setup shown. "
+        "Hardware check gives the build commit of the newest physical capture and how many files that "
+        "feature depends on have changed since; a changed count means today's code has not been run on hardware. "
         "[Status source](docs/feature-status.yml) · [Pi 5 capture matrix](proofs/README.md#capture-verification-matrix)",
         "",
     ]
     rows += [f"- **{level}**. {description}" for level, description in LEVELS.items()]
-    rows += ["", "| Feature | Maturity | Verified scope or current gap | Evidence |", "| --- | --- | --- | --- |"]
+    rows += ["", "| Feature | Maturity | Verified scope or current gap | Evidence | Hardware check |",
+             "| --- | --- | --- | --- | --- |"]
     for entry in entries:
         if set(entry) != {"feature", "maturity", "scope", "proofs"}:
             raise ValueError(f"{source.name}: invalid feature fields")
@@ -186,7 +218,8 @@ def feature_table(root, records):
                 if anchor not in {re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-") for heading in headings}:
                     raise ValueError(f"{feature}: missing evidence heading {ref['path']}")
             links.append(f"[{cell(ref['label'])}]({quote(ref['path'], safe='/#')})")
-        rows.append(f"| {cell(feature)} | **{level}** | {cell(scope)} | {' · '.join(links)} |")
+        rows.append(f"| {cell(feature)} | **{level}** | {cell(scope)} | {' · '.join(links)} | "
+                    f"{hardware_check(hardware.get(feature))} |")
     if not names:
         raise ValueError(f"{source.name}: expected at least one feature row")
     return rows
@@ -275,6 +308,9 @@ def verify(root, update=False):
     # Resolve the root as well as its targets before checking containment.
     root = root.resolve()
     captures = load_captures(root)
+    # The README hardware column is rendered from proof-coverage.json, so
+    # check or refresh that file before generating the tables.
+    verify_coverage(root, captures, update)
     outputs = [
         (root / "proofs/README.md", "verify-proof", capture_table(captures)),
         (root / "README.md", "feature-status", feature_table(root, captures)),
@@ -290,7 +326,6 @@ def verify(root, update=False):
     if mismatches:
         raise ValueError("Generated documentation drift in " + ", ".join(mismatches)
                          + ". Run scripts/verify-proof.ps1 -All -Update.")
-    verify_coverage(root, captures, update)
     return len(captures)
 
 

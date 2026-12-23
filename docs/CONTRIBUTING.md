@@ -45,6 +45,27 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-proof.ps1 -Al
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-proof.ps1 -All
 ```
 
+## Work without hardware
+
+The README feature table has a **Hardware check** column, generated from
+`docs/proof-coverage.json`. It shows the build commit of each feature's newest
+physical capture and how many files that feature depends on have changed
+since. A bold count means the current code has not been run on hardware. Run
+`verify-proof.ps1 -All -Update` after each change so the column stays current.
+
+While no Pi 5 is available, the Pi-only drivers listed in
+[`docs/hardware-freeze.json`](hardware-freeze.json) are frozen. Nothing in QEMU
+or the host suites exercises their hardware paths. CI fails when a commit after
+the freeze point touches one of them. Check before committing:
+
+```powershell
+python scripts/check-hardware-freeze.py
+```
+
+To make a frozen change anyway, for example together with a new Pi capture,
+add the commit to `approved` with the reason. To lift the freeze after a
+physical run, empty `paths`.
+
 ## Stage a candidate release
 
 Build and verify the four target archives plus the exact matching SDK. Review the qualification, then stage `release-sbom.json` and `SHA256SUMS.txt`. Perform a dry-run rehearsal with `python scripts/publish-release.py publish <release_dir> <summary_dir> --output <staging_dir> --tag <tag> --dry-run` (passing `--sdk <path>` when the SDK ZIP lives outside `<release_dir>`) before the hosted tag workflow. Promotion requires the matching CI result, independent replay and physical acceptance evidence. [Release procedure](portable-release.md) · [Archive policy](adr/0005-release-archives.md)

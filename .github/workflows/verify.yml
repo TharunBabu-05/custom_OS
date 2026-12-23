@@ -38,11 +38,15 @@ jobs:
           python scripts/syscall-abi.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/check-repo-bloat.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/check-hardware-freeze.py --committed-only
           exit $LASTEXITCODE
       - name: Replay evidence regression tests
         shell: powershell
         run: |
           python -m unittest discover -s tests -p proof_index_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p hardware_freeze_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p syscall_abi_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

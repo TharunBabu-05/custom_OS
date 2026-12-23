@@ -56,7 +56,7 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "60133824b206a9c82bc4a67cfa578fde65b952b68747204c92fae042435eea72",
+      "source_sha256": "e287e6673f94b003a8a5b019df8d6ce5d325fa3c3cd2e320a6278486b4e59814",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -67,7 +67,7 @@
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "526f7bafb6827f0f54617da4ce602b28c2b4af6143b0624c1d654f354f357af3",
+      "source_sha256": "2848c428de68cd770df66b7d2509325901ca1adc6bd6445d1cbad306fb95b136",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "f807f6ed5f0298c2e9204e4de4bd50bb545b4ecc3c9fd41861d81723f389c661",
+      "source_sha256": "6dee62294595943f4de5c5f7cbd586a925fa45adfdfe05a8daa4eeac59d71379",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,7 +89,7 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "81416dee35a4add3df2b94e7e34063ec37b4b15737b32269fd50c6d39188801b",
+      "source_sha256": "8a82bd45941ce50ac49a6bebac72e8382f5996a705b414b1d2eac28fe8d8f439",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -128,7 +128,7 @@
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
       "capture_commit": "b6d669b",
       "status": "stale",
-      "changed_files": 67,
+      "changed_files": 69,
       "capture_date": "2026-12-05"
     },
     "Local filesystems and package management": {
@@ -319,7 +319,7 @@
     },
     "Diagnostics and build verification": {
       "maturity": "works",
-      "source_sha256": "2803f2934f6864e9953da383c2bc15bba40533bcd82c12af48fd4b66d9d0a436",
+      "source_sha256": "11399ad1a665b09d7d53251442079fe8db2c5426831fcc3c29b38450219ce6ed",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

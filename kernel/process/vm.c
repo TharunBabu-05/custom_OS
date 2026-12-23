@@ -215,15 +215,44 @@ bool proc_user_range(struct process *p,uint64_t address,size_t bytes,bool write)
     return !cow || proc_cow_write(space,first,last);
 }
 
-void proc_user_copy(const struct process *p,uint64_t address,void *buffer,size_t bytes,bool to_user)
+static bool copy_fault_pending;
+static unsigned copy_fault_slot;
+static uint64_t copy_faults;
+
+bool proc_user_copy(const struct process *p,uint64_t address,void *buffer,size_t bytes,bool to_user)
 {
     unsigned char *b=buffer;
     while (bytes) {
-        struct user_translation t;if (!process_translation(p,address,&t)) { exception_frame_fatal(&p->context); }
+        struct user_translation t;
+        if (!process_translation(p,address,&t)) {
+            /* Never hand the syscall stale kernel stack bytes as user data. */
+            if (!to_user) { proc_zero(b,bytes); }
+            if (!copy_fault_pending) { copy_fault_pending=true;copy_fault_slot=p->slot; }
+            ++copy_faults;
+            return false;
+        }
         size_t n=4096-(size_t)(address&4095);if (n>bytes) { n=bytes; }
         if (to_user) { proc_copy((void *)(uintptr_t)t.physical,b,n); }else { proc_copy(b,(const void *)(uintptr_t)t.physical,n); }
         address+=n;b+=n;bytes-=n;
     }
+    return true;
+}
+
+bool proc_settle_copy_fault(struct exception_frame *f,bool handled)
+{
+    if (!copy_fault_pending) { return handled; }
+    copy_fault_pending=false;
+    struct process *victim=proc_task_at(copy_fault_slot);
+    if (!victim) { return handled; }
+    console_write("Kernel user-copy check failed; stopping pid ");console_u64(process_pid(victim));
+    console_write(" faults=");console_u64(copy_faults);console_write("\n");
+    if (proc_live(victim)) {
+        proc_stop_process(victim,FAULTED,125,0);
+        proc_close_process_files(victim->owner);
+    }
+    /* The exception would resume the stopped process: pick another one. */
+    if (handled && !(f->spsr&15) && proc_current==copy_fault_slot) { return proc_schedule(f,false); }
+    return handled;
 }
 
 static bool allocate_backing(struct process *p,uint64_t *physical)

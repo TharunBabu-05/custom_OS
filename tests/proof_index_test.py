@@ -101,6 +101,30 @@ class EvidenceIndexTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "commit metadata disagrees"):
             self.verify(self.root)
 
+    def test_hardware_column_reports_capture_freshness(self):
+        levels = list(INDEX["LEVELS"])
+        (self.root / "docs/proof-coverage.json").write_text(json.dumps({"schema": 1, "features": {
+            levels[0]: {"status": "stale", "capture_date": "2026-12-12", "capture_commit": "abcdef1234567",
+                        "changed_files": 3},
+            levels[1]: {"status": "current", "capture_date": "2026-12-12", "capture_commit": "1234567abcdef",
+                        "changed_files": 0},
+            levels[2]: {"status": "dirty-capture", "capture_date": "2026-12-13",
+                        "capture_commit": "fedcba9876543-dirty", "changed_files": 1},
+            levels[3]: {"status": "no-physical-capture"},
+        }}), encoding="utf-8")
+        self.verify(self.root, update=True)
+        readme = self.readme.read_text(encoding="utf-8")
+        self.assertIn("| Hardware check |", readme)
+        self.assertIn("`abcdef1` 2026-12-12; **3 covered files changed since**", readme)
+        self.assertIn("`1234567` 2026-12-12; no covered file changed since", readme)
+        self.assertIn("`fedcba9-dirty` 2026-12-13 (uncommitted build); **1 covered file changed since**", readme)
+        self.assertIn("None (QEMU or host only)", readme)
+        self.verify(self.root)
+
+    def test_hardware_column_without_coverage_file(self):
+        self.verify(self.root, update=True)
+        self.assertIn("| Not tracked |", self.readme.read_text(encoding="utf-8"))
+
     def test_maturity_gate_requires_only_referenced_levels(self):
         entries = json.loads(self.status.read_text(encoding="utf-8"))
         self.status.write_text(json.dumps(entries[:-1]), encoding="utf-8")

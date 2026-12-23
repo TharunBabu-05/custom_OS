@@ -23,7 +23,11 @@ bool package_link_retain(unsigned pin);
 void package_link_release(unsigned pin);
 bool package_signature_trusted(const unsigned char key[64],const void *body,size_t bytes,
                                const unsigned char signature[64]);
+/* Pins from the data volume's store, or this boot's session pins when no
+ * store exists. Built-in kernel pins are not listed here. */
 enum fs_result package_trust_info(unsigned char pins_out[4][32],unsigned *count_out,uint64_t *epoch_out);
+/* Number of package signing pins compiled into this kernel. */
+unsigned package_trust_builtin_count(void);
 enum fs_result package_trust_update(unsigned op,const unsigned char pin[32]);
 enum fs_result package_rotate_bytes(const unsigned char *raw,size_t bytes);
 enum fs_result package_rotate_file(const char *path);

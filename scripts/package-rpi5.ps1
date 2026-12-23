@@ -1,6 +1,6 @@
 # Produces project-local files only. Does not enumerate or write storage devices.
 [CmdletBinding()]
-param([ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBuildFiles,[string[]]$ExecPublicKey)
+param([ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBuildFiles,[string[]]$ExecPublicKey,[string[]]$PackageTrustPin)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
 . "$PSScriptRoot/reproducible.ps1"
@@ -25,7 +25,7 @@ foreach ($asset in $assets.files) {
     }
 }
 # Always rebuild so the bundle cannot silently contain a stale kernel.
-& "$PSScriptRoot/build.ps1" -Target rpi5 -Console $Console -KeepBuildFiles:$KeepBuildFiles -ExecPublicKey $ExecPublicKey
+& "$PSScriptRoot/build.ps1" -Target rpi5 -Console $Console -KeepBuildFiles:$KeepBuildFiles -ExecPublicKey $ExecPublicKey -PackageTrustPin $PackageTrustPin
 $out=Join-Path $ProjectRoot $piProfile.Output
 $stage=Join-Path $out ('boot-files-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage | Out-Null

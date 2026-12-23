@@ -4,7 +4,7 @@ param([ValidateSet('debug','header')][string]$Console = 'debug',[ValidateSet(1,2
       [string[]]$Repository,[switch]$SpareRecoveryTest,[switch]$WriteBack,[switch]$Uncached,[switch]$KeepBuildFiles,[switch]$BuildOnly,
       [ValidateRange(2,64)][int]$DataSizeGiB=2,[switch]$CompressBootAssets,[string[]]$TestBootFile,
       [switch]$CrashSymbols,[switch]$OurHVGuest,[switch]$ZlibPort,[switch]$LuaPort,[string]$ExecSigningKey,[switch]$AB,
-      [switch]$Rescue)
+      [switch]$Rescue,[string[]]$PackageTrustPin)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
 . "$PSScriptRoot/disk-image-backups.ps1"
@@ -29,7 +29,7 @@ if ($ExecSigningKey) {
     & python "$PSScriptRoot/sign-elf.py" public $ExecSigningKey $executionKey[0]
     if ($LASTEXITCODE) { throw 'Could not export the execution verification key' }
 }
-& "$PSScriptRoot/package-rpi5.ps1" -Console $Console -KeepBuildFiles:$KeepBuildFiles -ExecPublicKey $executionKey
+& "$PSScriptRoot/package-rpi5.ps1" -Console $Console -KeepBuildFiles:$KeepBuildFiles -ExecPublicKey $executionKey -PackageTrustPin $PackageTrustPin
 $bundle=Join-Path $work 'bundle'
 Expand-Archive -LiteralPath (Join-Path $out 'ouros-rpi5-boot-files.zip') -DestinationPath $bundle
 & "$PSScriptRoot/verify-rpi5-package.ps1" -Directory $bundle

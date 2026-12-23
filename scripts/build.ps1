@@ -2,7 +2,7 @@
 param([ValidateSet('check','virt','rpi5','rpi_zero2w','handoff-test')][string]$Target = 'check',
       [ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBuildFiles,[switch]$Rebuild,
       [ValidateSet('Gcc','Clang')][string]$Compiler='Gcc',[string]$ClangDirectory,
-      [switch]$DebugMemory,[string[]]$ExecPublicKey)
+      [switch]$DebugMemory,[string[]]$ExecPublicKey,[string[]]$PackageTrustPin)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/compact-symbols.ps1"
 . "$PSScriptRoot/reproducible.ps1"
@@ -133,6 +133,24 @@ try {
             }
             $keyFlags+=@('-DOUROS_EXEC_KEY_HEADER',"-I$out")
         }
+        # Built-in package signing pins: the SHA-256 of a raw P-256 public key
+        # (X||Y), as build-repository.py prints them. They cannot be removed at
+        # run time, and they disable manual pkgtrust set/add.
+        $anchorFlags=@()
+        if ($PackageTrustPin) {
+            if ($PackageTrustPin.Count -gt 4) { throw 'At most four built-in package pins are supported' }
+            foreach ($pin in $PackageTrustPin) {
+                if ($pin -cnotmatch '^[0-9a-f]{64}$') { throw "Package pin must be 64 lowercase hex digits: $pin" }
+            }
+            if (@($PackageTrustPin | Sort-Object -Unique).Count -ne $PackageTrustPin.Count) { throw 'Duplicate package pin' }
+            $rows=@(foreach ($pin in $PackageTrustPin) { '{'+((0..31 | ForEach-Object { '0x'+$pin.Substring(2*$_,2) }) -join ',')+'}' })
+            $header="static const unsigned char builtin_package_pins[][32]={"+($rows -join ',')+"};`nenum { BUILTIN_PACKAGE_PINS="+$rows.Count+" };`n"
+            $headerPath="$out/package-anchors.h"
+            if (!(Test-Path -LiteralPath $headerPath) -or [IO.File]::ReadAllText((Resolve-Path -LiteralPath $headerPath).Path) -cne $header) {
+                [IO.File]::WriteAllText((Join-Path $ProjectRoot $headerPath),$header,[Text.Encoding]::ASCII)
+            }
+            $anchorFlags=@('-DOUROS_PACKAGE_ANCHOR_HEADER',"-I$out")
+        }
         $sources = @($entrySource,'arch/aarch64/interrupts/vectors.S','arch/aarch64/interrupts/test_context.S','arch/aarch64/interrupts/test_irq_context.S','arch/aarch64/interrupts/irq.c','kernel/interrupts/exception.c','kernel/interrupts/tick.c','kernel/interrupts/irq_work.c','drivers/irq/gic.c','drivers/irq/gic_dt.c','drivers/irq/bcm2836_irq.c','drivers/irq/irq_probe.c','arch/aarch64/mmu/control.S','arch/aarch64/mmu/runtime.c','kernel/memory/mmu_tables.c',
             $boardSource,'drivers/uart/pl011.c','drivers/timer/arch_timer.c','arch/aarch64/context/switch.S','arch/aarch64/context/fpsimd.S','arch/aarch64/context/test_switch.S','kernel/scheduler/policy.c','kernel/scheduler/tasks.c','kernel/scheduler/smp_lock.c','kernel/scheduler/deadline_queue.c','kernel/scheduler/run_queue.c','kernel/scheduler/cpu_idle.c','kernel/scheduler/edf.c','kernel/scheduler/futex_queue.c',
             'kernel/core/console.c','kernel/core/terminal.c','kernel/core/console_input.c','kernel/core/main.c','kernel/core/platform_boot.c','kernel/core/trust_time_commands.c','kernel/core/reboot.c','kernel/scheduler/network_worker.c','arch/aarch64/boot/reset.c','drivers/reset/reset_dt.c','lib/memory.c',
@@ -223,6 +241,7 @@ try {
                 $optimize=@($optimize)+@('-DOUROS_CRYPTO_ACCEL','-DOUROS_KERNEL_CRYPTO')
             }
             if ($source -eq 'kernel/process/elf_app.c') { $optimize=@($optimize)+$keyFlags }
+            if ($source -eq 'kernel/core/package_trust.c') { $optimize=@($optimize)+$anchorFlags }
             if ($source -eq 'lib/memory.c') { $optimize=@('-DOUROS_MEMORY_PAIRS','-fno-tree-loop-optimize') }
             if ($source -eq 'network/firewall.c') { $optimize=@($optimize)+@('-DOUROS_KERNEL_TRACE') }
             if ($Target -notin @('rpi5','rpi_zero2w') -and $source -eq 'drivers/random/pi5_rng200.c') {

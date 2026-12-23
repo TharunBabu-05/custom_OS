@@ -13,6 +13,10 @@ try {
     if ($LASTEXITCODE) { throw 'Pinned certificate test compilation failed' }
     & ./build/trust-time-tests/cert.exe
     if ($LASTEXITCODE) { throw 'Pinned certificate tests failed' }
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/ecdsa_host.c lib/ecdsa.c lib/pinned_cert.c lib/p256.c lib/trust_time.c lib/crypto.c lib/sha256.c lib/rsa_verify.c -o build/trust-time-tests/ecdsa.exe
+    if ($LASTEXITCODE) { throw 'ECDSA test compilation failed' }
+    & ./build/trust-time-tests/ecdsa.exe
+    if ($LASTEXITCODE) { throw 'ECDSA tests failed' }
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/tls13_auth_host.c lib/tls13_auth.c lib/tls13_keys.c lib/pinned_cert.c lib/ecdsa.c lib/p256.c lib/trust_time.c lib/crypto.c lib/sha256.c lib/rsa_verify.c lib/sha384.c -o build/trust-time-tests/tls13.exe
     if ($LASTEXITCODE) { throw 'TLS transcript test compilation failed' }
     & ./build/trust-time-tests/tls13.exe
