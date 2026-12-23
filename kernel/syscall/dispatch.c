@@ -1,5 +1,32 @@
 #include "../process/process_internal.h"
 
+/* syscall_dispatch() routes these groups by number range. IDs are frozen and
+ * append-only (scripts/syscall-abi.py), and these checks name every member,
+ * so an edit to user_abi.h that moves a call into or out of a range fails to
+ * compile instead of silently changing where the call goes. */
+_Static_assert(
+    UOS_SYS_VM_MAP == UOS_SYS_VM_CREATE + 1 && UOS_SYS_VM_UNMAP == UOS_SYS_VM_CREATE + 2,
+    "VM_CREATE..VM_UNMAP must be exactly create, map, unmap");
+_Static_assert(
+    UOS_SYS_VM_PROTECT == UOS_SYS_VM_FILE + 1 && UOS_SYS_VM_REVOKE == UOS_SYS_VM_FILE + 2 &&
+        UOS_SYS_VM_INFO == UOS_SYS_VM_FILE + 3,
+    "VM_FILE..VM_INFO must be exactly file, protect, revoke, info");
+_Static_assert(
+    UOS_SYS_MUNMAP == UOS_SYS_MMAP + 1 && UOS_SYS_MPROTECT == UOS_SYS_MMAP + 2 && UOS_SYS_MSYNC == UOS_SYS_MMAP + 3,
+    "MMAP..MSYNC must be exactly mmap, munmap, mprotect, msync");
+_Static_assert(
+    UOS_SYS_UDP_SEND == UOS_SYS_UDP_OPEN + 1 && UOS_SYS_UDP_RECV == UOS_SYS_UDP_OPEN + 2 &&
+        UOS_SYS_UDP_CLOSE == UOS_SYS_UDP_OPEN + 3,
+    "UDP_OPEN..UDP_CLOSE must be exactly open, send, recv, close");
+_Static_assert(
+    UOS_SYS_TCP_STATUS == UOS_SYS_TCP_OPEN + 1 && UOS_SYS_TCP_WRITE == UOS_SYS_TCP_OPEN + 2 &&
+        UOS_SYS_TCP_READ == UOS_SYS_TCP_OPEN + 3 && UOS_SYS_TCP_CLOSE == UOS_SYS_TCP_OPEN + 4,
+    "TCP_OPEN..TCP_CLOSE must be exactly open, status, write, read, close");
+_Static_assert(
+    UOS_SYS_PORT_CONNECT == UOS_SYS_PORT_LISTEN + 1 && UOS_SYS_PORT_ACCEPT == UOS_SYS_PORT_LISTEN + 2 &&
+        UOS_SYS_PORT_CLOSE == UOS_SYS_PORT_LISTEN + 3 && UOS_SYS_PORT_LIST == UOS_SYS_PORT_LISTEN + 4,
+    "PORT_LISTEN..PORT_LIST must be exactly listen, connect, accept, close, list");
+
 /* Retry only operations that have not committed a result when the provider
  * queues a request. A sleep lets the provider run on the same core. */
 static bool fuse_file_call(uint64_t syscall)

@@ -1,6 +1,15 @@
 #include "syscall_policy.h"
 #include "nospec.h"
 
+/* All three kernels share this table. The network check below uses one
+ * number range, so pin its members: UDP open..close, then TCP open..close. */
+_Static_assert(
+    UOS_SYS_UDP_SEND == UOS_SYS_UDP_OPEN + 1 && UOS_SYS_UDP_RECV == UOS_SYS_UDP_OPEN + 2 &&
+        UOS_SYS_UDP_CLOSE == UOS_SYS_UDP_OPEN + 3 && UOS_SYS_TCP_OPEN == UOS_SYS_UDP_OPEN + 4 &&
+        UOS_SYS_TCP_STATUS == UOS_SYS_UDP_OPEN + 5 && UOS_SYS_TCP_WRITE == UOS_SYS_UDP_OPEN + 6 &&
+        UOS_SYS_TCP_READ == UOS_SYS_UDP_OPEN + 7 && UOS_SYS_TCP_CLOSE == UOS_SYS_UDP_OPEN + 8,
+    "UDP_OPEN..TCP_CLOSE must contain only the UDP and TCP socket calls");
+
 unsigned syscall_policy_required(uint64_t call, const uint64_t args[6], bool stdout_file)
 {
     if ((call >= UOS_SYS_UDP_OPEN && call <= UOS_SYS_TCP_CLOSE) || call == UOS_SYS_TCP_SHUTDOWN ||
