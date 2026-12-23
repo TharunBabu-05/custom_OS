@@ -76,7 +76,7 @@ framing diagnostics, not passwords, key bytes or packet-body dumps. Phases:
 
 ## Pi procedure
 
-Flash the newest [full image](../image_files/OurOS-Pi5-header-experimental-sd.img)
+Flash the newest full image (`image_files/OurOS-Pi5-header-experimental-sd.img`)
 or extract it from [the matching ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip).
 Kernel: **247372 bytes**. Full disk: **134217728 bytes** (128 MiB).
 ZIP: **751387 bytes**. Full-disk SHA256:

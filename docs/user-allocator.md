@@ -159,7 +159,7 @@ and eight disk corruption/profile rejection checks. The default HEAPCHK and
 HEAPDEMO now also pass on Pi, within the hardware scope recorded above.
 
 The full image is still available as the regular 134217728-byte
-[IMG](../image_files/OurOS-Pi5-header-experimental-sd.img) and verified
+IMG (`image_files/OurOS-Pi5-header-experimental-sd.img`) and verified
 [full-image ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip). Previous
 images remain archived flat in `image_files`. Full-image reflashing replaces
 `/data`; the two-ELF update above avoids that operation for this phase.

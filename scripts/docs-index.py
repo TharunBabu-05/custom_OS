@@ -7,7 +7,8 @@ plan, or a historical record. Run with --update to regenerate the index.
 
 import argparse
 import fnmatch
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
@@ -101,8 +102,25 @@ def render(root):
     return "\n".join(lines)
 
 
+def repository_paths(root):
+    """Files a fresh clone has, plus their parent directories.
+
+    Ignored local files such as extracted .img files do not count, so a link
+    that only resolves on the maintainer's machine fails here as it does in CI.
+    """
+    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                         capture_output=True, check=True).stdout.decode("utf-8")
+    paths = set()
+    for rel in filter(None, out.split("\0")):
+        path = PurePosixPath(rel)
+        paths.add(str(path))
+        paths.update(str(parent) for parent in path.parents if str(parent) != ".")
+    return paths
+
+
 def broken_links(root):
     problems = []
+    present = repository_paths(root)
     for rel in tracked_markdown(root):
         path = root / rel
         if not path.is_file():
@@ -113,7 +131,10 @@ def broken_links(root):
             if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I) or target.startswith("#"):
                 continue
             file_part = unquote(target.split("#", 1)[0])
-            if file_part and not (path.parent / file_part).exists():
+            if not file_part:
+                continue
+            resolved = os.path.normpath(os.path.join(os.path.dirname(rel), file_part)).replace(os.sep, "/")
+            if resolved != "." and resolved not in present:
                 problems.append(f"{rel}: {target}")
     return problems
 

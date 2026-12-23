@@ -21,7 +21,7 @@ nested IRQ support are implemented by the IRQ phase itself. The complete
 
 Extract the complete [disk ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip)
 and flash its `.img` to the USB pendrive, or use the local full
-[IMG](../image_files/OurOS-Pi5-header-experimental-sd.img). Previous full images
+IMG (`image_files/OurOS-Pi5-header-experimental-sd.img`). Previous full images
 and ZIPs remain directly in `image_files` under dated names. The scripts write
 regular image files, not a physical device; no Git commit or push is performed.
 

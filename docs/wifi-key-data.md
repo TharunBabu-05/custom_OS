@@ -63,7 +63,7 @@ OurOS uses its own bounded implementation and native public fixtures.
 ## Physical test
 
 Flash the new complete
-[image](../image_files/OurOS-Pi5-header-experimental-sd.img), or extract it from
+image (`image_files/OurOS-Pi5-header-experimental-sd.img`), or extract it from
 the [ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip), then power-cycle.
 Use your existing USB pendrive and CP2102/header console at 115200 8N1 without
 flow control. PuTTY Local echo and Local line editing must be **Force off**.

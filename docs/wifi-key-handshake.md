@@ -74,7 +74,7 @@ The OurOS source is original; these references define its protocol and vectors.
 
 ## Run on the Pi
 
-Flash [the full IMG](../image_files/OurOS-Pi5-header-experimental-sd.img), or
+Flash the full IMG (`image_files/OurOS-Pi5-header-experimental-sd.img`), or
 extract it from [the matching ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip).
 The previous image and ZIP are preserved in `image_files`.
 Kernel: **260220 bytes**. Full disk: **134217728 bytes** (128 MiB).

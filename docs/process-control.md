@@ -38,7 +38,7 @@ safely eject. Firmware, configuration, DTB and `/data` are unchanged.
 
 This is a boot-file update, not a disk image or an on-device atomic updater.
 The compatibility check is scoped to the preceding installation, not arbitrary
-images. The full [IMG](../image_files/OurOS-Pi5-header-experimental-sd.img) and
+images. The full IMG (`image_files/OurOS-Pi5-header-experimental-sd.img`) and
 [full-image ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip) remain
 available for a fresh installation; flashing those replaces `/data`.
 

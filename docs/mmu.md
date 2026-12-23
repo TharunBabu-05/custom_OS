@@ -24,7 +24,7 @@ spaces or user-mode applications are added yet.
 
 Extract the full [disk ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip)
 and flash its `.img` to the USB pendrive, or flash the local full
-[IMG](../image_files/OurOS-Pi5-header-experimental-sd.img). Use the same header
+IMG (`image_files/OurOS-Pi5-header-experimental-sd.img`). Use the same header
 CP2102 UART at 115200 8N1, no flow control and PuTTY local echo/editing off.
 
 Run separately at the normal `>` prompt, waiting for each result:

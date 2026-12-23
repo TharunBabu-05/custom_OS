@@ -24,7 +24,7 @@ work; it is not provided by this revision.
 
 Extract the full [disk ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip)
 and flash its `.img` to the USB pendrive, or use the local
-[IMG](../image_files/OurOS-Pi5-header-experimental-sd.img). This is the complete
+IMG (`image_files/OurOS-Pi5-header-experimental-sd.img`). This is the complete
 128 MiB disk, not the small kernel or a boot-files archive. Dated earlier
 full images/ZIPs remain flat in `image_files`. The build also verifies the ZIP's
 independently extracted image hash. No physical device is written by the scripts.

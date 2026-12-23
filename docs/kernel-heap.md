@@ -105,7 +105,7 @@ response. That was a console interaction issue, not a Wi-Fi failure.
 
 Extract the complete [ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip)
 and flash its `.img` to the USB pendrive, or use the local full
-[IMG](../image_files/OurOS-Pi5-header-experimental-sd.img). Earlier full images
+IMG (`image_files/OurOS-Pi5-header-experimental-sd.img`). Earlier full images
 and ZIPs are preserved directly in `image_files`. Use the existing CP2102
 header UART, 115200 8N1, no flow control; force PuTTY local echo/editing off.
 

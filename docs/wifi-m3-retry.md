@@ -64,7 +64,7 @@ WPA2 fallback. H2E M2/RSNXE binding and group rekey remain separate work.
 
 ## Pi procedure
 
-Flash the complete [image](../image_files/OurOS-Pi5-header-experimental-sd.img),
+Flash the complete image (`image_files/OurOS-Pi5-header-experimental-sd.img`),
 or extract it from the [ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip),
 to your USB pendrive. Power-cycle the Pi and use the existing CP2102/header
 console at 115200 8N1 without flow control. In PuTTY, force Local echo and

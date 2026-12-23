@@ -101,7 +101,7 @@ need a revised layout; this image fits the current reserved region.
 
 Extract the complete [ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip)
 and flash its `.img` to your existing USB pendrive, or flash the local
-[IMG](../image_files/OurOS-Pi5-header-experimental-sd.img). Power-cycle the Pi.
+IMG (`image_files/OurOS-Pi5-header-experimental-sd.img`). Power-cycle the Pi.
 Use the CP2102/header console at 115200 8N1, no flow control; force PuTTY Local
 echo and Local line editing off.
 

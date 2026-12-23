@@ -66,7 +66,7 @@ These define the protocol; the implementation here is original code.
 
 ## Run on the Pi
 
-Flash the newly built full [IMG](../image_files/OurOS-Pi5-header-experimental-sd.img)
+Flash the newly built full IMG (`image_files/OurOS-Pi5-header-experimental-sd.img`)
 or extract it from the [ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip).
 Kernel: **239084 bytes**. Full disk: **134217728 bytes** (128 MiB).
 ZIP: **749252 bytes**. Full-disk SHA256:

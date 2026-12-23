@@ -75,7 +75,7 @@ remains hardware untested.
 
 Extract the new complete [ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip)
 and flash its `.img` to the existing USB pendrive. The flat local
-[IMG](../image_files/OurOS-Pi5-header-experimental-sd.img) is also available.
+IMG (`image_files/OurOS-Pi5-header-experimental-sd.img`) is also available.
 Power-cycle the Pi. Keep the CP2102/header console at 115200 8N1, no flow control;
 force PuTTY Local echo and Local line editing off.
 

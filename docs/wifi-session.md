@@ -35,7 +35,7 @@ The new arena placement and foreground session remain hardware untested.
 
 Extract the complete [ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip)
 and flash its `.img` to the USB pendrive, or flash the local
-[IMG](../image_files/OurOS-Pi5-header-experimental-sd.img). Power-cycle the Pi.
+IMG (`image_files/OurOS-Pi5-header-experimental-sd.img`). Power-cycle the Pi.
 Use the existing CP2102/header UART, 115200 8N1, no flow control. Force PuTTY
 Local echo and Local line editing off.
 

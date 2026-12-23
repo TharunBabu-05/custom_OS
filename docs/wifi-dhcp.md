@@ -46,7 +46,7 @@ Always read the overall association result and cleanup status too.
 
 Extract the complete [disk ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip)
 and flash its `.img` to your existing USB pendrive. The raw
-[IMG](../image_files/OurOS-Pi5-header-experimental-sd.img) is also available locally.
+IMG (`image_files/OurOS-Pi5-header-experimental-sd.img`) is also available locally.
 Power-cycle the Pi. Use the existing CP2102/header console, 115200 8N1, no flow
 control, with PuTTY Local echo and Local line editing forced off.
 

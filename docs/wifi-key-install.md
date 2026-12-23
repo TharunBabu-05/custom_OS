@@ -70,7 +70,7 @@ H2E M2/RSNXE binding remains separate work. There is no WPA2 fallback.
 
 ## Pi test
 
-Flash the complete [image](../image_files/OurOS-Pi5-header-experimental-sd.img),
+Flash the complete image (`image_files/OurOS-Pi5-header-experimental-sd.img`),
 or extract it from the [ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip),
 to the USB pendrive and power-cycle the Pi. Keep the existing CP2102/header
 console at 115200 8N1, no flow control. In PuTTY, force Local echo and Local

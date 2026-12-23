@@ -51,7 +51,7 @@ weaker security or authorize a port from a SET acknowledgement.
 
 ## Run this image
 
-Flash [the full image](../image_files/OurOS-Pi5-header-experimental-sd.img),
+Flash the full image (`image_files/OurOS-Pi5-header-experimental-sd.img`),
 or extract it from [the matching ZIP](../image_files/OurOS-Pi5-header-experimental-sd.zip).
 Use your USB2 pendrive as before. No microSD is required. The builder keeps
 older full images and ZIPs directly in `image_files`; it never flashes a device
