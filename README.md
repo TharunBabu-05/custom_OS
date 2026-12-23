@@ -35,7 +35,7 @@ The build produces **169 userland ELF programs**. The kernel exposes
 Process and service limits are configurable within available memory. [Application build](scripts/build-apps.ps1) · [Syscall ABI](include/user_abi.h) · [Process limits](include/process.h)
 
 <!-- feature-status:begin -->
-Maturity describes the scope in each row. A QEMU result covers the emulator setup shown. Hardware check gives the build commit of the newest physical capture and how many files that feature depends on have changed since; a changed count means today's code has not been run on hardware. [Status source](docs/feature-status.yml) · [Pi 5 capture matrix](proofs/README.md#capture-verification-matrix)
+Maturity describes the scope in each row. A QEMU result covers the emulator setup shown. Hardware check gives the build commit of the newest physical capture and how many files that feature depends on have changed since; a changed count means today's code has not been run on hardware. A C file whose only changes are layout (formatting, with the same C tokens) is not counted. [Status source](docs/feature-status.yml) · [Pi 5 capture matrix](proofs/README.md#capture-verification-matrix)
 
 - **works**. The stated scope has a passing physical or emulated result.
 - **partial**. Part of the feature works and the row names the remaining gap.
@@ -83,7 +83,7 @@ at EL0. Secondary CPUs can execute user code and handle selected syscalls
 when enabled. The boot CPU still coordinates shared kernel state and most
 drivers. [Architecture and decisions](docs/architecture.md#architecture-decisions) · [Boot source](arch/aarch64/boot/firmware.S) · [ELF loader](kernel/process/elf_app.c)
 
-For setup, contributor checks and hardware evidence, see the [maintainer guide](docs/CONTRIBUTING.md).
+For setup, contributor checks and hardware evidence, see the [maintainer guide](docs/CONTRIBUTING.md). Every document is listed by category in the [documentation index](docs/README.md).
 
 ## Try it in QEMU
 
@@ -216,7 +216,7 @@ each transferred 16 KiB to Windows and verified TCP half-close. Windows also
 fetched static files over HTTP and HTTPS, and the Pi completed a pinned
 TLS 1.3 echo over Wi-Fi. Stock OpenSSH authenticated with a pinned host key
 and ran a command as the expected account with and without a PTY.
-[December 14 capture](proofs/pi5-network-recovery-2026-12-14.txt) · [Remaining hardware checks](docs/next-40-tasks-86-125.md#physical-follow-up-for-the-network-recovery-image)
+[December 14 capture](proofs/pi5-network-recovery-2026-12-14.txt) · [Remaining hardware checks](docs/history/next-40-tasks-86-125.md#physical-follow-up-for-the-network-recovery-image)
 
 The December 5, 2026 session exercised the v5 header-console release from
 commit `b6d669b` on a physical Pi 5 with a 32 GB SanDisk USB pendrive. The
@@ -273,20 +273,20 @@ desktop, full-duplex HDA audio, VirtIO GPU 2D, OurHV, and virtual PCIe/IOMMU pat
 Zero 2 W (`rpi_zero2w`) target boots in QEMU `-M raspi3b` with MMU, heap, BCM2836 local timer IRQs, and Arasan SDHCI FAT32 storage; physical Pi Zero 2 W and Pi 5 CSI/DSI/V3D hardware remain unverified. Software attestation depends on
 trust in the running kernel. Update signing protects against network tampering, not against someone at
 the UART monitor or with offline access to the boot drive. [Security threat model](docs/security-threat-model.md)
-[Detailed status](docs/os-status.md) · [Implementation batches](docs/implementation-batches.md) · [Roadmap](docs/remaining-os-roadmap.md) · [Driver plan](docs/platform-driver-plan.md)
-[Hardware portability roadmap, tasks 311–370](docs/next-60-tasks-311-370.md)
+[Detailed status](docs/os-status.md) · [Implementation batches](docs/history/implementation-batches.md) · [Roadmap](docs/remaining-os-roadmap.md) · [Driver plan](docs/platform-driver-plan.md)
+[Hardware portability roadmap, tasks 311–370](docs/history/next-60-tasks-311-370.md)
 
 ## Source map
 
 | Start here | What you’ll find |
 | --- | --- |
-| [`arch/aarch64/`](arch/aarch64/), [`boards/`](boards/), [`boot/rpi5/`](boot/rpi5/) | AArch64 boot and exception entry, board setup, and Pi firmware configuration |
-| [`arch/riscv64/`](arch/riscv64/), [`arch/x86_64/`](arch/x86_64/) | QEMU boot, CPU and interrupt bring-up, and user-mode runtimes for RV64 and x86_64 |
-| [`kernel/core/`](kernel/core/), [`kernel/memory/`](kernel/memory/), [`kernel/process/`](kernel/process/), [`kernel/scheduler/`](kernel/scheduler/) | Kernel monitor, allocation, virtual memory, ELF loading, syscalls, and scheduling |
-| [`drivers/`](drivers/) and [`drivers/platform/`](drivers/platform/) | Interrupts, buses, display, storage, Ethernet, the RP1 peripheral hub, and firmware interfaces |
-| [`filesystem/`](filesystem/) and [`network/`](network/) | Virtual filesystem, disk formats, packet processing, transports, and local sockets |
-| [`lib/`](lib/), [`user/runtime/`](user/runtime/), [`user/applications/`](user/applications/) | Freestanding libraries, application startup and syscall wrappers, shell, tools, and demos |
-| [`scripts/`](scripts/), [`tests/`](tests/), [`proofs/`](proofs/) | Build and image tooling, automated tests, and original hardware captures |
+| [`arch/aarch64/`](arch/aarch64), [`boards/`](boards), [`boot/rpi5/`](boot/rpi5) | AArch64 boot and exception entry, board setup, and Pi firmware configuration |
+| [`arch/riscv64/`](arch/riscv64), [`arch/x86_64/`](arch/x86_64) | QEMU boot, CPU and interrupt bring-up, and user-mode runtimes for RV64 and x86_64 |
+| [`kernel/core/`](kernel/core), [`kernel/memory/`](kernel/memory), [`kernel/process/`](kernel/process), [`kernel/scheduler/`](kernel/scheduler) | Kernel monitor, allocation, virtual memory, ELF loading, syscalls, and scheduling |
+| [`drivers/`](drivers) and [`drivers/platform/`](drivers/platform) | Interrupts, buses, display, storage, Ethernet, the RP1 peripheral hub, and firmware interfaces |
+| [`filesystem/`](filesystem) and [`network/`](network) | Virtual filesystem, disk formats, packet processing, transports, and local sockets |
+| [`lib/`](lib), [`user/runtime/`](user/runtime), [`user/applications/`](user/applications) | Freestanding libraries, application startup and syscall wrappers, shell, tools, and demos |
+| [`scripts/`](scripts), [`tests/`](tests), [`proofs/`](proofs) | Build and image tooling, automated tests, and original hardware captures |
 
 ## License and provenance
 

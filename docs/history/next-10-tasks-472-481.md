@@ -1,5 +1,7 @@
 # Tasks 472–481 — VFS scaling, OurFS v7 maintenance, FAT32 repair and storage durability
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 This batch covers commits `a104ae8` (VFS handles and OurFS v7 inode growth)
 and `793dbf4` (background maintenance, FAT32 repair and persistent root),
 plus subsequent audit fixes.
@@ -21,4 +23,4 @@ plus subsequent audit fixes.
 
 - Host sanitizer suites: `test-ourfs-v7.ps1`, `test-files.ps1`, `test-watchdog-nvme.ps1` and `test-storage-corpus.ps1`.
 - QEMU suites: `scripts/test-v7-scale.py`, `scripts/test-root-overlay-qemu.py`, `scripts/test-exchange-qemu.py`.
-- See [OurFS v7 design](ourfs-v7.md) and [Batch 2b commit `793dbf4`] for details. Hosted CI and physical Pi 5 power-cut acceptance remain separate gates.
+- See [OurFS v7 design](../ourfs-v7.md) and [Batch 2b commit `793dbf4`] for details. Hosted CI and physical Pi 5 power-cut acceptance remain separate gates.

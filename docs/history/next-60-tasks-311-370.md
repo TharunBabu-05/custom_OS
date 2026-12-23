@@ -1,10 +1,12 @@
 # OurOS hardware portability roadmap for tasks 311–370
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 OurOS should boot, install, update, and run a useful workload across a growing set of PCs, single-board computers, and virtual machines. Hardware support is measured per platform profile. A profile names the CPU architecture, board or machine family, firmware, boot medium, and required devices. An x86_64 desktop result and a headless RV64 result can both pass with different requirements.
 
 Start with the existing AArch64, RV64, and x86_64 QEMU targets and the Raspberry Pi 5. Expand to a physical x86_64 UEFI PC, a second supported AArch64 board, and an RV64 board with documented firmware and available hardware. A physical Pi Zero 2 W remains a separate low-memory bring-up target. Add more architectures through the same porting process once the reference profiles hold steady.
 
-This roadmap follows [tasks 261–310](next-50-tasks-261-310.md). Carry their outstanding hardware and release qualification forward through the [preview handoff](preview-handoff.md). The tasks below extend those capabilities to additional platforms and add the interfaces needed to support them.
+This roadmap follows [tasks 261–310](next-50-tasks-261-310.md). Carry their outstanding hardware and release qualification forward through the [preview handoff](../preview-handoff.md). The tasks below extend those capabilities to additional platforms and add the interfaces needed to support them.
 
 ## 311–315 · Platform support and porting foundations
 
@@ -23,7 +25,7 @@ This roadmap follows [tasks 261–310](next-50-tasks-261-310.md). Carry their ou
 - **313–315** The shared QEMU fixture passed on AArch64, RV64, and x86_64 using generated board scaffolds. All three passed timer IRQ, permission, interprocessor signaling, and shutdown checks. Each reported a bound VirtIO block device and at least one unbound device.
 - The Pi 5 header kernel built successfully. Exact-revision physical evidence remains pending. Hosted CI will run the shared fixture and upload its UART and JSON reports.
 
-See [platform porting and evidence](platform-porting.md) for commands and record formats. The local QEMU reports are under `build/phase311-315-platform-final/`.
+See [platform porting and evidence](../platform-porting.md) for commands and record formats. The local QEMU reports are under `build/phase311-315-platform-final/`.
 
 ## 316–320 · Firmware and first physical ports
 
@@ -43,7 +45,7 @@ See [platform porting and evidence](platform-porting.md) for commands and record
 - **319** The ROCKPro64 is the proposed non-Pi AArch64 reference board. Its board-specific port and physical acceptance remain pending.
 - **320** VisionFive 2 is the proposed RV64 reference board. Its board-specific port and physical acceptance remain pending.
 
-See [EFI verification and physical reference ports](firmware-reference-ports.md) for build paths, fixture commands and capture requirements.
+See [EFI verification and physical reference ports](../firmware-reference-ports.md) for build paths, fixture commands and capture requirements.
 
 ## 321–325 · Driver and bus infrastructure
 
@@ -62,7 +64,7 @@ See [EFI verification and physical reference ports](firmware-reference-ports.md)
 - **323–324** The host test verifies scatter-gather limits, bounce and cache synchronization. The ARM QEMU fixture verifies requester-specific SMMUv3 fault handling, revoke, reattach and peer I/O continuity.
 - **325** QEMU verifies two USB2 hub tiers, keyboard reattach during read-only storage traffic, and pointer continuity. Composite descriptors are covered by host tests. Physical powered hubs and storage-device rebind remain pending.
 
-See [driver and bus infrastructure](driver-bus-infrastructure.md) for the support boundaries and verification commands.
+See [driver and bus infrastructure](../driver-bus-infrastructure.md) for the support boundaries and verification commands.
 
 ## 326–330 · Storage and removable media
 
@@ -82,7 +84,7 @@ See [driver and bus infrastructure](driver-bus-infrastructure.md) for the suppor
 - **329** QEMU mounted read-only ext4 and exFAT fixtures and read the expected directory entries and file bytes while preserving their source images.
 - **330** The secondary USB and NVMe paths share mount and eject rules. QEMU verified busy eject, confirmed USB removal, remount, and continued access to the primary volume. Physical SD hot-remount remains pending.
 
-See [storage portability](storage-portability.md) for commands and per-platform limits.
+See [storage portability](../storage-portability.md) for commands and per-platform limits.
 
 ## 331–335 · Memory, CPU, and process scalability
 
@@ -152,7 +154,7 @@ Local verification passed the media regression suite (GPU rendering, mode replac
 | 349 | Port a practical base utility suite and scripting runtime. | Build and package a maintained shell utility set and one scripting language subset. Run a shared corpus covering text, files, pipelines, exit codes, and UTF-8 across all three targets. |
 | 350 | Add native debugging and SDK project scaffolding for all targets. | Build the same sample from an empty SDK project, run it on each architecture, and resolve a crash address to a source line using debug symbols tied to its build ID. |
 
-- **346** SDK v1 exposes the single-threaded `posix_core` profile on AArch64, RV64 and x86_64. It covers POSIX program startup, read-only file descriptors, seeking, EOF and monotonic time. The native common profile includes ELF64 `app_main`, child spawn/wait, shell pipelines, positioned file I/O, and descriptor polling. `UOS_SIGUSR1` interrupts supported native waits. AArch64's wider POSIX surface, including signal handlers, process spawning with POSIX semantics and directory streams, remains an extended profile. See [the SDK profile](../user/sdk/README.md).
+- **346** SDK v1 exposes the single-threaded `posix_core` profile on AArch64, RV64 and x86_64. It covers POSIX program startup, read-only file descriptors, seeking, EOF and monotonic time. The native common profile includes ELF64 `app_main`, child spawn/wait, shell pipelines, positioned file I/O, and descriptor polling. `UOS_SIGUSR1` interrupts supported native waits. AArch64's wider POSIX surface, including signal handlers, process spawning with POSIX semantics and directory streams, remains an extended profile. See [the SDK profile](../../user/sdk/README.md).
 - **347** The portable SDK installer selects by native architecture from one signed catalog, verifies the ELF machine, and applies the same C `compat.txt` resolver as the AArch64 registry before changing the destination. Tests cover missing architecture, unsupported ABI and missing feature requirements, then confirm the installed binary remains intact.
 - **348** The SDK installer accepts a signed architecture-independent Wasm payload. UWASM supports explicit file paths, opt-in monotonic clock access, and a single TCP stream connected to an operator-selected IPv4 endpoint. Interpreter fallback, out-of-bounds trapping and identical persisted output run through the shared fixture.
 - **349** RV64 and x86_64 now ship the shared text utilities and bounded integer Forth. The fixture covers file reads, UTF-8 preserved through a multi-stage pipeline, grep's no-match status, and a Forth script with a defined word and an assertion.
@@ -176,7 +178,7 @@ Local QEMU runs passed the portable application profile on all three targets. Th
 - **354** The host staging tool builds a separate boot candidate from an authenticated release, updates only the boot range of its copy, and checks that the data partition is byte-identical before publishing. The existing installation remains available as the fallback. Pi uses its existing signed A/B trial path. Automatic UEFI/SBI trial selection and crash recovery after firmware activation remain pending.
 - **355** AArch64 shell and desktop startup can run bounded one-shot jobs in dependency order from a boot-volume plan. Failed optional jobs block only their dependents. Failed critical prerequisites leave the monitor available for storage diagnostics or the rescue target. RV64 and x86_64 startup plans and supervised service health integration remain pending.
 
-See [installation, trust, and startup profiles](installation-profiles.md) for the test scope and operator commands.
+See [installation, trust, and startup profiles](../installation-profiles.md) for the test scope and operator commands.
 
 ## 356–360 · Portability validation and operations
 
@@ -206,7 +208,7 @@ See [installation, trust, and startup profiles](installation-profiles.md) for th
 - **364** The RV32 OpenSBI emulator gate passed console, Sv32 paging, illegal instruction and user access faults, timer interrupt and execution of a separate user ELF.
 - **365** Host-side EFI payload digest rejection and read-only local fallback passed. The installed UEFI firmware selected local boot even with a valid PXE fixture. Network boot, actual timeout recovery and firmware-enforced payload authentication remain to be qualified.
 
-See [new hardware classes](new-hardware-classes.md) for reference configurations, commands and remaining acceptance work.
+See [new hardware classes](../new-hardware-classes.md) for reference configurations, commands and remaining acceptance work.
 
 ## 366–370 · Release qualification and platform ownership
 
@@ -226,7 +228,7 @@ See [new hardware classes](new-hardware-classes.md) for reference configurations
 - **369** The release policy records maintenance roles, issue contact, firmware scope, rollback procedures, a 90-day support window and retirement process. Named physical platform ownership and exact firmware qualification remain open.
 - **370** The portable publication gate requires clean matching release artifacts, preview promotion, independent replay and all three physical workloads. Local blocked-verdict verification passed. Publication awaits these prerequisites.
 
-See [portable release qualification](portable-release.md) for commands and evidence requirements.
+See [portable release qualification](../portable-release.md) for commands and evidence requirements.
 
 ## Delivery order and release gates
 

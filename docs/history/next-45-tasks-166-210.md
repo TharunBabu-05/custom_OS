@@ -1,13 +1,15 @@
 # OurOS roadmap · tasks 166–210
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 These 45 tasks move OurOS toward a release that can be installed, upgraded,
 and used for development on multiple architectures. Every task has a testable
 acceptance criterion. Host and QEMU work can start immediately. Physical
 results attach to the exact image tested.
 
 This plan follows [tasks 126–165](next-40-tasks-126-165.md) and builds on the
-[SDK contract](../user/sdk/README.md), [OurFS v7](ourfs-v7.md), and
-[release qualification workflow](../.github/workflows/verify.yml).
+[SDK contract](../../user/sdk/README.md), [OurFS v7](../ourfs-v7.md), and
+[release qualification workflow](../../.github/workflows/verify.yml).
 
 ## Batch 34 · CI diagnosis and artifact identity
 
@@ -119,8 +121,8 @@ and the restart limit, and refusal of a mismatched installed kernel. The
 Windows boot-platform job runs the same suite. Physical Pi 5 acceptance
 remains pending.
 
-[Commands and format notes](storage-apps.md#signed-packages) ?
-[Lifecycle suite](../scripts/test-package-lifecycle.py)
+[Commands and format notes](../storage-apps.md#signed-packages) ?
+[Lifecycle suite](../../scripts/test-package-lifecycle.py)
 
 ## Batch 38 · Network resilience and diagnosis
 
@@ -140,9 +142,9 @@ matches a wrong-interface reset and joins firewall, retry, and successful
 connection events to a port tuple and TCP sequence. Pi 5 hardware
 verification is pending.
 
-[Listener and diagnostic commands](tcp-sockets.md#supervised-listeners-and-route-changes) ?
-[Two-interface test](../scripts/test-qemu-uplink.py) ?
-[Service workload](../scripts/test-network-services.py)
+[Listener and diagnostic commands](../tcp-sockets.md#supervised-listeners-and-route-changes) ?
+[Two-interface test](../../scripts/test-qemu-uplink.py) ?
+[Service workload](../../scripts/test-network-services.py)
 
 ## Batch 39 · Managed OurHV guests
 
@@ -155,8 +157,8 @@ verification is pending.
 | 195 | Run a managed nested guest from boot through service recovery. | Boot a nested kernel from an immutable base, reach an EL0 service over the virtual network, checkpoint and restore, then verify persisted data and host resource cleanup. |
 
 The managed OurHV commands and checkpoint formats are described in the
-[OurHV runtime guide](isolation-runtime.md#managed-profiles-and-portable-checkpoints).
-The [managed QEMU suite](../scripts/test-ourhv-qemu.py) exercises weighted
+[OurHV runtime guide](../isolation-runtime.md#managed-profiles-and-portable-checkpoints).
+The [managed QEMU suite](../../scripts/test-ourhv-qemu.py) exercises weighted
 execution, overlay recovery and reclamation, portable restore, and nested
 guest network and storage recovery.
 

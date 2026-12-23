@@ -1,9 +1,11 @@
 # OurOS roadmap for tasks 211–260
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 **Status** · Proposed, December 18, 2026  
 **Goal** · Make OurOS a Pi 5 system someone can install, use, update, and recover from HDMI and USB. Keep AArch64, RV64, and x86_64 QEMU releases useful for development and publish the limits of each target.
 
-This plan follows [tasks 166–210](next-45-tasks-166-210.md). The current Pi 5 candidate passed archive verification, exact backup restore, and signed installation and fallback in QEMU. Its physical A/B, spare-media and HDMI checks (207–209) and separate-machine replay (210) are still open. Use the [Pi 5 handoff](pi5-release-handoff.md) when the hardware or second machine becomes available.
+This plan follows [tasks 166–210](next-45-tasks-166-210.md). The current Pi 5 candidate passed archive verification, exact backup restore, and signed installation and fallback in QEMU. Its physical A/B, spare-media and HDMI checks (207–209) and separate-machine replay (210) are still open. Use the [Pi 5 handoff](../pi5-release-handoff.md) when the hardware or second machine becomes available.
 
 ## Batch 43 · Release qualification and recovery
 
@@ -85,7 +87,7 @@ This plan follows [tasks 166–210](next-45-tasks-166-210.md). The current Pi 5 
 | 249 | Schedule local maintenance with bounded runtime and cleanup. | Run scrub, backup and log rotation from a simple schedule. A slow or failing job exits within its budget and does not block user sessions. |
 | 250 | Add a privacy-conscious support bundle export. | Export versioned device, service and trace summaries. Fixture passwords, private keys and sensitive environment values are omitted, and the bundle can be read from another machine. |
 
-[Local operations guide](local-operations.md)
+[Local operations guide](../local-operations.md)
 
 ## Batch 51 · Architecture parity and VM management
 
@@ -97,7 +99,7 @@ This plan follows [tasks 166–210](next-45-tasks-166-210.md). The current Pi 5 
 | 254 | Add persistent OurHV guest inventory and lifecycle controls. | Register, inspect, pause and stop compatible guests after host reboot. Invalid profile changes leave a running guest and its previous configuration usable. |
 | 255 | Add storage-efficient OurHV guest cloning. | Start two guests from one verified base with independent overlays. A stopped clone can be reclaimed, and an interrupted clone leaves no runnable partial entry. |
 
-[Descriptor conformance and OurHV inventory](architecture-parity-and-guest-inventory.md)
+[Descriptor conformance and OurHV inventory](../architecture-parity-and-guest-inventory.md)
 
 ## Batch 52 · Preview release and adoption
 
@@ -109,7 +111,7 @@ This plan follows [tasks 166–210](next-45-tasks-166-210.md). The current Pi 5 
 | 259 | Run an independent daily-use acceptance script. | A second operator uses current packages to install, browse files, edit a document, connect to the network, update and restore a backup. Publish issues and the exact artifact IDs. |
 | 260 | Publish the OurOS 1.0 preview verdict and handoff. | Publish supported hardware and QEMU profiles, checks that passed, release-blocking gaps, installation and recovery steps, and hashes. Promote only candidates that satisfy task 211. |
 
-[OurOS 1.0 preview handoff](preview-handoff.md)
+[OurOS 1.0 preview handoff](../preview-handoff.md)
 
 ## Delivery order
 

@@ -3,8 +3,16 @@
 #include <sys/types.h>
 typedef int sig_atomic_t;
 typedef uint64_t sigset_t;
-typedef struct { void *ss_sp;size_t ss_size;int ss_flags; } stack_t;
-struct sigaction { void (*sa_handler)(int);sigset_t sa_mask;int sa_flags; };
+typedef struct {
+    void *ss_sp;
+    size_t ss_size;
+    int ss_flags;
+} stack_t;
+struct sigaction {
+    void (*sa_handler)(int);
+    sigset_t sa_mask;
+    int sa_flags;
+};
 #define SIG_BLOCK 0
 #define SIG_UNBLOCK 1
 #define SIG_SETMASK 2
@@ -24,11 +32,11 @@ struct sigaction { void (*sa_handler)(int);sigset_t sa_mask;int sa_flags; };
 #define SIGTSTP 20
 #define SIGWINCH 28
 int sigemptyset(sigset_t *);
-int sigaddset(sigset_t *,int);
-int sigprocmask(int,const sigset_t *,sigset_t *);
+int sigaddset(sigset_t *, int);
+int sigprocmask(int, const sigset_t *, sigset_t *);
 int sigsuspend(const sigset_t *);
-int sigaltstack(const stack_t *,stack_t *);
-int sigaction(int,const struct sigaction *,struct sigaction *);
-int kill(pid_t,int);
+int sigaltstack(const stack_t *, stack_t *);
+int sigaction(int, const struct sigaction *, struct sigaction *);
+int kill(pid_t, int);
 int raise(int);
 #endif

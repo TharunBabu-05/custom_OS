@@ -27,7 +27,7 @@ This section describes the allocator-stage delivery. The subsequent
 boot-update bundle. The allocator-only packager below is pinned to this older
 kernel; the allocator API remains available in the later kernel.
 
-Use [OurOS-byte-allocator-apps.zip](../build/apps/OurOS-byte-allocator-apps.zip).
+Use `build/apps/OurOS-byte-allocator-apps.zip`, produced by a local build.
 Extract it on Windows. With the Pi powered off, connect its existing pendrive
 to the PC and copy **HEAPCHK.ELF and HEAPDEMO.ELF** into the existing FAT boot
 volume's root, beside CONFIG.TXT and OUROS.IMG. Safely eject it and boot the

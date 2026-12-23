@@ -1,5 +1,7 @@
 # OurOS implementation plan, tasks 86–125
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 **Baseline** · December 14, 2026 · `6e74d67`
 
 This phase follows [tasks 46–85](next-40-tasks.md). The latest release matrix
@@ -11,7 +13,7 @@ equipment is available.
 
 ## Batch 18 · Release provenance and diagnosable failures
 
-Extend the existing [release workflow](../.github/workflows/verify.yml) and
+Extend the existing [release workflow](../../.github/workflows/verify.yml) and
 manifest tools. Use the current ZIPs as compatibility fixtures.
 
 | ID | Task | Acceptance |
@@ -59,8 +61,8 @@ target artifact appears separately in the release matrix.
 
 ## Batch 19 · File identity and shared mappings
 
-Start with the [worker VFS paths](core-vm-smp.md) and
-[OurFS v7 page cache](ourfs-v7.md).
+Start with the [worker VFS paths](../core-vm-smp.md) and
+[OurFS v7 page cache](../ourfs-v7.md).
 
 | ID | Task | Acceptance |
 | --- | --- | --- |
@@ -101,7 +103,7 @@ reads and journal mutations still use the boot CPU.
 
 ## Batch 21 · RV64 and x86_64 application parity
 
-Share user-facing contracts across [RV64](riscv64.md) and [x86_64](x86_64.md)
+Share user-facing contracts across [RV64](../riscv64.md) and [x86_64](../x86_64.md)
 and keep the architecture-specific trap and MMU paths independently tested.
 
 | ID | Task | Acceptance |
@@ -163,7 +165,7 @@ TCP echo and half-close during the outage. Carrier returned automatically on
 reconnect. The first DHCP attempt timed out with no replies. After restarting
 the Windows fixture and running `ethdhcp up`, the Pi bound a fresh lease and
 restored Ethernet preference. The wired route generation advanced from 5 to 8.
-[UART and Windows excerpts for the network-recovery image](../proofs/pi5-network-recovery-2026-12-14.txt)
+[UART and Windows excerpts for the network-recovery image](../../proofs/pi5-network-recovery-2026-12-14.txt)
 
 | Pending physical check | Evidence needed |
 | --- | --- |
@@ -179,7 +181,7 @@ those cases is required.
 
 ## Batch 23 · Service and package recovery
 
-Extend the [SDK and package deployment](storage-apps.md) acceptance path
+Extend the [SDK and package deployment](../storage-apps.md) acceptance path
 beyond one application and one service.
 
 | ID | Task | Acceptance |
@@ -198,7 +200,7 @@ upgrade. Configuration and old or new versions are checked after each
 restart. A running service retains its linked library across upgrade until
 its final process reference is released. The signed zlib persistence test
 covers AArch64. Its resulting file is reopened and decoded independently.
-[Signed package tests](../scripts/test-sdk-delivery.py) · [zlib service test](../scripts/test-zlib-package.py)
+[Signed package tests](../../scripts/test-sdk-delivery.py) · [zlib service test](../../scripts/test-zlib-package.py)
 
 ## Batch 24 · Storage maintenance and interchange
 
@@ -222,7 +224,7 @@ reflink and snapshot failures followed by reclamation. The QEMU compatibility
 gate covers all three architectures. The exchange test uses PyFatFS as an
 independent reader and writer for long names, empty files and multi-cluster
 payloads, followed by a mirror and allocation check.
-[OurFS maintenance](ourfs-v7.md) · [Exchange test](../scripts/test-exchange-qemu.py)
+[OurFS maintenance](../ourfs-v7.md) · [Exchange test](../../scripts/test-exchange-qemu.py)
 
 ## Batch 25 · Physical acceptance and release handoff
 
@@ -240,12 +242,12 @@ explicitly approved backup or erase plan.
 
 Start 121 on the existing USB test setup. Task 122 uses the emulator scenario
 from 107. Tasks 123–125 can run independently as equipment becomes available.
-The [current-image Pi 5 runbook](pi5-release-handoff.md) gives the capture
+The [current-image Pi 5 runbook](../pi5-release-handoff.md) gives the capture
 sequence and offline checks for all five tasks. Prior Pi captures and QEMU
 results establish regression baselines. Sign-off on this image requires
 new physical captures.
 Physical Zero 2 W acceptance remains on the
-[hardware roadmap](consolidation-roadmap.md).
+[hardware roadmap](../consolidation-roadmap.md).
 
 ## Batch delivery
 

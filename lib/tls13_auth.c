@@ -3,187 +3,203 @@
 #include "ecdsa.h"
 #include "tls13_keys.h"
 
-struct bytes { const unsigned char *p;size_t n; };
+struct bytes {
+    const unsigned char *p;
+    size_t n;
+};
 
-static bool take(struct bytes *in,size_t count,struct bytes *out)
+static bool take(struct bytes *in, size_t count, struct bytes *out)
 {
-    if (count>in->n) { return false; }
-    *out=(struct bytes){in->p,count};
-    in->p+=count;
-    in->n-=count;
+    if (count > in->n) { return false; }
+    *out = (struct bytes){in->p, count};
+    in->p += count;
+    in->n -= count;
     return true;
 }
 
-static bool vector(struct bytes *in,size_t width,struct bytes *out)
+static bool vector(struct bytes *in, size_t width, struct bytes *out)
 {
     struct bytes prefix;
-    if (!take(in,width,&prefix)) { return false; }
-    size_t length=0;
-    for (size_t i=0;i<width;++i) { length=(length<<8)|prefix.p[i]; }
-    return take(in,length,out);
+    if (!take(in, width, &prefix)) { return false; }
+    size_t length = 0;
+    for (size_t i = 0; i < width; ++i) { length = (length << 8) | prefix.p[i]; }
+    return take(in, length, out);
 }
 
-static unsigned u16(const unsigned char *p)
-{ return ((unsigned)p[0]<<8)|p[1]; }
+static unsigned u16(const unsigned char *p) { return ((unsigned)p[0] << 8) | p[1]; }
 
 static bool extensions(struct bytes in)
 {
-    struct bytes list,tag,extension;
-    if (!vector(&in,2,&list) || in.n) { return false; }
+    struct bytes list, tag, extension;
+    if (!vector(&in, 2, &list) || in.n) { return false; }
     while (list.n) {
-        if (!take(&list,2,&tag) || !vector(&list,2,&extension)) { return false; }
+        if (!take(&list, 2, &tag) || !vector(&list, 2, &extension)) { return false; }
     }
     return true;
 }
 
-static bool client_hello(struct bytes in,struct bytes *session,struct bytes *suites)
+static bool client_hello(struct bytes in, struct bytes *session, struct bytes *suites)
 {
-    struct bytes prefix,compression;
-    return take(&in,34,&prefix) && u16(prefix.p)==0x0303 &&
-        vector(&in,1,session) && session->n<=32 &&
-        vector(&in,2,suites) && suites->n && !(suites->n&1) &&
-        vector(&in,1,&compression) && compression.n==1 && !compression.p[0] && extensions(in);
+    struct bytes prefix, compression;
+    return take(&in, 34, &prefix) && u16(prefix.p) == 0x0303 && vector(&in, 1, session) && session->n <= 32 &&
+        vector(&in, 2, suites) && suites->n && !(suites->n & 1) && vector(&in, 1, &compression) && compression.n == 1 &&
+        !compression.p[0] && extensions(in);
 }
 
-static bool server_hello(struct bytes in,struct bytes session,struct bytes suites,struct tls13_server_params *out)
+static bool server_hello(struct bytes in, struct bytes session, struct bytes suites, struct tls13_server_params *out)
 {
-    static const unsigned char retry_random[32]={
-        0xcf,0x21,0xad,0x74,0xe5,0x9a,0x61,0x11,0xbe,0x1d,0x8c,0x02,0x1e,0x65,0xb8,0x91,
-        0xc2,0xa2,0x11,0x16,0x7a,0xbb,0x8c,0x5e,0x07,0x9e,0x09,0xe2,0xc8,0xa8,0x33,0x9c
-    };
-    struct bytes prefix,echo,suite,list,tag,extension;
-    if (!take(&in,34,&prefix) || u16(prefix.p)!=0x0303 || crypto_equal(prefix.p+2,retry_random,32) ||
-        !vector(&in,1,&echo) || echo.n!=session.n || !crypto_equal(echo.p,session.p,echo.n) ||
-        !take(&in,3,&suite) || suite.p[2] ||
-        !vector(&in,2,&list) || in.n) { return false; }
-    unsigned selected=u16(suite.p);
+    static const unsigned char retry_random[32] = {0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c,
+                                                   0x02, 0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb,
+                                                   0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c};
+    struct bytes prefix, echo, suite, list, tag, extension;
+    if (!take(&in, 34, &prefix) || u16(prefix.p) != 0x0303 || crypto_equal(prefix.p + 2, retry_random, 32) ||
+        !vector(&in, 1, &echo) || echo.n != session.n || !crypto_equal(echo.p, session.p, echo.n) ||
+        !take(&in, 3, &suite) || suite.p[2] || !vector(&in, 2, &list) || in.n) {
+        return false;
+    }
+    unsigned selected = u16(suite.p);
     if (!tls13_hash_size(selected)) { return false; }
-    bool offered=false;
-    for (size_t i=0;i<suites.n;i+=2) { offered|=u16(suites.p+i)==selected; }
+    bool offered = false;
+    for (size_t i = 0; i < suites.n; i += 2) { offered |= u16(suites.p + i) == selected; }
     if (!offered) { return false; }
-    bool version=false,share=false;
-    out->resumed=false;
+    bool version = false, share = false;
+    out->resumed = false;
     while (list.n) {
-        if (!take(&list,2,&tag) || !vector(&list,2,&extension)) { return false; }
-        const unsigned char *data=extension.p;
+        if (!take(&list, 2, &tag) || !vector(&list, 2, &extension)) { return false; }
+        const unsigned char *data = extension.p;
         switch (u16(tag.p)) {
-        case 43: /* supported_versions */
-            if (version || extension.n!=2 || u16(data)!=0x0304) { return false; }
-            version=true;
-            break;
-        case 51: /* key_share */
-            if (share || extension.n<4 || u16(data+2)!=extension.n-4) { return false; }
-            out->group=u16(data);
-            if (out->group==TLS13_P256 && extension.n==69 && data[4]==4) { out->share=data+5; }
-            else if (out->group==TLS13_X25519 && extension.n==36) { out->share=data+4; }
-            else { return false; }
-            share=true;
-            break;
-        case 41: /* pre_shared_key */
-            if (out->resumed || extension.n!=2 || u16(data)) { return false; }
-            out->resumed=true;break;
-        default:
-            return false;
+            case 43: /* supported_versions */
+                if (version || extension.n != 2 || u16(data) != 0x0304) { return false; }
+                version = true;
+                break;
+            case 51: /* key_share */
+                if (share || extension.n < 4 || u16(data + 2) != extension.n - 4) { return false; }
+                out->group = u16(data);
+                if (out->group == TLS13_P256 && extension.n == 69 && data[4] == 4) {
+                    out->share = data + 5;
+                } else if (out->group == TLS13_X25519 && extension.n == 36) {
+                    out->share = data + 4;
+                } else {
+                    return false;
+                }
+                share = true;
+                break;
+            case 41: /* pre_shared_key */
+                if (out->resumed || extension.n != 2 || u16(data)) { return false; }
+                out->resumed = true;
+                break;
+            default: return false;
         }
     }
-    out->suite=selected;
+    out->suite = selected;
     return version && share;
 }
 
-bool tls13_server_parameters(const void *hellos,size_t length,struct tls13_server_params *out)
+bool tls13_server_parameters(const void *hellos, size_t length, struct tls13_server_params *out)
 {
-    if (!hellos || !out || length>TLS13_TRANSCRIPT_MAX) { return false; }
-    struct bytes in={hellos,length},type,client,server,session,suites;
-    return take(&in,1,&type) && *type.p==1 && vector(&in,3,&client) &&
-        take(&in,1,&type) && *type.p==2 && vector(&in,3,&server) && !in.n &&
-        client_hello(client,&session,&suites) && server_hello(server,session,suites,out);
+    if (!hellos || !out || length > TLS13_TRANSCRIPT_MAX) { return false; }
+    struct bytes in = {hellos, length}, type, client, server, session, suites;
+    return take(&in, 1, &type) && *type.p == 1 && vector(&in, 3, &client) && take(&in, 1, &type) && *type.p == 2 &&
+        vector(&in, 3, &server) && !in.n && client_hello(client, &session, &suites) &&
+        server_hello(server, session, suites, out);
 }
 
-static size_t certificate(struct bytes in,struct tls13_certificate chain[TLS13_CERT_CHAIN_MAX])
+static size_t certificate(struct bytes in, struct tls13_certificate chain[TLS13_CERT_CHAIN_MAX])
 {
-    struct bytes request,list,extension;
-    if (!vector(&in,1,&request) || request.n || !vector(&in,3,&list) || in.n) { return 0; }
-    size_t count=0;
+    struct bytes request, list, extension;
+    if (!vector(&in, 1, &request) || request.n || !vector(&in, 3, &list) || in.n) { return 0; }
+    size_t count = 0;
     while (list.n) {
         struct bytes leaf;
-        if (count==TLS13_CERT_CHAIN_MAX || !vector(&list,3,&leaf) || !leaf.n || leaf.n>PINNED_CERT_MAX ||
-            !vector(&list,2,&extension) || extension.n) { return 0; }
-        chain[count++]=(struct tls13_certificate){leaf.p,leaf.n};
+        if (count == TLS13_CERT_CHAIN_MAX || !vector(&list, 3, &leaf) || !leaf.n || leaf.n > PINNED_CERT_MAX ||
+            !vector(&list, 2, &extension) || extension.n) {
+            return 0;
+        }
+        chain[count++] = (struct tls13_certificate){leaf.p, leaf.n};
     }
     return count;
 }
 
-static void certificate_verify_hash(const unsigned char *digest,size_t bytes,unsigned char signed_hash[32])
+static void certificate_verify_hash(const unsigned char *digest, size_t bytes, unsigned char signed_hash[32])
 {
-    static const char context[]="TLS 1.3, server CertificateVerify";
+    static const char context[] = "TLS 1.3, server CertificateVerify";
     unsigned char spaces[64];
-    for (size_t i=0;i<sizeof(spaces);++i) { spaces[i]=0x20; }
+    for (size_t i = 0; i < sizeof(spaces); ++i) { spaces[i] = 0x20; }
     struct sha256 hash;
     sha256_init(&hash);
-    sha256_update(&hash,spaces,sizeof(spaces));
-    sha256_update(&hash,context,sizeof(context)); /* Includes the zero separator. */
-    sha256_update(&hash,digest,bytes);
-    sha256_final(&hash,signed_hash);
+    sha256_update(&hash, spaces, sizeof(spaces));
+    sha256_update(&hash, context, sizeof(context)); /* Includes the zero separator. */
+    sha256_update(&hash, digest, bytes);
+    sha256_final(&hash, signed_hash);
 }
 
-void tls13_certificate_verify_hash(const unsigned char digest[32],unsigned char signed_hash[32])
-{ certificate_verify_hash(digest,32,signed_hash); }
+void tls13_certificate_verify_hash(const unsigned char digest[32], unsigned char signed_hash[32])
+{ certificate_verify_hash(digest, 32, signed_hash); }
 
-static bool verify_finished(unsigned suite,const unsigned char *secret,const unsigned char *digest,struct bytes finished)
+static bool
+verify_finished(unsigned suite, const unsigned char *secret, const unsigned char *digest, struct bytes finished)
 {
     unsigned char expected[TLS13_HASH_MAX];
-    bool valid=tls13_suite_finished(suite,secret,digest,expected) &&
-        crypto_equal(expected,finished.p,finished.n);
-    crypto_wipe(expected,sizeof(expected));
+    bool valid =
+        tls13_suite_finished(suite, secret, digest, expected) && crypto_equal(expected, finished.p, finished.n);
+    crypto_wipe(expected, sizeof(expected));
     return valid;
 }
 
-enum tls13_auth_result tls13_authenticate_peer(const void *transcript,size_t length,const unsigned char *secret,
-    size_t secret_bytes,const char *name,tls13_trust_fn trust,void *context,const struct tls13_roots *roots,
-    unsigned *signature_scheme,uint64_t *valid_until)
+enum tls13_auth_result tls13_authenticate_peer(
+    const void *transcript, size_t length, const unsigned char *secret, size_t secret_bytes, const char *name,
+    tls13_trust_fn trust, void *context, const struct tls13_roots *roots, unsigned *signature_scheme,
+    uint64_t *valid_until)
 {
-    static const unsigned char types[]={1,2,8,11,15,20};
-    if (!transcript || length>TLS13_TRANSCRIPT_MAX || !secret || !name || (!trust && !roots)) { return TLS13_AUTH_FORMAT; }
-    struct bytes in={transcript,length},body[sizeof(types)],type;
-    size_t offsets[sizeof(types)];
-    for (size_t i=0;i<sizeof(types);++i) {
-        offsets[i]=length-in.n;
-        if (!take(&in,1,&type) || type.p[0]!=types[i] || !vector(&in,3,&body[i])) { return TLS13_AUTH_FORMAT; }
+    static const unsigned char types[] = {1, 2, 8, 11, 15, 20};
+    if (!transcript || length > TLS13_TRANSCRIPT_MAX || !secret || !name || (!trust && !roots)) {
+        return TLS13_AUTH_FORMAT;
     }
-    struct bytes session,suites,verify=body[4],algorithm,signature;
+    struct bytes in = {transcript, length}, body[sizeof(types)], type;
+    size_t offsets[sizeof(types)];
+    for (size_t i = 0; i < sizeof(types); ++i) {
+        offsets[i] = length - in.n;
+        if (!take(&in, 1, &type) || type.p[0] != types[i] || !vector(&in, 3, &body[i])) { return TLS13_AUTH_FORMAT; }
+    }
+    struct bytes session, suites, verify = body[4], algorithm, signature;
     struct tls13_certificate chain[TLS13_CERT_CHAIN_MAX];
-    size_t count=certificate(body[3],chain);
+    size_t count = certificate(body[3], chain);
     struct tls13_server_params server;
-    if (in.n || !client_hello(body[0],&session,&suites) || !server_hello(body[1],session,suites,&server) ||
-        server.resumed || !extensions(body[2]) || !count || (!roots && count!=1) || !take(&verify,2,&algorithm) ||
-        !vector(&verify,2,&signature) || verify.n || body[5].n!=secret_bytes ||
-        secret_bytes!=tls13_hash_size(server.suite)) { return TLS13_AUTH_FORMAT; }
+    if (in.n || !client_hello(body[0], &session, &suites) || !server_hello(body[1], session, suites, &server) ||
+        server.resumed || !extensions(body[2]) || !count || (!roots && count != 1) || !take(&verify, 2, &algorithm) ||
+        !vector(&verify, 2, &signature) || verify.n || body[5].n != secret_bytes ||
+        secret_bytes != tls13_hash_size(server.suite)) {
+        return TLS13_AUTH_FORMAT;
+    }
 
     struct pinned_cert cert;
-    enum cert_result result=roots ? x509_verify_chain(chain,count,roots->anchors,roots->count,name,roots->now,&cert) :
-        pinned_cert_verify(chain[0].der,chain[0].bytes,name,&cert);
-    if (result!=CERT_OK) { return result==CERT_NAME ? TLS13_AUTH_NAME : TLS13_AUTH_CERTIFICATE; }
-    if (!roots && !trust(&cert,context)) { return TLS13_AUTH_TRUST; }
-    unsigned char digest[TLS13_HASH_MAX],signed_hash[32],r[32],s[32];
-    unsigned scheme=u16(algorithm.p);
-    tls13_suite_hash(server.suite,transcript,offsets[4],digest);
-    certificate_verify_hash(digest,secret_bytes,signed_hash);
-    bool valid=cert.rsa.bytes ? scheme==TLS13_RSA_PSS_SHA256 &&
-        rsa_sha256_verify(&cert.rsa,signed_hash,signature.p,signature.n,true) :
-        scheme==TLS13_ECDSA_P256_SHA256 && ecdsa_p256_decode_der(signature.p,signature.n,r,s) &&
-        ecdsa_p256_verify(cert.key,signed_hash,r,s);
+    enum cert_result result = roots
+        ? x509_verify_chain(chain, count, roots->anchors, roots->count, name, roots->now, &cert)
+        : pinned_cert_verify(chain[0].der, chain[0].bytes, name, &cert);
+    if (result != CERT_OK) { return result == CERT_NAME ? TLS13_AUTH_NAME : TLS13_AUTH_CERTIFICATE; }
+    if (!roots && !trust(&cert, context)) { return TLS13_AUTH_TRUST; }
+    unsigned char digest[TLS13_HASH_MAX], signed_hash[32], r[32], s[32];
+    unsigned scheme = u16(algorithm.p);
+    tls13_suite_hash(server.suite, transcript, offsets[4], digest);
+    certificate_verify_hash(digest, secret_bytes, signed_hash);
+    bool valid = cert.rsa.bytes
+        ? scheme == TLS13_RSA_PSS_SHA256 && rsa_sha256_verify(&cert.rsa, signed_hash, signature.p, signature.n, true)
+        : scheme == TLS13_ECDSA_P256_SHA256 && ecdsa_p256_decode_der(signature.p, signature.n, r, s) &&
+            ecdsa_p256_verify(cert.key, signed_hash, r, s);
     if (!valid) { return TLS13_AUTH_SIGNATURE; }
-    tls13_suite_hash(server.suite,transcript,offsets[5],digest);
-    if (!verify_finished(server.suite,secret,digest,body[5])) { return TLS13_AUTH_FINISHED; }
-    if (signature_scheme) { *signature_scheme=scheme; }
-    if (valid_until) { *valid_until=cert.not_after; }
+    tls13_suite_hash(server.suite, transcript, offsets[5], digest);
+    if (!verify_finished(server.suite, secret, digest, body[5])) { return TLS13_AUTH_FINISHED; }
+    if (signature_scheme) { *signature_scheme = scheme; }
+    if (valid_until) { *valid_until = cert.not_after; }
     return TLS13_AUTH_OK;
 }
 
-enum tls13_auth_result tls13_authenticate(const void *transcript,size_t bytes,const unsigned char secret[32],
-    const char *name,tls13_trust_fn trust,void *ctx)
-{ return tls13_authenticate_peer(transcript,bytes,secret,32,name,trust,ctx,NULL,NULL,NULL); }
+enum tls13_auth_result tls13_authenticate(
+    const void *transcript, size_t bytes, const unsigned char secret[32], const char *name, tls13_trust_fn trust,
+    void *ctx)
+{ return tls13_authenticate_peer(transcript, bytes, secret, 32, name, trust, ctx, NULL, NULL, NULL); }
 
-enum tls13_auth_result tls13_authenticate_chain(const void *transcript,size_t bytes,const unsigned char secret[32],
-    const char *name,const struct tls13_roots *roots)
-{ return tls13_authenticate_peer(transcript,bytes,secret,32,name,NULL,NULL,roots,NULL,NULL); }
+enum tls13_auth_result tls13_authenticate_chain(
+    const void *transcript, size_t bytes, const unsigned char secret[32], const char *name,
+    const struct tls13_roots *roots)
+{ return tls13_authenticate_peer(transcript, bytes, secret, 32, name, NULL, NULL, roots, NULL, NULL); }

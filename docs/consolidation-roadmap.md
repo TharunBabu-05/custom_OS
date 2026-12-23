@@ -218,6 +218,6 @@ third-party app built with the SDK and installed via `pkgget`.
 - [Remaining OS roadmap](remaining-os-roadmap.md) — phase-oriented feature work.
 - [OS status](os-status.md) — subsystem checklist.
 - [Proof index](../proofs/README.md) — hardware evidence.
-- [Implementation batches](implementation-batches.md) — active feature batches.
+- [Implementation batches](history/implementation-batches.md) — active feature batches.
 - [Core VM and SMP](core-vm-smp.md) — kernel and multicore design.
 - [OurFS v7](ourfs-v7.md) — storage format and recovery.

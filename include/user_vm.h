@@ -3,8 +3,8 @@
 #include "user_mmu.h"
 #include "futex_queue.h"
 
-#define USER_MMAP_BASE (USER_VA_BASE+(1ULL<<30))
-#define USER_MMAP_SIZE (1ULL<<30)
+#define USER_MMAP_BASE (USER_VA_BASE + (1ULL << 30))
+#define USER_MMAP_SIZE (1ULL << 30)
 struct user_vma;
 struct user_vm_leaf;
 struct user_vm_block;
@@ -14,61 +14,64 @@ struct user_vm_io_pins {
     unsigned count;
     uint64_t pages[34];
 };
-struct user_vm_usage { uint64_t resident,shared,dirty,swapped; };
+struct user_vm_usage {
+    uint64_t resident, shared, dirty, swapped;
+};
 struct user_vm_space {
     struct user_vma *areas;
     struct user_vm_leaf *leaves;
     struct user_vm_block *blocks;
     struct user_vm_io_pins *io_pins;
     uint64_t *middle;
-    unsigned resident,swapped,table_pages;
-    unsigned reclaim_leaf,reclaim_offset;
+    unsigned resident, swapped, table_pages;
+    unsigned reclaim_leaf, reclaim_offset;
 };
-void user_vm_usage(const struct user_vm_space *,struct user_vm_usage *);
+void user_vm_usage(const struct user_vm_space *, struct user_vm_usage *);
 /* The boot CPU edits quiesced process address spaces. This slot is shared
  * with a replacement root only during publication of that process's tables. */
-bool user_vm_install(const struct user_vm_space *,uint64_t root[512]);
-bool user_vm_access(const struct user_vm_space *,uint64_t address,bool write);
-bool user_vm_executable(const struct user_vm_space *,uint64_t address);
-bool user_vm_lookup(const struct user_vm_space *,uint64_t address,struct user_translation *);
-bool user_vm_new_anon_page(const struct user_vm_space *,uint64_t address,bool write);
-typedef void (*user_vm_emit_range)(uint64_t first,uint64_t end,unsigned protection,bool shared,void *);
-void user_vm_ranges(const struct user_vm_space *,user_vm_emit_range,void *);
-bool user_vm_shared_word(const struct user_vm_space *,uint64_t address,bool write,
-                         struct shared_word *);
-bool user_vm_private_word(const struct user_vm_space *,uint64_t address,bool write);
-int64_t user_vm_map(struct user_vm_space *,uint64_t *root,uint64_t address,uint64_t bytes,
-                    uint64_t protection,uint64_t flags,uint64_t owner,uint64_t handle,uint64_t offset,bool allow_write);
-bool user_vm_load_segment(struct user_vm_space *,uint64_t *root,const struct app_segment *,
-                          const unsigned char *file,bool share);
+bool user_vm_install(const struct user_vm_space *, uint64_t root[512]);
+bool user_vm_access(const struct user_vm_space *, uint64_t address, bool write);
+bool user_vm_executable(const struct user_vm_space *, uint64_t address);
+bool user_vm_lookup(const struct user_vm_space *, uint64_t address, struct user_translation *);
+bool user_vm_new_anon_page(const struct user_vm_space *, uint64_t address, bool write);
+typedef void (*user_vm_emit_range)(uint64_t first, uint64_t end, unsigned protection, bool shared, void *);
+void user_vm_ranges(const struct user_vm_space *, user_vm_emit_range, void *);
+bool user_vm_shared_word(const struct user_vm_space *, uint64_t address, bool write, struct shared_word *);
+bool user_vm_private_word(const struct user_vm_space *, uint64_t address, bool write);
+int64_t user_vm_map(
+    struct user_vm_space *, uint64_t *root, uint64_t address, uint64_t bytes, uint64_t protection, uint64_t flags,
+    uint64_t owner, uint64_t handle, uint64_t offset, bool allow_write);
+bool user_vm_load_segment(
+    struct user_vm_space *, uint64_t *root, const struct app_segment *, const unsigned char *file, bool share);
 unsigned user_vm_image_shared(unsigned *references);
-enum user_vm_fault_result { USER_VM_FAULT_DENIED,USER_VM_FAULT_OK,USER_VM_FAULT_NO_PAGES,USER_VM_FAULT_QUOTA };
-enum user_vm_fault_result user_vm_fault_accounted(struct user_vm_space *,uint64_t *root,uint8_t asid,
-                                                  uint64_t address,bool write,unsigned available);
-enum user_vm_fault_result user_vm_fault(struct user_vm_space *,uint64_t *root,uint8_t asid,
-                                        uint64_t page,bool write,unsigned available_pages);
-bool user_vm_reclaim(struct user_vm_space *,uint8_t asid,uint64_t skip,bool age);
-void user_vm_touch(struct user_vm_space *,uint8_t asid,uint64_t address);
-bool user_vm_restore_disk(struct user_vm_space *,uint8_t asid);
+enum user_vm_fault_result { USER_VM_FAULT_DENIED, USER_VM_FAULT_OK, USER_VM_FAULT_NO_PAGES, USER_VM_FAULT_QUOTA };
+enum user_vm_fault_result user_vm_fault_accounted(
+    struct user_vm_space *, uint64_t *root, uint8_t asid, uint64_t address, bool write, unsigned available);
+enum user_vm_fault_result user_vm_fault(
+    struct user_vm_space *, uint64_t *root, uint8_t asid, uint64_t page, bool write, unsigned available_pages);
+bool user_vm_reclaim(struct user_vm_space *, uint8_t asid, uint64_t skip, bool age);
+void user_vm_touch(struct user_vm_space *, uint8_t asid, uint64_t address);
+bool user_vm_restore_disk(struct user_vm_space *, uint8_t asid);
 bool user_vm_discardable(const struct user_vm_space *);
 /* Both address spaces and physical page ownership must be stable. A zero
  * destination only checks eligibility. The PMM owns the destination frame. */
-bool user_vm_move_page(struct user_vm_space *,uint8_t asid,uint64_t source,uint64_t destination);
-int64_t user_vm_protect(struct user_vm_space *,uint8_t asid,uint64_t address,uint64_t bytes,uint64_t protection);
-int64_t user_vm_unmap(struct user_vm_space *,uint64_t *root,uint8_t asid,uint64_t address,uint64_t bytes);
-int64_t user_vm_sync(const struct user_vm_space *,uint64_t address,uint64_t bytes);
+bool user_vm_move_page(struct user_vm_space *, uint8_t asid, uint64_t source, uint64_t destination);
+int64_t user_vm_protect(struct user_vm_space *, uint8_t asid, uint64_t address, uint64_t bytes, uint64_t protection);
+int64_t user_vm_unmap(struct user_vm_space *, uint64_t *root, uint8_t asid, uint64_t address, uint64_t bytes);
+int64_t user_vm_sync(const struct user_vm_space *, uint64_t address, uint64_t bytes);
 bool user_vm_sync_files(const struct user_vm_space *);
 /* Call after retiring the ASID. A staged space that has never run can
  * drop its references without writing back pages owned by the parent. */
-bool user_vm_destroy(struct user_vm_space *,bool writeback);
-bool user_vm_restrict(struct user_vm_space *,uint8_t asid);
-bool user_vm_clone(struct user_vm_space *,uint64_t *root,const struct user_vm_space *source);
+bool user_vm_destroy(struct user_vm_space *, bool writeback);
+bool user_vm_restrict(struct user_vm_space *, uint8_t asid);
+bool user_vm_clone(struct user_vm_space *, uint64_t *root, const struct user_vm_space *source);
 bool user_vm_external(const struct user_vm_space *);
-void user_vm_cow_parent(struct user_vm_space *,uint8_t asid);
-unsigned user_vm_merge(struct user_vm_space *,uint8_t,struct user_vm_space *,uint8_t);
-unsigned user_vm_owned_pages(const struct user_vm_space *const *,unsigned count);
+void user_vm_cow_parent(struct user_vm_space *, uint8_t asid);
+unsigned user_vm_merge(struct user_vm_space *, uint8_t, struct user_vm_space *, uint8_t);
+unsigned user_vm_owned_pages(const struct user_vm_space *const *, unsigned count);
 /* Mark every space in the accounting group, then clear the marks. */
-unsigned user_vm_mark_owned(const struct user_vm_space *,bool mark);
+unsigned user_vm_mark_owned(const struct user_vm_space *, bool mark);
 
-static inline bool user_mmap_address(uint64_t va) { return va>=USER_MMAP_BASE && va-USER_MMAP_BASE<USER_MMAP_SIZE; }
+static inline bool user_mmap_address(uint64_t va)
+{ return va >= USER_MMAP_BASE && va - USER_MMAP_BASE < USER_MMAP_SIZE; }
 #endif

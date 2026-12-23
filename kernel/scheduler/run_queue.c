@@ -1,171 +1,205 @@
 #include "run_queue.h"
 
-static unsigned weight(unsigned priority) { return priority<64 ? priority+1 : 64; }
+static unsigned weight(unsigned priority) { return priority < 64 ? priority + 1 : 64; }
 
-static unsigned pressure(const struct run_queue *q,unsigned cpu)
-{ return q->cpu[cpu].weight*64+q->cpu[cpu].load; }
+static unsigned pressure(const struct run_queue *q, unsigned cpu) { return q->cpu[cpu].weight * 64 + q->cpu[cpu].load; }
 
-void run_queue_sample(struct run_queue *q,unsigned cpu,uint64_t busy,uint64_t total)
+void run_queue_sample(struct run_queue *q, unsigned cpu, uint64_t busy, uint64_t total)
 {
-    if (cpu>=RUN_QUEUE_CPUS || !total) { return; }
-    q->weighted=true;
-    unsigned sample=256;
-    if (busy<total) {
+    if (cpu >= RUN_QUEUE_CPUS || !total) { return; }
+    q->weighted = true;
+    unsigned sample = 256;
+    if (busy < total) {
         /* Eight binary fractional bits, with no overflowing busy*256. */
-        sample=0;
-        for (unsigned bit=0;bit<8;++bit) {
-            sample<<=1;
-            if (busy>=total-busy) { busy-=total-busy;sample|=1; }
-            else { busy+=busy; }
+        sample = 0;
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            sample <<= 1;
+            if (busy >= total - busy) {
+                busy -= total - busy;
+                sample |= 1;
+            } else {
+                busy += busy;
+            }
         }
     }
-    q->cpu[cpu].load=(7*q->cpu[cpu].load+sample+4)/8;
+    q->cpu[cpu].load = (7 * q->cpu[cpu].load + sample + 4) / 8;
 }
 
-static bool precedes(const struct run_link *a,const struct run_link *b)
-{
-    return a->deadline && (!b->deadline || a->deadline<b->deadline);
-}
+static bool precedes(const struct run_link *a, const struct run_link *b)
+{ return a->deadline && (!b->deadline || a->deadline < b->deadline); }
 
-void run_queue_push_policy(struct run_queue *q,struct run_link *link,unsigned slot,unsigned preferred_cpu,
-    unsigned affinity,unsigned priority,bool inherited,uint64_t deadline)
+void run_queue_push_policy(
+    struct run_queue *q, struct run_link *link, unsigned slot, unsigned preferred_cpu, unsigned affinity,
+    unsigned priority, bool inherited, uint64_t deadline)
 {
-    unsigned available=q->online&affinity&((1u<<RUN_QUEUE_CPUS)-1);
+    unsigned available = q->online & affinity & ((1u << RUN_QUEUE_CPUS) - 1);
     if (!available || link->queued) { return; }
-    unsigned cpu=preferred_cpu;
-    if (cpu>=RUN_QUEUE_CPUS || !(available&(1u<<cpu))) {
-        cpu=(unsigned)__builtin_ctz(available);
-        for (unsigned i=cpu+1;i<RUN_QUEUE_CPUS;++i) {
-            if ((available&(1u<<i)) && q->cpu[i].count<q->cpu[cpu].count) { cpu=i; }
+    unsigned cpu = preferred_cpu;
+    if (cpu >= RUN_QUEUE_CPUS || !(available & (1u << cpu))) {
+        cpu = (unsigned)__builtin_ctz(available);
+        for (unsigned i = cpu + 1; i < RUN_QUEUE_CPUS; ++i) {
+            if ((available & (1u << i)) && q->cpu[i].count < q->cpu[cpu].count) { cpu = i; }
         }
     }
     if (q->weighted && !deadline && !inherited) {
-        unsigned preferred=cpu;
-        for (unsigned i=0;i<RUN_QUEUE_CPUS;++i) {
-            if ((available&(1u<<i)) && pressure(q,i)+64<pressure(q,cpu)) { cpu=i; }
+        unsigned preferred = cpu;
+        for (unsigned i = 0; i < RUN_QUEUE_CPUS; ++i) {
+            if ((available & (1u << i)) && pressure(q, i) + 64 < pressure(q, cpu)) { cpu = i; }
         }
-        if (cpu!=preferred) { ++q->balanced; }
+        if (cpu != preferred) { ++q->balanced; }
     }
-    *link=(struct run_link){.slot=slot,.cpu=cpu,.affinity=affinity,.priority=priority,
-        .inherited=inherited,.deadline=deadline,.queued=true};
-    struct run_link *previous=q->cpu[cpu].tail,*next=0;
-    while (previous && precedes(link,previous)) { next=previous;previous=previous->previous; }
-    link->previous=previous;link->next=next;
-    if (previous) { previous->next=link; }
-    else { q->cpu[cpu].head=link; }
-    if (next) { next->previous=link; }
-    else { q->cpu[cpu].tail=link; }
-    ++q->cpu[cpu].count;q->cpu[cpu].weight+=weight(priority);
+    *link = (struct run_link){
+        .slot = slot,
+        .cpu = cpu,
+        .affinity = affinity,
+        .priority = priority,
+        .inherited = inherited,
+        .deadline = deadline,
+        .queued = true};
+    struct run_link *previous = q->cpu[cpu].tail, *next = 0;
+    while (previous && precedes(link, previous)) {
+        next = previous;
+        previous = previous->previous;
+    }
+    link->previous = previous;
+    link->next = next;
+    if (previous) {
+        previous->next = link;
+    } else {
+        q->cpu[cpu].head = link;
+    }
+    if (next) {
+        next->previous = link;
+    } else {
+        q->cpu[cpu].tail = link;
+    }
+    ++q->cpu[cpu].count;
+    q->cpu[cpu].weight += weight(priority);
     ++q->ready;
-    q->inherited+=link->inherited;
+    q->inherited += link->inherited;
 }
 
-void run_queue_push(struct run_queue *q,struct run_link *link,unsigned slot,unsigned preferred_cpu)
-{
-    run_queue_push_policy(q,link,slot,preferred_cpu,q->online,0,false,0);
-}
+void run_queue_push(struct run_queue *q, struct run_link *link, unsigned slot, unsigned preferred_cpu)
+{ run_queue_push_policy(q, link, slot, preferred_cpu, q->online, 0, false, 0); }
 
-static struct run_link *eligible_head(struct run_link *head,unsigned cpu,bool check_priority)
+static struct run_link *eligible_head(struct run_link *head, unsigned cpu, bool check_priority)
 {
-    struct run_link *first=0,*best=0;
-    bool inherited=false;
-    for (struct run_link *p=head;p;p=p->next) {
-        if (!(p->affinity&(1u<<cpu))) { continue; }
+    struct run_link *first = 0, *best = 0;
+    bool inherited = false;
+    for (struct run_link *p = head; p; p = p->next) {
+        if (!(p->affinity & (1u << cpu))) { continue; }
         if (p->deadline || !check_priority) { return p; }
-        if (!first) { first=p; }
-        if (!best || p->priority>best->priority) { best=p; }
-        inherited|=p->inherited;
+        if (!first) { first = p; }
+        if (!best || p->priority > best->priority) { best = p; }
+        inherited |= p->inherited;
     }
     return inherited ? best : first;
 }
 
-void run_queue_remove(struct run_queue *q,struct run_link *link)
+void run_queue_remove(struct run_queue *q, struct run_link *link)
 {
     if (!link->queued) { return; }
-    unsigned cpu=link->cpu;
-    struct run_link *previous=link->previous,*next=link->next;
-    if (previous) { previous->next=next; }
-    else { q->cpu[cpu].head=next; }
-    if (next) { next->previous=previous; }
-    else { q->cpu[cpu].tail=previous; }
-    --q->cpu[cpu].count;q->cpu[cpu].weight-=weight(link->priority);
+    unsigned cpu = link->cpu;
+    struct run_link *previous = link->previous, *next = link->next;
+    if (previous) {
+        previous->next = next;
+    } else {
+        q->cpu[cpu].head = next;
+    }
+    if (next) {
+        next->previous = previous;
+    } else {
+        q->cpu[cpu].tail = previous;
+    }
+    --q->cpu[cpu].count;
+    q->cpu[cpu].weight -= weight(link->priority);
     --q->ready;
-    q->inherited-=link->inherited;
-    *link=(struct run_link){0};
+    q->inherited -= link->inherited;
+    *link = (struct run_link){0};
 }
 
-static struct run_link *steal_candidate(struct run_queue *q,unsigned cpu)
+static struct run_link *steal_candidate(struct run_queue *q, unsigned cpu)
 {
-    struct run_link *link=0;
-    for (unsigned i=0;i<RUN_QUEUE_CPUS;++i) {
-        struct run_link *candidate=eligible_head(q->cpu[i].head,cpu,q->inherited!=0);
+    struct run_link *link = 0;
+    for (unsigned i = 0; i < RUN_QUEUE_CPUS; ++i) {
+        struct run_link *candidate = eligible_head(q->cpu[i].head, cpu, q->inherited != 0);
         if (!candidate) { continue; }
-        if (!link || precedes(candidate,link) ||
-            (!precedes(link,candidate) && (q->weighted ? pressure(q,i)>pressure(q,link->cpu) :
-             q->cpu[i].count>q->cpu[link->cpu].count))) { link=candidate; }
+        if (!link || precedes(candidate, link) ||
+            (!precedes(link, candidate) &&
+             (q->weighted ? pressure(q, i) > pressure(q, link->cpu) : q->cpu[i].count > q->cpu[link->cpu].count))) {
+            link = candidate;
+        }
     }
     return link;
 }
 
-unsigned run_queue_select(struct run_queue *q,unsigned slots[RUN_QUEUE_CPUS],unsigned *stolen)
+unsigned run_queue_select(struct run_queue *q, unsigned slots[RUN_QUEUE_CPUS], unsigned *stolen)
 {
-    unsigned assigned=0;
-    unsigned affinity[RUN_QUEUE_CPUS]={0},origin[RUN_QUEUE_CPUS]={0};
-    *stolen=0;
-    for (unsigned cpu=0;cpu<RUN_QUEUE_CPUS;++cpu) {
-        if (!(q->online&(1u<<cpu)) || !q->cpu[cpu].head) { continue; }
-        struct run_link *link=eligible_head(q->cpu[cpu].head,cpu,q->inherited!=0);
+    unsigned assigned = 0;
+    unsigned affinity[RUN_QUEUE_CPUS] = {0}, origin[RUN_QUEUE_CPUS] = {0};
+    *stolen = 0;
+    for (unsigned cpu = 0; cpu < RUN_QUEUE_CPUS; ++cpu) {
+        if (!(q->online & (1u << cpu)) || !q->cpu[cpu].head) { continue; }
+        struct run_link *link = eligible_head(q->cpu[cpu].head, cpu, q->inherited != 0);
         if (!link) { continue; }
-        slots[cpu]=link->slot;
-        affinity[cpu]=link->affinity;origin[cpu]=link->cpu;
-        run_queue_remove(q,link);
-        assigned|=1u<<cpu;
+        slots[cpu] = link->slot;
+        affinity[cpu] = link->affinity;
+        origin[cpu] = link->cpu;
+        run_queue_remove(q, link);
+        assigned |= 1u << cpu;
     }
-    for (unsigned cpu=0;cpu<RUN_QUEUE_CPUS && q->ready;++cpu) {
-        if (!(q->online&(1u<<cpu)) || (assigned&(1u<<cpu))) { continue; }
-        struct run_link *link=steal_candidate(q,cpu);
+    for (unsigned cpu = 0; cpu < RUN_QUEUE_CPUS && q->ready; ++cpu) {
+        if (!(q->online & (1u << cpu)) || (assigned & (1u << cpu))) { continue; }
+        struct run_link *link = steal_candidate(q, cpu);
         if (!link) { continue; }
-        slots[cpu]=link->slot;
-        affinity[cpu]=link->affinity;origin[cpu]=link->cpu;
-        run_queue_remove(q,link);
-        assigned|=1u<<cpu;
-        *stolen+=origin[cpu]!=cpu;
+        slots[cpu] = link->slot;
+        affinity[cpu] = link->affinity;
+        origin[cpu] = link->cpu;
+        run_queue_remove(q, link);
+        assigned |= 1u << cpu;
+        *stolen += origin[cpu] != cpu;
     }
     /* Find the shortest chain of compatible moves from an idle lane to
      * queued work. Explore each occupied lane at most once. Commit only
      * after a waiting task is found, preserving every existing selection. */
-    for (unsigned cpu=0;cpu<RUN_QUEUE_CPUS && q->ready;++cpu) {
-        if (!(q->online&(1u<<cpu)) || (assigned&(1u<<cpu))) { continue; }
-        unsigned lanes[RUN_QUEUE_CPUS]={cpu},parent[RUN_QUEUE_CPUS];
-        unsigned count=1,visited=1u<<cpu;
-        for (unsigned i=0;i<count;++i) {
-            unsigned lane=lanes[i];
-            struct run_link *waiting=eligible_head(q->cpu[lane].head,lane,q->inherited!=0);
-            if (!waiting) { waiting=steal_candidate(q,lane); }
+    for (unsigned cpu = 0; cpu < RUN_QUEUE_CPUS && q->ready; ++cpu) {
+        if (!(q->online & (1u << cpu)) || (assigned & (1u << cpu))) { continue; }
+        unsigned lanes[RUN_QUEUE_CPUS] = {cpu}, parent[RUN_QUEUE_CPUS];
+        unsigned count = 1, visited = 1u << cpu;
+        for (unsigned i = 0; i < count; ++i) {
+            unsigned lane = lanes[i];
+            struct run_link *waiting = eligible_head(q->cpu[lane].head, lane, q->inherited != 0);
+            if (!waiting) { waiting = steal_candidate(q, lane); }
             if (waiting) {
-                unsigned target=lane;
-                unsigned path[RUN_QUEUE_CPUS],length=0;
-                while (lane!=cpu) {
-                    path[length++]=lane;
-                    lane=parent[lane];
+                unsigned target = lane;
+                unsigned path[RUN_QUEUE_CPUS], length = 0;
+                while (lane != cpu) {
+                    path[length++] = lane;
+                    lane = parent[lane];
                 }
                 while (length) {
-                    lane=path[--length];
-                    unsigned destination=parent[lane];
-                    *stolen-=origin[lane]!=lane;
-                    *stolen+=origin[lane]!=destination;
-                    slots[destination]=slots[lane];affinity[destination]=affinity[lane];
-                    origin[destination]=origin[lane];
+                    lane = path[--length];
+                    unsigned destination = parent[lane];
+                    *stolen -= origin[lane] != lane;
+                    *stolen += origin[lane] != destination;
+                    slots[destination] = slots[lane];
+                    affinity[destination] = affinity[lane];
+                    origin[destination] = origin[lane];
                 }
-                slots[target]=waiting->slot;affinity[target]=waiting->affinity;origin[target]=waiting->cpu;
-                *stolen+=origin[target]!=target;
-                run_queue_remove(q,waiting);assigned|=1u<<cpu;
+                slots[target] = waiting->slot;
+                affinity[target] = waiting->affinity;
+                origin[target] = waiting->cpu;
+                *stolen += origin[target] != target;
+                run_queue_remove(q, waiting);
+                assigned |= 1u << cpu;
                 break;
             }
-            for (unsigned donor=0;donor<RUN_QUEUE_CPUS;++donor) {
-                unsigned bit=1u<<donor;
-                if (!(assigned&bit) || (visited&bit) || !(affinity[donor]&(1u<<lane))) { continue; }
-                visited|=bit;parent[donor]=lane;lanes[count++]=donor;
+            for (unsigned donor = 0; donor < RUN_QUEUE_CPUS; ++donor) {
+                unsigned bit = 1u << donor;
+                if (!(assigned & bit) || (visited & bit) || !(affinity[donor] & (1u << lane))) { continue; }
+                visited |= bit;
+                parent[donor] = lane;
+                lanes[count++] = donor;
             }
         }
     }

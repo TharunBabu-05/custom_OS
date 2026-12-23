@@ -12,30 +12,44 @@ static struct mmu_tables host_tables;
 
 static void edid_checksum(unsigned char *block)
 {
-    unsigned sum=0;
-    for (unsigned i=0;i<127;++i) { sum+=block[i]; }
-    block[127]=(unsigned char)(0u-sum);
+    unsigned sum = 0;
+    for (unsigned i = 0; i < 127; ++i) { sum += block[i]; }
+    block[127] = (unsigned char)(0u - sum);
 }
 
 static void test_edid(void)
 {
-    unsigned char edid[256]={0,255,255,255,255,255,255,0};
-    edid[18]=1;edid[19]=4;edid[126]=1;
-    for (unsigned i=38;i<54;++i) { edid[i]=1; }
-    unsigned char *cta=edid+128;
-    cta[0]=2;cta[1]=3;cta[2]=11;
-    cta[4]=0x42;cta[5]=16;cta[6]=4;
-    cta[7]=0x23;cta[8]=9;cta[9]=4;cta[10]=1;
-    edid_checksum(edid);edid_checksum(cta);
+    unsigned char edid[256] = {0, 255, 255, 255, 255, 255, 255, 0};
+    edid[18] = 1;
+    edid[19] = 4;
+    edid[126] = 1;
+    for (unsigned i = 38; i < 54; ++i) { edid[i] = 1; }
+    unsigned char *cta = edid + 128;
+    cta[0] = 2;
+    cta[1] = 3;
+    cta[2] = 11;
+    cta[4] = 0x42;
+    cta[5] = 16;
+    cta[6] = 4;
+    cta[7] = 0x23;
+    cta[8] = 9;
+    cta[9] = 4;
+    cta[10] = 1;
+    edid_checksum(edid);
+    edid_checksum(cta);
     struct hdmi_edid_info info;
-    assert(media_edid_parse(edid,sizeof(edid),&info));
-    assert(info.count==2 && info.modes[0].width==1920 && info.modes[0].height==1080 &&
-           info.modes[0].refresh_hz==60 && info.pcm_stereo_48k16);
-    assert(!media_edid_parse(edid,128,&info));
-    cta[4]=0x5f;edid_checksum(cta);
-    assert(!media_edid_parse(edid,sizeof(edid),&info));
-    cta[4]=0x42;edid_checksum(cta);edid[127]^=1;
-    assert(!media_edid_parse(edid,sizeof(edid),&info));
+    assert(media_edid_parse(edid, sizeof(edid), &info));
+    assert(
+        info.count == 2 && info.modes[0].width == 1920 && info.modes[0].height == 1080 &&
+        info.modes[0].refresh_hz == 60 && info.pcm_stereo_48k16);
+    assert(!media_edid_parse(edid, 128, &info));
+    cta[4] = 0x5f;
+    edid_checksum(cta);
+    assert(!media_edid_parse(edid, sizeof(edid), &info));
+    cta[4] = 0x42;
+    edid_checksum(cta);
+    edid[127] ^= 1;
+    assert(!media_edid_parse(edid, sizeof(edid), &info));
     puts("PASS: EDID mode and PCM capability enumeration, checksum and CTA bounds.");
 }
 
@@ -43,20 +57,14 @@ static void test_uac1_and_pcm(void)
 {
     /* Full-duplex UAC1 descriptor: AC (if 0), AS out (if 1 alt 1, 48kHz 2ch 16b),
      * AS in (if 2 alt 1, 44.1kHz 1ch 16b). */
-    static const unsigned char duplex_cfg[] = {
-        9, 2, 108, 0, 3, 1, 0, 0x80, 50,
-        9, 4, 0, 0, 0, 1, 1, 0, 0,
-        9, 4, 1, 0, 0, 1, 2, 0, 0,
-        9, 4, 1, 1, 1, 1, 2, 0, 0,
-        7, 0x24, 1, 1, 1, 1, 0,
-        11, 0x24, 2, 1, 2, 2, 16, 1, 0x80, 0xbb, 0x00, /* 48000 Hz */
-        9, 5, 0x01, 0x09, 0xc0, 0x00, 1, 0, 0,
-        9, 4, 2, 0, 0, 1, 2, 0, 0,
-        9, 4, 2, 1, 1, 1, 2, 0, 0,
-        7, 0x24, 1, 2, 1, 1, 0,
-        11, 0x24, 2, 1, 1, 2, 16, 1, 0x44, 0xac, 0x00, /* 44100 Hz */
-        9, 5, 0x82, 0x05, 0x60, 0x00, 1, 0, 0
-    };
+    static const unsigned char
+        duplex_cfg[] = {9, 2, 108,  0,    3,    1,    0,    0x80, 50, 9,    4, 0,  0, 0,    1,    1,    0,    0, 9,
+                        4, 1, 0,    0,    1,    2,    0,    0,    9,  4,    1, 1,  1, 1,    2,    0,    0,    7, 0x24,
+                        1, 1, 1,    1,    0,    11,   0x24, 2,    1,  2,    2, 16, 1, 0x80, 0xbb, 0x00, /* 48000 Hz */
+                        9, 5, 0x01, 0x09, 0xc0, 0x00, 1,    0,    0,  9,    4, 2,  0, 0,    1,    2,    0,    0, 9,
+                        4, 2, 1,    1,    1,    2,    0,    0,    7,  0x24, 1, 2,  1, 1,    0,    11,   0x24, 2, 1,
+                        1, 2, 16,   1,    0x44, 0xac, 0x00, /* 44100 Hz */
+                        9, 5, 0x82, 0x05, 0x60, 0x00, 1,    0,    0};
     struct media_uac1_info info = {0};
     assert(media_uac1_parse(duplex_cfg, sizeof(duplex_cfg), &info));
     assert(info.valid && info.has_playback && info.has_capture);
@@ -65,10 +73,11 @@ static void test_uac1_and_pcm(void)
     assert(info.out_bits == 16 && info.out_sample_rate == 48000 && info.out_max_packet == 192);
     assert(info.as_in_interface == 2 && info.in_endpoint == 0x82 && info.in_channels == 1);
     assert(info.in_bits == 16 && info.in_sample_rate == 44100 && info.in_max_packet == 96);
-    int16_t samples[96]={0x1234,-2};uint8_t packet[192];
-    assert(info.out_alternate==1 && media_uac1_packet(&info,samples,48,packet,sizeof(packet)));
-    assert(packet[0]==0x34 && packet[1]==0x12 && packet[2]==0xfe && packet[3]==0xff);
-    assert(!media_uac1_packet(&info,samples,47,packet,sizeof(packet)));
+    int16_t samples[96] = {0x1234, -2};
+    uint8_t packet[192];
+    assert(info.out_alternate == 1 && media_uac1_packet(&info, samples, 48, packet, sizeof(packet)));
+    assert(packet[0] == 0x34 && packet[1] == 0x12 && packet[2] == 0xfe && packet[3] == 0xff);
+    assert(!media_uac1_packet(&info, samples, 47, packet, sizeof(packet)));
 
     /* Reject malformed/non-PCM UAC1 descriptors. */
     unsigned char bad[sizeof(duplex_cfg)];
@@ -92,17 +101,17 @@ static void test_uac1_and_pcm(void)
     memset(pcm, 0, sizeof(pcm));
     assert(media_pcm_analyze(pcm, FRAMES, &st) && !st.non_silent && !st.energy_sum);
     assert(!media_pcm_analyze(pcm, 0, &st));
-    int16_t stereo[2*HDMI_PCM_BLOCK_FRAMES]={32767,-32768};
-    uint32_t words[2*HDMI_PCM_BLOCK_FRAMES];
-    assert(!media_hdmi_pcm_block(stereo,HDMI_PCM_BLOCK_FRAMES,101,words,2*HDMI_PCM_BLOCK_FRAMES));
-    assert(!media_hdmi_pcm_block(stereo,HDMI_PCM_BLOCK_FRAMES,50,words,1));
-    assert(media_hdmi_pcm_block(stereo,HDMI_PCM_BLOCK_FRAMES,50,words,2*HDMI_PCM_BLOCK_FRAMES));
-    assert((words[0]&15)==8 && (words[1]&15)==4 && (words[2]&15)==2);
-    assert(((words[0]>>12)&65535)==16383 && ((words[1]>>12)&65535)==49152);
-    assert(words[2*25]&(1u<<30));
-    for (unsigned i=0;i<2*HDMI_PCM_BLOCK_FRAMES;++i) {
-        unsigned parity=0;
-        for (unsigned bit=4;bit<32;++bit) { parity^=(words[i]>>bit)&1; }
+    int16_t stereo[2 * HDMI_PCM_BLOCK_FRAMES] = {32767, -32768};
+    uint32_t words[2 * HDMI_PCM_BLOCK_FRAMES];
+    assert(!media_hdmi_pcm_block(stereo, HDMI_PCM_BLOCK_FRAMES, 101, words, 2 * HDMI_PCM_BLOCK_FRAMES));
+    assert(!media_hdmi_pcm_block(stereo, HDMI_PCM_BLOCK_FRAMES, 50, words, 1));
+    assert(media_hdmi_pcm_block(stereo, HDMI_PCM_BLOCK_FRAMES, 50, words, 2 * HDMI_PCM_BLOCK_FRAMES));
+    assert((words[0] & 15) == 8 && (words[1] & 15) == 4 && (words[2] & 15) == 2);
+    assert(((words[0] >> 12) & 65535) == 16383 && ((words[1] >> 12) & 65535) == 49152);
+    assert(words[2 * 25] & (1u << 30));
+    for (unsigned i = 0; i < 2 * HDMI_PCM_BLOCK_FRAMES; ++i) {
+        unsigned parity = 0;
+        for (unsigned bit = 4; bit < 32; ++bit) { parity ^= (words[i] >> bit) & 1; }
         assert(!parity);
     }
     puts("PASS: UAC1 full-duplex descriptor parsing and PCM waveform/zero-crossing stats.");
@@ -111,7 +120,7 @@ static void test_uac1_and_pcm(void)
 static void test_video_conversion_and_gpu(void)
 {
     /* YUYV white (Y=235,U=128,V=128) & near-black (Y=16,U=128,V=128) macro-pixel */
-    const uint8_t yuyv[4] = { 235, 128, 16, 128 };
+    const uint8_t yuyv[4] = {235, 128, 16, 128};
     uint32_t out[2] = {0};
     assert(media_yuyv_to_xrgb8888(yuyv, sizeof(yuyv), 2, 1, out, 2));
     assert((out[0] & 0x00ffffffu) == 0x00ffffffu);
@@ -119,7 +128,7 @@ static void test_video_conversion_and_gpu(void)
     assert(!media_yuyv_to_xrgb8888(yuyv, sizeof(yuyv), 3, 1, out, 2)); /* odd width */
     assert(!media_yuyv_to_xrgb8888(yuyv, 2, 2, 1, out, 2)); /* short input */
 
-    const uint8_t rgb[6] = { 0x11, 0x22, 0x33, 0xaa, 0xbb, 0xcc };
+    const uint8_t rgb[6] = {0x11, 0x22, 0x33, 0xaa, 0xbb, 0xcc};
     assert(media_rgb888_to_xrgb8888(rgb, sizeof(rgb), 2, 1, out, 2));
     assert(out[0] == 0xff112233u && out[1] == 0xffaabbccu);
     assert(media_frame_fnv1a(out, 2) != 0);
@@ -136,23 +145,20 @@ static void test_video_conversion_and_gpu(void)
     virtio_gpu_encode_flush(&flush_req, 1, 320, 240);
 
     assert(create_req.hdr.type == VIRTIO_GPU_CMD_RESOURCE_CREATE_2D && create_req.width == 320);
-    assert(attach_req.req.hdr.type == VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING &&
-           attach_req.req.nr_entries == 1 && attach_req.entry.addr == 0x48000000ULL);
+    assert(
+        attach_req.req.hdr.type == VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING && attach_req.req.nr_entries == 1 &&
+        attach_req.entry.addr == 0x48000000ULL);
     assert(scan_req.scanout_id == 0 && scan_req.resource_id == 1 && scan_req.r.height == 240);
-    assert(xfer_req.hdr.type == VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D &&
-           flush_req.hdr.type == VIRTIO_GPU_CMD_RESOURCE_FLUSH);
+    assert(
+        xfer_req.hdr.type == VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D && flush_req.hdr.type == VIRTIO_GPU_CMD_RESOURCE_FLUSH);
 
     struct virtio_gpu_resp_display_info disp = {
-        .hdr = { .type = VIRTIO_GPU_RESP_OK_DISPLAY_INFO },
-        .pmodes = {
-            [0] = { .r = { 0, 0, 0, 0 }, .enabled = 0 },
-            [1] = { .r = { 0, 0, 1280, 800 }, .enabled = 1 }
-        }
-    };
+        .hdr = {.type = VIRTIO_GPU_RESP_OK_DISPLAY_INFO},
+        .pmodes = {[0] = {.r = {0, 0, 0, 0}, .enabled = 0}, [1] = {.r = {0, 0, 1280, 800}, .enabled = 1}}};
     struct virtio_gpu_scanout_summary summary = {0};
     assert(virtio_gpu_parse_display_info(&disp, &summary));
-    assert(summary.valid && summary.enabled && summary.scanout_id == 1 &&
-           summary.width == 1280 && summary.height == 800);
+    assert(
+        summary.valid && summary.enabled && summary.scanout_id == 1 && summary.width == 1280 && summary.height == 800);
     disp.hdr.type = 0x1200;
     assert(!virtio_gpu_parse_display_info(&disp, &summary));
 
@@ -173,9 +179,7 @@ static uint32_t fake_local_rd(void *ctx, unsigned offset)
 static void fake_local_wr(void *ctx, unsigned offset, uint32_t value)
 {
     struct fake_local_regs *r = ctx;
-    if (!r->corrupt_write) {
-        r->words[offset / 4u] = value;
-    }
+    if (!r->corrupt_write) { r->words[offset / 4u] = value; }
 }
 
 static void test_bcm2836_irq_and_mmu(void)
@@ -189,7 +193,7 @@ static void test_bcm2836_irq_and_mmu(void)
     struct fake_local_regs regs = {0};
     regs.words[BCM2836_CORE0_TIMER_IRQCNTL / 4u] = 0x55u;
     struct bcm2836_irq_state st = {0};
-    const struct bcm2836_irq_io io = { &regs, fake_local_rd, fake_local_wr };
+    const struct bcm2836_irq_io io = {&regs, fake_local_rd, fake_local_wr};
     assert(bcm2836_irq_init(&st, &desc, &io));
     assert((regs.words[BCM2836_CORE0_TIMER_IRQCNTL / 4u] & BCM2836_TIMER_IRQ_MASK) == 0u);
     assert(bcm2836_irq_timer_enable(&st, true));
@@ -205,11 +209,7 @@ static void test_bcm2836_irq_and_mmu(void)
     assert(!bcm2836_irq_timer_enable(&st, true));
 
     /* Verify MMU_BCM283X identity plan & descriptor tables without DTB. */
-    struct memory_map map = {
-        .ram = { { 0, 0x1c000000ULL } },
-        .ram_count = 1,
-        .ram_bytes = 0x1c000000ULL
-    };
+    struct memory_map map = {.ram = {{0, 0x1c000000ULL}}, .ram_count = 1, .ram_bytes = 0x1c000000ULL};
     struct mmu_layout layout = {
         .text_start = 0x80000,
         .text_end = 0xc0000,
@@ -220,8 +220,7 @@ static void test_bcm2836_irq_and_mmu(void)
         .stack_top = 0x131000,
         .kernel_end = 0x131000,
         .dtb = 0,
-        .dtb_bytes = 0
-    };
+        .dtb_bytes = 0};
     struct mmu_plan plan = {0};
     assert(mmu_plan_make(&map, MMU_BCM283X, &layout, &plan) == MMU_OK);
     assert(mmu_plan_range(&plan, 0x3f201000ULL, 0x1000, MMU_DEVICE)); /* PL011 UART0 */
@@ -237,9 +236,10 @@ static void test_bcm2836_irq_and_mmu(void)
 
 int main(int argc, char **argv)
 {
-    assert(input_absolute(-100,-100,100)==0 && input_absolute(0,-100,100)==16383 &&
-           input_absolute(200,-100,100)==32767 && input_absolute(0,INT32_MIN,INT32_MAX)==16383);
-    assert(input_relative(10,20)==30 && input_relative(32760,20)==32767 && input_relative(-32760,-20)==-32767);
+    assert(
+        input_absolute(-100, -100, 100) == 0 && input_absolute(0, -100, 100) == 16383 &&
+        input_absolute(200, -100, 100) == 32767 && input_absolute(0, INT32_MIN, INT32_MAX) == 16383);
+    assert(input_relative(10, 20) == 30 && input_relative(32760, 20) == 32767 && input_relative(-32760, -20) == -32767);
     test_edid();
     test_uac1_and_pcm();
     test_video_conversion_and_gpu();
@@ -254,8 +254,7 @@ int main(int argc, char **argv)
         struct media_dt_report rep = {0};
         assert(media_dt_inspect(dtb, n, &rep));
         assert(rep.total == 9 && rep.nodes[0].present && rep.nodes[6].enabled);
-        printf("PASS: Pi 5 media DTB inventory checked (%u/%u nodes enabled).\n",
-               rep.enabled_count, rep.total);
+        printf("PASS: Pi 5 media DTB inventory checked (%u/%u nodes enabled).\n", rep.enabled_count, rep.total);
     }
     return 0;
 }

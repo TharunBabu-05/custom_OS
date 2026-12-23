@@ -1,15 +1,15 @@
 # Remaining operating-system work
 
-The [462-471 modularization, SMP and architecture parity roadmap](next-10-tasks-462-471.md)
+The [462-471 modularization, SMP and architecture parity roadmap](history/next-10-tasks-462-471.md)
 records the current implementation and remaining acceptance work.
-The [451-460 stability, ABI v1.1 and portability roadmap](next-10-tasks-451-460.md)
-and [441-450 POSIX runtime compatibility roadmap](next-10-tasks-441-450.md)
-extend the [431-440 shell and filesystem tools roadmap](next-10-tasks-431-440.md), which
-builds on the [371-430 implementation roadmap](next-60-tasks-371-430.md).
-Earlier batches remain documented in the [261-310 roadmap](next-50-tasks-261-310.md)
-and [OurOS 1.0 preview roadmap](next-50-tasks-211-260.md).
+The [451-460 stability, ABI v1.1 and portability roadmap](history/next-10-tasks-451-460.md)
+and [441-450 POSIX runtime compatibility roadmap](history/next-10-tasks-441-450.md)
+extend the [431-440 shell and filesystem tools roadmap](history/next-10-tasks-431-440.md), which
+builds on the [371-430 implementation roadmap](history/next-60-tasks-371-430.md).
+Earlier batches remain documented in the [261-310 roadmap](history/next-50-tasks-261-310.md)
+and [OurOS 1.0 preview roadmap](history/next-50-tasks-211-260.md).
 
-The [implementation batches](implementation-batches.md) track upcoming work in
+The [implementation batches](history/implementation-batches.md) track upcoming work in
 five-feature batches with verification gates.
 
 OurOS runs a serial shell, protected EL0 applications, and bounded persistent

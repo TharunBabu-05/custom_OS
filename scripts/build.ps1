@@ -156,95 +156,24 @@ try {
             }
             $anchorFlags=@('-DOUROS_PACKAGE_ANCHOR_HEADER',"-I$out")
         }
-        $sources = @($entrySource,'arch/aarch64/interrupts/vectors.S','arch/aarch64/interrupts/test_context.S','arch/aarch64/interrupts/test_irq_context.S','arch/aarch64/interrupts/irq.c','kernel/interrupts/exception.c','kernel/interrupts/tick.c','kernel/interrupts/irq_work.c','drivers/irq/gic.c','drivers/irq/gic_dt.c','drivers/irq/bcm2836_irq.c','drivers/irq/irq_probe.c','arch/aarch64/mmu/control.S','arch/aarch64/mmu/runtime.c','kernel/memory/mmu_tables.c',
-            $boardSource,'drivers/uart/pl011.c','drivers/timer/arch_timer.c','arch/aarch64/context/switch.S','arch/aarch64/context/fpsimd.S','arch/aarch64/context/test_switch.S','kernel/scheduler/policy.c','kernel/scheduler/tasks.c','kernel/scheduler/smp_lock.c','kernel/scheduler/deadline_queue.c','kernel/scheduler/run_queue.c','kernel/scheduler/cpu_idle.c','kernel/scheduler/edf.c','kernel/scheduler/futex_queue.c',
-            'kernel/core/console.c','kernel/core/terminal.c','kernel/core/console_input.c','kernel/core/main.c','kernel/core/platform_boot.c','kernel/core/trust_time_commands.c','kernel/core/reboot.c','kernel/scheduler/network_worker.c','arch/aarch64/boot/reset.c','drivers/reset/reset_dt.c','lib/memory.c',
-            'arch/aarch64/boot/cpu_commands.c','arch/aarch64/cpu/speculation.c','kernel/core/cpu_topology.c','arch/aarch64/boot/secondary.S','arch/aarch64/boot/smp.c','kernel/memory/smp_memory.c',
-            'kernel/memory/map.c','kernel/memory/fdt_memory.c','kernel/memory/pages.c',
-            'kernel/memory/boot_memory.c','kernel/memory/heap.c','kernel/memory/page_commands.c','kernel/memory/heap_commands.c','filesystem/ramfs.c','kernel/core/fs_commands.c',
-            'drivers/storage/block.c','filesystem/fat32.c','drivers/storage/partition.c','filesystem/iso9660.c','kernel/core/iso_commands.c','filesystem/foreign_fs.c','kernel/core/foreign_commands.c','filesystem/persist.c','filesystem/data_extents.c','filesystem/ourfs_v7.c','filesystem/vfs.c','filesystem/fuse.c','filesystem/namespace.c','filesystem/kfile.c','kernel/core/file_commands.c','kernel/core/storage_commands.c','kernel/core/storage_cut.c','lib/compress.c',
-            'kernel/process/app_args.c','kernel/process/app_env.c','kernel/process/app_profile.c','kernel/process/elf_app.c','kernel/process/user_mmu.c','kernel/process/user_heap.c','kernel/process/byte_pipe.c','kernel/process/process_events.c','kernel/process/user_timers.c','kernel/process/page_budget.c','kernel/process/process.c','kernel/core/process_commands.c','kernel/core/app_files.c','arch/aarch64/context/user.S',
-            'kernel/core/dt_property.c','drivers/usb/xhci_observe.c','drivers/usb/pi5_usb_dt.c',
-            'kernel/core/usb_commands.c','drivers/usb/xhci_test.c','drivers/usb/xhci_test_report.c',
-            'drivers/usb/xhci_enumerate.c','drivers/usb/usb_descriptors.c','drivers/storage/usb_bot.c',
-            'drivers/storage/brcm_firmware.c','drivers/storage/brcm_start.c','drivers/storage/brcm_control.c','drivers/storage/brcm_prepare.c','drivers/storage/brcm_scan.c','drivers/storage/brcm_auth.c','drivers/storage/brcm_auth_probe.c','drivers/storage/brcm_join_probe.c','drivers/storage/brcm_sae_probe.c','drivers/storage/brcm_assoc.c','drivers/storage/brcm_keys.c','drivers/storage/wifi_target.c','lib/sha256.c','lib/crypto.c','lib/trust_time.c','lib/aes.c','lib/aes_selftest.c','lib/wpa_rsn.c','lib/wpa_keys.c','lib/wpa_probe.c','lib/wpa_group_rekey.c','network/dhcp.c','network/netprobe.c','network/udp.c','network/tcp.c','network/local_socket.c','network/firewall.c','network/dns.c','network/dns_selftest.c','network/session.c','network/netprobe_selftest.c','network/dhcp_selftest.c','lib/wpa_retry_selftest.c','lib/wpa_kde.c','lib/wpa_kde_selftest.c','lib/wpa_keys_selftest.c','lib/p256.c','lib/p256_selftest.c','lib/sae_h2e.c','lib/sae_hunt.c','lib/sae_h2e_selftest.c','lib/sae_session.c','lib/sae_session_selftest.c','drivers/random/rng200.c','drivers/random/pi5_rng200.c','kernel/core/wifi_files.c')
-        $sources+=@('kernel/process/lifecycle.c','kernel/process/image.c','kernel/process/services.c','kernel/process/vm.c','kernel/process/kernel_latency.c','kernel/process/ipc.c','kernel/process/signal.c',
-            'kernel/process/sched_broker.c','kernel/process/terminal.c','kernel/process/fd.c','kernel/process/fd_local.c','kernel/process/fd_poll.c','kernel/process/io_ring.c',
-            'kernel/syscall/dispatch.c','kernel/syscall/policy.c','kernel/syscall/file.c','kernel/syscall/process.c','kernel/syscall/vm.c',
-            'kernel/syscall/ipc.c','kernel/syscall/net.c','kernel/syscall/security.c','kernel/syscall/release.c')
-        $sources+=@('kernel/core/package.c','kernel/core/package_catalog.c','kernel/core/package_trust.c','kernel/core/installer.c','kernel/core/trust_bundle.c','lib/ecdsa.c','lib/pinned_cert.c','lib/rsa_verify.c','network/sntp.c','network/ip_route.c','kernel/core/sntp_command.c','kernel/core/firewall_config.c','kernel/core/crash.c',
-            'kernel/core/accounts.c','kernel/core/attest.c','kernel/core/keyring.c','kernel/core/security_audit.c','kernel/core/maintenance.c','lib/crypto_ce.c','arch/aarch64/crypto/ce.S','lib/password.c','kernel/core/flight.c','lib/probe_vm.c','network/packet_capture.c')
-        $sources+=@('arch/aarch64/mmu/heap_vm.c','kernel/process/user_vm.c','kernel/memory/page_swap.c',
-            'drivers/storage/storage_crypt.c')
-        $sources+='kernel/memory/hardening.c'
-        if ($Target -eq 'rpi5') { $sources+=@('drivers/storage/sdhci.c','drivers/storage/sdio.c','drivers/storage/brcm_sdio.c','drivers/storage/brcm_chip.c','drivers/storage/pi5_sd.c','drivers/storage/pi5_sd_probe.c','drivers/storage/pi5_wifi_probe.c','drivers/storage/pi5_wifi_power.c','drivers/usb/pi5_dma.c','drivers/usb/pi5_xhci_test.c') }
-        elseif ($Target -eq 'rpi_zero2w') { $sources+=@('drivers/storage/sdhci.c','drivers/storage/sdio.c','drivers/storage/bcm283x_sd.c') }
-        else { $sources+=@('drivers/storage/virtio_blk.c','drivers/net/virtio_net.c','drivers/virtio/virtio_mmio.c','drivers/virtio/virtio_balloon.c','drivers/random/virtio_rng.c','drivers/random/virtio_pci_rng.c','network/ethernet_ipv4.c','network/ipv6.c',
-            'network/link_udp.c','network/mdns.c','network/dhcp6.c','network/tunnel.c','network/hv_nat.c',
-            'arch/aarch64/boot/ourhv.S','kernel/core/ourhv.c','kernel/core/ourhv_memory.c','kernel/core/ourhv_devices.c','kernel/core/ourhv_fdt.c',
-            'drivers/storage/virtio_9p.c','filesystem/ninep.c',
-            'drivers/usb/qemu_xhci_test.c','drivers/display/qemu_ramfb.c','drivers/display/virtio_gpu.c','drivers/platform/qemu_pci.c','drivers/pci/ecam.c','drivers/iommu/smmuv3.c','drivers/storage/qemu_nvme.c','drivers/storage/sdhci.c','drivers/storage/qemu_sdhci.c','drivers/storage/md_block.c','drivers/storage/qemu_md.c',
-            'drivers/input/virtio_input.c','drivers/audio/qemu_hda.c',
-            'user/runtime/wave_mix.c','drivers/uart/qemu_debug_rsp.c','arch/aarch64/interrupts/debug_memory.c',
-            'tests/udp_worker.c') }
-        $sources+=@('drivers/audio/media_audio.c','drivers/display/media_frame.c')
-        $sources+=@('drivers/display/simple_framebuffer.c','drivers/display/framebuffer_terminal.c','kernel/core/framebuffer_commands.c')
-        $sources+=@('drivers/display/qemu_desktop.c','drivers/display/desktop_control.c',
-            'drivers/display/desktop_clipboard.c','lib/ui.c','lib/vector_path.c')
-        $sources+=@('drivers/platform/pi5_health.c','drivers/platform/pi5_mailbox.c','kernel/core/platform_health_commands.c')
-        $sources+=@('kernel/core/dt_resources.c','kernel/core/device_inventory.c')
-        $sources+=@('kernel/core/resources.c','kernel/core/resource_report.c','kernel/core/device_binding.c','drivers/platform/dma_mapping.c')
-        $sources+=@('kernel/core/rp1_commands.c','kernel/core/rp1_dma_command.c','kernel/core/pcie_commands.c')
-        $sources+=@('drivers/gpio/pl061.c','drivers/gpio/rp1_bus.c','drivers/reset/watchdog.c','drivers/uart/bt_hci.c','drivers/storage/nvme_core.c')
-        if ($Target -eq 'rpi5') { $sources+=@('drivers/platform/rp1_probe.c','drivers/platform/rp1_dma_test.c','drivers/platform/rp1_msix.c','drivers/platform/rp1_eth.c','drivers/platform/rp1_eth_loop.c','network/ethernet_ipv4.c','network/ipv6.c','network/link_udp.c','network/dhcp6.c','drivers/platform/pi5_pcie.c') }
+        # Source and per-file flag lists live in kernel-sources.psd1, in link order.
+        $lists=Import-PowerShellDataFile (Join-Path $PSScriptRoot 'kernel-sources.psd1')
+        $sources=@($lists.Kernel | ForEach-Object { if ($_ -eq '{entry}') { $entrySource } elseif ($_ -eq '{board}') { $boardSource } else { $_ } })
+        if ($Target -eq 'rpi5') { $sources+=$lists.StorageRpi5 }
+        elseif ($Target -eq 'rpi_zero2w') { $sources+=$lists.StorageZero2w }
+        else { $sources+=$lists.StorageQemu }
+        $sources+=$lists.KernelTail
+        if ($Target -eq 'rpi5') { $sources+=$lists.PlatformRpi5 }
         if ($Target -ne 'rpi5') { $sources+='kernel/core/fdt.c' }
-        if ($KernelProfile -eq 'release') {
-            $selftests=@('lib/aes_selftest.c','lib/p256_selftest.c','lib/sae_session_selftest.c','lib/sae_h2e_selftest.c',
-                'lib/wpa_retry_selftest.c','lib/wpa_keys_selftest.c','lib/wpa_kde_selftest.c','network/dns_selftest.c',
-                'network/dhcp_selftest.c','network/netprobe_selftest.c','tests/udp_worker.c')
-            $sources=@($sources | Where-Object { $_ -notin $selftests })
-        }
+        if ($KernelProfile -eq 'release') { $sources=@($sources | Where-Object { $_ -notin $lists.SelfTests }) }
         $objects = @()
         $compiled = 0
         foreach ($source in $sources) {
             $object = "$out/" + ($source -replace '[/\\.]','_') + '.o'
             # Favor smaller implementations for bounded kernel paths.
-            $optimize=if ($source -in @('kernel/core/trust_time_commands.c','lib/trust_time.c','network/tcp.c','network/netprobe.c','network/udp.c','drivers/storage/brcm_control.c','drivers/storage/brcm_assoc.c','drivers/storage/pi5_wifi_probe.c',
-                'drivers/display/simple_framebuffer.c','drivers/display/framebuffer_terminal.c','kernel/core/framebuffer_commands.c','kernel/core/dt_property.c','kernel/core/main.c',
-                'drivers/platform/pi5_health.c','drivers/platform/pi5_mailbox.c','kernel/core/platform_health_commands.c',
-                'kernel/core/dt_resources.c','kernel/core/device_inventory.c','kernel/core/console.c','kernel/memory/boot_memory.c',
-                'kernel/core/resources.c','kernel/core/resource_report.c','kernel/core/app_files.c','kernel/core/storage_commands.c',
-                'kernel/core/rp1_commands.c','drivers/platform/rp1_probe.c','kernel/core/rp1_dma_command.c','drivers/platform/rp1_dma_test.c',
-                'filesystem/vfs.c','filesystem/fat32.c','drivers/storage/partition.c','filesystem/kfile.c','filesystem/ramfs.c','filesystem/data_extents.c',
-                'arch/aarch64/interrupts/irq.c','drivers/irq/gic.c','drivers/irq/gic_dt.c','drivers/irq/bcm2836_irq.c',
-                'drivers/audio/media_audio.c','drivers/display/media_frame.c','drivers/display/virtio_gpu.c','drivers/storage/bcm283x_sd.c',
-                'drivers/platform/rp1_msix.c','drivers/usb/pi5_usb_dt.c','kernel/core/usb_commands.c',
-                'drivers/usb/xhci_observe.c','drivers/usb/xhci_test_report.c','drivers/usb/pi5_xhci_test.c','drivers/usb/usb_descriptors.c',
-                'kernel/scheduler/tasks.c','kernel/scheduler/network_worker.c','kernel/scheduler/smp_lock.c','kernel/memory/pages.c','kernel/memory/smp_memory.c','drivers/storage/usb_bot.c','network/session.c',
-                'kernel/memory/map.c','drivers/storage/sdhci.c','drivers/storage/pi5_sd.c','drivers/storage/pi5_sd_probe.c',
-                'kernel/core/process_commands.c','kernel/process/user_heap.c','kernel/process/elf_app.c',
-                'kernel/memory/mmu_tables.c','kernel/memory/heap.c',
-                'kernel/memory/page_commands.c','kernel/memory/heap_commands.c','drivers/storage/brcm_scan.c','drivers/storage/brcm_firmware.c',
-                'drivers/storage/sdio.c','drivers/platform/rp1_eth.c','drivers/platform/rp1_eth_loop.c','drivers/storage/brcm_sdio.c',
-                'drivers/storage/brcm_auth.c','drivers/storage/brcm_auth_probe.c','drivers/storage/brcm_join_probe.c','drivers/storage/brcm_sae_probe.c',
-                'arch/aarch64/mmu/runtime.c','drivers/random/pi5_rng200.c','drivers/reset/reset_dt.c','drivers/reset/watchdog.c','drivers/storage/wifi_target.c','drivers/storage/brcm_chip.c',
-                'drivers/gpio/pl061.c','drivers/gpio/rp1_bus.c','drivers/uart/bt_hci.c','drivers/storage/nvme_core.c',
-                'network/dns.c','kernel/process/app_env.c','kernel/process/app_profile.c','drivers/storage/pi5_wifi_power.c',
-                'lib/wpa_probe.c','lib/wpa_kde.c','lib/wpa_rsn.c','lib/aes_selftest.c','lib/p256_selftest.c','lib/sae_session_selftest.c',
-                'lib/sae_h2e_selftest.c','lib/wpa_retry_selftest.c','lib/wpa_keys_selftest.c','drivers/storage/block.c','kernel/interrupts/exception.c',
-                'kernel/core/fs_commands.c','kernel/core/file_commands.c','kernel/memory/fdt_memory.c','network/dhcp.c',
-                'filesystem/persist.c','kernel/process/process.c','kernel/process/lifecycle.c','kernel/process/image.c','kernel/process/services.c','kernel/process/vm.c',
-                'kernel/process/ipc.c','kernel/process/signal.c','kernel/process/sched_broker.c','kernel/process/terminal.c',
-                'kernel/process/fd.c','drivers/usb/xhci_enumerate.c','drivers/usb/xhci_test.c',
-                'arch/aarch64/boot/cpu_commands.c','kernel/core/cpu_topology.c','arch/aarch64/boot/smp.c') -or
-                ($Target -eq 'rpi5' -and $source -in @(
-                'network/ethernet_ipv4.c','drivers/platform/pi5_pcie.c','kernel/core/pcie_commands.c',
-                'drivers/storage/brcm_prepare.c','drivers/storage/brcm_start.c',
-                'drivers/storage/brcm_keys.c','drivers/random/rng200.c','kernel/core/console_input.c',
-                'kernel/core/wifi_files.c','kernel/process/app_args.c','network/netprobe_selftest.c',
-                'kernel/core/reboot.c','drivers/usb/pi5_dma.c','kernel/scheduler/policy.c','kernel/process/user_mmu.c',
-                'network/dhcp_selftest.c','lib/crypto.c','kernel/interrupts/irq_work.c','lib/aes.c','lib/sha256.c',
-                'kernel/core/package.c','lib/ecdsa.c','lib/sae_session.c'))) { @('-Os') } else { @() }
+            $optimize=if ($source -in $lists.SizeOptimized -or ($Target -eq 'rpi5' -and $source -in $lists.SizeOptimizedRpi5)) {
+                @('-Os')
+            } else { @() }
             if ($Target -eq 'rpi5' -and $source -eq 'kernel/interrupts/exception.c') {
                 $optimize=@($optimize)+@('-fno-tree-switch-conversion')
             }
@@ -273,9 +202,7 @@ try {
                 }
             }
             # Keep shared CPU paths on the Armv8.0 baseline for the A53 and A76 profiles.
-            $sourceCpu=if ($source -in @('arch/aarch64/boot/cpu_commands.c','arch/aarch64/boot/smp.c',
-                'arch/aarch64/mmu/runtime.c','kernel/scheduler/smp_lock.c','kernel/memory/heap.c',
-                'kernel/memory/pages.c','kernel/memory/smp_memory.c','drivers/uart/pl011.c')) { 'cortex-a53' } else { $cpu }
+            $sourceCpu=if ($source -in $lists.BaselineCpu) { 'cortex-a53' } else { $cpu }
             $seed=if ($Compiler -eq 'Gcc') { @("-frandom-seed=$source") } else { @() }
             $arguments=$common + $optimize + $seed + @("-mcpu=$sourceCpu",'-c',$source,'-o',$object)
             if ($Rebuild -or !(Test-ObjectCurrent $object ($arguments -join ' '))) {

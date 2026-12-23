@@ -47,7 +47,7 @@ GitHub `main` both pointed to `a2358ac`. The numbers count changed paths in
 the OS source directories and in the tests or test scripts, respectively.
 They show the scope of each diff. The implementation column includes work
 bundled into a commit beyond its subject. Hardware evidence can come from
-a later capture of that feature. [Development log](development-log.md) · [Pi proof index](../proofs/README.md)
+a later capture of that feature. [Development log](history/development-log.md) · [Pi proof index](../proofs/README.md)
 
 | Commit | Source / test paths | Implementation delivered | Verification and limits |
 | --- | ---: | --- | --- |
@@ -69,7 +69,7 @@ a later capture of that feature. [Development log](development-log.md) · [Pi pr
 | `a9d6797` | 26 / 7 | Bounded ELF loader, isolated EL0 mappings, timer-preempted users, checked console/time/file calls, validated local ELF installation. | Pi preemption, fault containment and local install. Three user process slots. [EL0 capture](../proofs/pi5-el0-applications-2026-11-13.txt) |
 | `f7d12e7` | 17 / 5 | User `ls`, `cat`, `pwd`, `echo`, `sleep`, quoted args, private cwd, metadata calls and scheduler idle/resume. | Pi tools and sleeping-process workflow. [Tools capture](../proofs/pi5-user-tools-2026-11-13.txt) |
 | `2b69127` | 22 / 3 | Interactive EL0 shell, binary copy/hash/sync, foreground child spawn/wait, file-stream redirection and process-owned cleanup. | Pi shell, child and stdio workflows. The initial storage version limited output files to 4 KiB. [Shell programs](shell-programs.md) · [Streams capture](../proofs/pi5-stdio-2026-11-14.txt) |
-| `62a6176` | 33 / 16 | Two-stage pipes, storage v2/v3, USB lifetime recovery, serial backup/restore, nested dirs, rename/stat, atomic publication and app update, plus `exec` and program lookup. | Pi pipes, v2 capacity, restore, v3 directories and exec lookup. The publication transcript leaves a specific overwrite check open. [Development log](development-log.md) · [Publication capture](../proofs/pi5-file-publication-2026-11-15.txt) |
+| `62a6176` | 33 / 16 | Two-stage pipes, storage v2/v3, USB lifetime recovery, serial backup/restore, nested dirs, rename/stat, atomic publication and app update, plus `exec` and program lookup. | Pi pipes, v2 capacity, restore, v3 directories and exec lookup. The publication transcript leaves a specific overwrite check open. [Development log](history/development-log.md) · [Publication capture](../proofs/pi5-file-publication-2026-11-15.txt) |
 | `0eda25b` | 10 / 3 | Process environments and configurable PATH/HOME inherited through spawn, pipelines and exec. | Pi variable and exec evidence. [Environment capture](../proofs/pi5-environment-exec-2026-11-15.txt) |
 | `9298a99` | 22 / 9 | Shell expansion and saved profiles, private dynamic pages, byte allocator, process snapshots and owned child poll/cancel. | Pi profile reload, allocator tests and process-control demo. [Private pages](user-memory.md) · [Process capture](../proofs/pi5-process-control-2026-11-15.txt) |
 | `b82f199` | 13 / 9 | One background job in the shell, snapshot v4 with 16 nodes and 16 KiB files, mount-query syscall 43, `df`, larger ELF installation tests and explicit legacy backup conversion. | Pi base job control, v4 mount and `V4CHK`. QEMU verifies a larger installed ELF after reboot. That Pi retention test remains open. [Shell jobs](shell-jobs.md) · [v4 phase](data-v4.md) |

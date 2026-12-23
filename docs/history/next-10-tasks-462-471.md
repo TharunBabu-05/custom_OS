@@ -1,5 +1,7 @@
 # Tasks 462–471 — Kernel modularization, SMP scaling and architecture parity
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 This batch starts from ABI v1.1 (`2ca1398`). The RISC-V and x86-64
 runtime changes preserve the existing syscall numbers and boot interfaces.
 The remaining acceptance work is tracked explicitly below.

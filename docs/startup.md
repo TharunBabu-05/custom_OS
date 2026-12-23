@@ -14,7 +14,7 @@ For future releases, use the [Windows boot updater](boot-updates-tharun_verified
 1. Power off the Pi and connect the drive to Windows. Open the FAT volume
    containing `CONFIG.TXT`, `OUROS.IMG` and `SHELL.ELF`. Save the current
    `OUROS.IMG` and any existing `CMDLINE.TXT` to the PC for rollback.
-2. Extract the [locally built two-file update](../build/rpi5-header/OurOS-startup-boot-update.zip).
+2. Extract the locally built two-file update, `build/rpi5-header/OurOS-startup-boot-update.zip`.
    Copy `OUROS.IMG` and `CMDLINE.TXT` to the root of that FAT volume.
    The original v4 image shipped without `CMDLINE.TXT`. On that image,
    Windows will ask to replace `OUROS.IMG` and add `CMDLINE.TXT` as a new file.

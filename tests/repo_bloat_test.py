@@ -46,5 +46,43 @@ class RepoBloatTest(unittest.TestCase):
                 BLOAT["check_tracked_archives"]([], {record["path"]})
 
 
+    def test_retire_only_verified_uploads(self):
+        import io, json, subprocess
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            def git(*args):
+                subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+            git("init", "-q"); git("config", "user.email", "t@example.invalid"); git("config", "user.name", "T")
+            (root / "image_files").mkdir(); (root / "boards").mkdir(); (root / "docs").mkdir()
+            (root / "image_files/a.zip").write_bytes(b"archive-a")
+            (root / "image_files/b.zip").write_bytes(b"archive-b")
+            (root / "README.md").write_text("[A](image_files/a.zip) [B](image_files/b.zip)\n", encoding="utf-8")
+            (root / "docs/guide.md").write_text("[A](../image_files/a.zip)\n", encoding="utf-8")
+            (root / "boards/legacy-zip-allowlist.txt").write_text("image_files/a.zip\nimage_files/b.zip\n", encoding="utf-8")
+            git("add", "-A"); git("commit", "-q", "-m", "fixture")
+            allowlist = BLOAT["load_allowlist"](root / "boards/legacy-zip-allowlist.txt")
+            manifest = BLOAT["prepare_retirement"](root, allowlist)
+            (root / "boards/archive-retirement.json").write_text(json.dumps(manifest), encoding="utf-8")
+            uploads = {BLOAT["LEGACY_RELEASE"] + "/a.zip": b"archive-a"}
+            def fetch(url, timeout):
+                if url not in uploads:
+                    raise OSError("404")
+                return io.BytesIO(uploads[url])
+            retired, missing = BLOAT["retire_verified"](root, fetch=fetch)
+            self.assertEqual((retired, missing), (["image_files/a.zip"], ["image_files/b.zip"]))
+            tracked = subprocess.check_output(["git", "ls-files"], cwd=root, text=True).split()
+            self.assertNotIn("image_files/a.zip", tracked)
+            self.assertTrue((root / "image_files/a.zip").is_file())
+            self.assertEqual(BLOAT["load_allowlist"](root / "boards/legacy-zip-allowlist.txt"), {"image_files/b.zip"})
+            url = BLOAT["LEGACY_RELEASE"] + "/a.zip"
+            self.assertEqual((root / "README.md").read_text(encoding="utf-8"), f"[A]({url}) [B](image_files/b.zip)\n")
+            self.assertEqual((root / "docs/guide.md").read_text(encoding="utf-8"), f"[A]({url})\n")
+            saved = json.loads((root / "boards/archive-retirement.json").read_text(encoding="utf-8"))
+            BLOAT["check_retirement"](root, {"image_files/b.zip"}, saved)
+            uploads[BLOAT["LEGACY_RELEASE"] + "/b.zip"] = b"tampered"
+            with self.assertRaisesRegex(ValueError, "differs from the tracked archive"):
+                BLOAT["retire_verified"](root, fetch=fetch)
+
+
 if __name__ == "__main__":
     unittest.main()

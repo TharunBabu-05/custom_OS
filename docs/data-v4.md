@@ -20,7 +20,7 @@ Use the [Windows boot updater](boot-updates-tharun_verified.md) to apply current
 application builds on the supported header boot volume.
 
 For an existing Pi 5 header-console installation, the
-[boot-file update ZIP](../build/apps/OurOS-data-v4-boot-update.zip) updates
+boot-file update ZIP (`build/apps/OurOS-data-v4-boot-update.zip`, produced by a local build) updates
 `OUROS.IMG`, the sample/test ELFs and `LARGE.BIN`. It includes a manifest,
 hashes and copying instructions. Power off, back up the boot files on the PC,
 check the previous kernel hash in its instructions, copy those files onto the

@@ -1,399 +1,484 @@
 #include "process_internal.h"
 
-static bool reclaim_page(struct process *requester,uint64_t address,bool global);
+static bool reclaim_page(struct process *requester, uint64_t address, bool global);
 
 static bool oom_reap(struct process *requester);
 
-static bool vm_fault_in(struct process *p,uint64_t first,uint64_t last);
-static unsigned proc_vm_low=24,proc_vm_high=32;
-static uint64_t proc_vm_pressure_events,proc_vm_evictions;
+static bool vm_fault_in(struct process *p, uint64_t first, uint64_t last);
+static unsigned proc_vm_low = 24, proc_vm_high = 32;
+static uint64_t proc_vm_pressure_events, proc_vm_evictions;
 static bool proc_vm_reclaiming;
 
-static void group_pressure(struct resource_group *g,unsigned kind,unsigned pages)
+static void group_pressure(struct resource_group *g, unsigned kind, unsigned pages)
 {
-    struct uos_cgroup_pressure_info *info=&g->pressure;
-    uint64_t sequence=++info->sequence;
-    info->events[(sequence-1)%UOS_PRESSURE_HISTORY]=(struct uos_pressure_event){
-        sequence,proc_ticks_us(timer_ticks(),timer_frequency()),kind,pages};
-    if (kind==UOS_PRESSURE_WATERMARK) { ++info->pressure; }
-    else if (kind==UOS_PRESSURE_LOCAL) { ++info->local_reclaims; }
-    else if (kind==UOS_PRESSURE_GLOBAL) { info->global_reclaims+=pages; }
-    else { ++info->quota_refusals; }
+    struct uos_cgroup_pressure_info *info = &g->pressure;
+    uint64_t sequence = ++info->sequence;
+    info->events[(sequence - 1) % UOS_PRESSURE_HISTORY] =
+        (struct uos_pressure_event){sequence, proc_ticks_us(timer_ticks(), timer_frequency()), kind, pages};
+    if (kind == UOS_PRESSURE_WATERMARK) {
+        ++info->pressure;
+    } else if (kind == UOS_PRESSURE_LOCAL) {
+        ++info->local_reclaims;
+    } else if (kind == UOS_PRESSURE_GLOBAL) {
+        info->global_reclaims += pages;
+    } else {
+        ++info->quota_refusals;
+    }
 }
 
 static struct page_budget *process_budget(const struct process *p)
-{ return p->slot<SERVICE_SLOT_BASE ? &proc_foreground_budget : &proc_service_budget; }
+{ return p->slot < SERVICE_SLOT_BASE ? &proc_foreground_budget : &proc_service_budget; }
 
-bool proc_resize_charge(struct process *p,unsigned pages)
+bool proc_resize_charge(struct process *p, unsigned pages)
 {
-    unsigned old=p->page_charge;
-    if (p->page_limit && pages>p->page_limit && pages>old) { return false; }
-    for (struct resource_group *g=p->group;g;g=g->parent) {
-        if (!page_budget_allows(&g->memory,old,pages)) {
-            if (g->memory.refused!=UINT64_MAX) { ++g->memory.refused; }
-            group_pressure(g,UOS_PRESSURE_QUOTA,pages>old ? pages-old : 0);
-            if (p->group!=g) { group_pressure(p->group,UOS_PRESSURE_QUOTA,pages>old ? pages-old : 0); }
+    unsigned old = p->page_charge;
+    if (p->page_limit && pages > p->page_limit && pages > old) { return false; }
+    for (struct resource_group *g = p->group; g; g = g->parent) {
+        if (!page_budget_allows(&g->memory, old, pages)) {
+            if (g->memory.refused != UINT64_MAX) { ++g->memory.refused; }
+            group_pressure(g, UOS_PRESSURE_QUOTA, pages > old ? pages - old : 0);
+            if (p->group != g) { group_pressure(p->group, UOS_PRESSURE_QUOTA, pages > old ? pages - old : 0); }
             return false;
         }
     }
-    if (!page_budget_resize(process_budget(p),&p->page_charge,pages)) { return false; }
-    for (struct resource_group *g=p->group;g;g=g->parent) {
-        unsigned charge=old;
-        (void)page_budget_resize(&g->memory,&charge,pages);
+    if (!page_budget_resize(process_budget(p), &p->page_charge, pages)) { return false; }
+    for (struct resource_group *g = p->group; g; g = g->parent) {
+        unsigned charge = old;
+        (void)page_budget_resize(&g->memory, &charge, pages);
     }
     return true;
 }
 
 /* Charge resident and swapped mappings so eviction cannot bypass quotas. */
-unsigned proc_image_charge(unsigned pages,const struct user_tables *tables,const struct user_vm_space *vm)
-{ return PROCESS_CONTEXT_PAGES+pages+2+tables->count+vm->resident+vm->swapped+vm->table_pages; }
+unsigned proc_image_charge(unsigned pages, const struct user_tables *tables, const struct user_vm_space *vm)
+{ return PROCESS_CONTEXT_PAGES + pages + 2 + tables->count + vm->resident + vm->swapped + vm->table_pages; }
 
-bool proc_charge_image(struct process *p,unsigned pages,const struct user_tables *tables)
-{
-    return proc_resize_charge(p,proc_image_charge(pages,tables,&p->vm)+p->io_page_charge);
-}
+bool proc_charge_image(struct process *p, unsigned pages, const struct user_tables *tables)
+{ return proc_resize_charge(p, proc_image_charge(pages, tables, &p->vm) + p->io_page_charge); }
 
-static bool belongs_to(const struct process *p,const struct resource_group *group)
+static bool belongs_to(const struct process *p, const struct resource_group *group)
 {
-    const struct resource_group *branch=p->group;
-    while (branch && branch!=group) { branch=branch->parent; }
-    return group ? branch!=NULL : p->group==NULL;
+    const struct resource_group *branch = p->group;
+    while (branch && branch != group) { branch = branch->parent; }
+    return group ? branch != NULL : p->group == NULL;
 }
 
 /* The syscall broker has quiesced every worker before walking address spaces. */
-void proc_group_vm_info(const struct resource_group *group,struct uos_cgroup_vm_info *info)
+void proc_group_vm_info(const struct resource_group *group, struct uos_cgroup_vm_info *info)
 {
-    *info=(struct uos_cgroup_vm_info){.charged=group->memory.used,
-        .pinned=group->io.pinned_pages,.reclaimed=group->reclaimed};
-    for (const struct process *p=proc_tasks;p;p=p->next) {
-        if (p->thread_stack || !belongs_to(p,group)) { continue; }
-        info->resident+=p->vm.resident;
-        info->swapped+=p->vm.swapped;
-        info->unique+=user_vm_mark_owned(&p->vm,true)-p->vm.table_pages;
+    *info = (struct uos_cgroup_vm_info){
+        .charged = group->memory.used, .pinned = group->io.pinned_pages, .reclaimed = group->reclaimed};
+    for (const struct process *p = proc_tasks; p; p = p->next) {
+        if (p->thread_stack || !belongs_to(p, group)) { continue; }
+        info->resident += p->vm.resident;
+        info->swapped += p->vm.swapped;
+        info->unique += user_vm_mark_owned(&p->vm, true) - p->vm.table_pages;
     }
-    for (const struct process *p=proc_tasks;p;p=p->next) {
-        if (!p->thread_stack && belongs_to(p,group)) { (void)user_vm_mark_owned(&p->vm,false); }
+    for (const struct process *p = proc_tasks; p; p = p->next) {
+        if (!p->thread_stack && belongs_to(p, group)) { (void)user_vm_mark_owned(&p->vm, false); }
     }
-    info->mappings=info->resident+info->swapped;
+    info->mappings = info->resident + info->swapped;
 }
 
 static unsigned available_budget(const struct process *p)
 {
-    const struct page_budget *budget=process_budget(p);
-    unsigned available=page_budget_remaining(budget);
+    const struct page_budget *budget = process_budget(p);
+    unsigned available = page_budget_remaining(budget);
     if (p->page_limit) {
-        unsigned remaining=p->page_charge>=p->page_limit ? 0 : p->page_limit-p->page_charge;
-        if (remaining<available) { available=remaining; }
+        unsigned remaining = p->page_charge >= p->page_limit ? 0 : p->page_limit - p->page_charge;
+        if (remaining < available) { available = remaining; }
     }
-    for (const struct resource_group *g=p->group;g;g=g->parent) {
-        unsigned remaining=page_budget_remaining(&g->memory);
-        if (remaining<available) { available=remaining; }
+    for (const struct resource_group *g = p->group; g; g = g->parent) {
+        unsigned remaining = page_budget_remaining(&g->memory);
+        if (remaining < available) { available = remaining; }
     }
     return available;
 }
 
-bool process_translation(const struct process *p,uint64_t va,struct user_translation *out)
+bool process_translation(const struct process *p, uint64_t va, struct user_translation *out)
 {
-    const struct process *space=p->thread_stack ? proc_task_at(p->parent) : p;
-    return user_mmap_address(va) ? user_vm_lookup(&space->vm,va,out) : user_mmu_lookup(&space->tables,va,out);
+    const struct process *space = p->thread_stack ? proc_task_at(p->parent) : p;
+    return user_mmap_address(va) ? user_vm_lookup(&space->vm, va, out) : user_mmu_lookup(&space->tables, va, out);
 }
 
-const struct legacy_elf *proc_legacy_elf_at(const struct process *p,uint64_t page)
+const struct legacy_elf *proc_legacy_elf_at(const struct process *p, uint64_t page)
 {
-    for (const struct legacy_elf *s=p->lazy_elf;s;s=s->next) {
-        if (page>=s->segment.vaddr && page-s->segment.vaddr<s->segment.memsz) { return s; }
+    for (const struct legacy_elf *s = p->lazy_elf; s; s = s->next) {
+        if (page >= s->segment.vaddr && page - s->segment.vaddr < s->segment.memsz) { return s; }
     }
     return NULL;
 }
 
-bool proc_image_executable(const struct process *p,uint64_t address)
+bool proc_image_executable(const struct process *p, uint64_t address)
 {
-    const struct legacy_elf *s=proc_legacy_elf_at(p,address&~(PAGE_SIZE-1));
-    return (s && (s->segment.flags&APP_PF_X)) || user_vm_executable(&p->vm,address);
+    const struct legacy_elf *s = proc_legacy_elf_at(p, address & ~(PAGE_SIZE - 1));
+    return (s && (s->segment.flags & APP_PF_X)) || user_vm_executable(&p->vm, address);
 }
 
-enum user_vm_fault_result proc_general_fault(struct process *p,uint64_t va,bool write,bool reclaim)
+enum user_vm_fault_result proc_general_fault(struct process *p, uint64_t va, bool write, bool reclaim)
 {
-    struct process *space=proc_address_space(p);
-    if (reclaim && page_swap_available() && user_vm_new_anon_page(&space->vm,va,write)) {
-        uint64_t free=pages_stats().free_pages;
-        if (free<proc_vm_low) { proc_vm_reclaiming=true; }
-        else if (free>=proc_vm_high) { proc_vm_reclaiming=false; }
+    struct process *space = proc_address_space(p);
+    if (reclaim && page_swap_available() && user_vm_new_anon_page(&space->vm, va, write)) {
+        uint64_t free = pages_stats().free_pages;
+        if (free < proc_vm_low) {
+            proc_vm_reclaiming = true;
+        } else if (free >= proc_vm_high) {
+            proc_vm_reclaiming = false;
+        }
         if (proc_vm_reclaiming) {
             ++proc_vm_pressure_events;
-            for (struct resource_group *g=space->group;g;g=g->parent) {
-                group_pressure(g,UOS_PRESSURE_WATERMARK,0);
+            for (struct resource_group *g = space->group; g; g = g->parent) {
+                group_pressure(g, UOS_PRESSURE_WATERMARK, 0);
             }
             /* Bound proactive work on this fault. Subsequent faults continue
              * reclaiming while memory stays under the pressure watermark. */
-            (void)reclaim_page(space,va,false);
+            (void)reclaim_page(space, va, false);
         }
     }
-    unsigned budget=available_budget(space);
-    enum user_vm_fault_result result=user_vm_fault_accounted(&space->vm,space->tables.root.entries,space->asid,va,write,budget);
-    while (result==USER_VM_FAULT_NO_PAGES && reclaim &&
-           (reclaim_page(space,va,false) || reclaim_page(space,va,true))) {
-        budget=available_budget(space);
-        result=user_vm_fault_accounted(&space->vm,space->tables.root.entries,space->asid,va,write,budget);
+    unsigned budget = available_budget(space);
+    enum user_vm_fault_result result =
+        user_vm_fault_accounted(&space->vm, space->tables.root.entries, space->asid, va, write, budget);
+    while (result == USER_VM_FAULT_NO_PAGES && reclaim &&
+           (reclaim_page(space, va, false) || reclaim_page(space, va, true))) {
+        budget = available_budget(space);
+        result = user_vm_fault_accounted(&space->vm, space->tables.root.entries, space->asid, va, write, budget);
     }
-    if (result==USER_VM_FAULT_NO_PAGES && reclaim && oom_reap(p)) {
-        budget=available_budget(space);
-        result=user_vm_fault_accounted(&space->vm,space->tables.root.entries,space->asid,va,write,budget);
+    if (result == USER_VM_FAULT_NO_PAGES && reclaim && oom_reap(p)) {
+        budget = available_budget(space);
+        result = user_vm_fault_accounted(&space->vm, space->tables.root.entries, space->asid, va, write, budget);
     }
-    if (result==USER_VM_FAULT_QUOTA) {
-        bool group_limited=false;
-        for (struct resource_group *g=space->group;g;g=g->parent) {
-            if (page_budget_remaining(&g->memory)==budget) {
-                if (g->memory.refused!=UINT64_MAX) { ++g->memory.refused; }
-                group_pressure(g,UOS_PRESSURE_QUOTA,0);
-                group_limited=true;
+    if (result == USER_VM_FAULT_QUOTA) {
+        bool group_limited = false;
+        for (struct resource_group *g = space->group; g; g = g->parent) {
+            if (page_budget_remaining(&g->memory) == budget) {
+                if (g->memory.refused != UINT64_MAX) { ++g->memory.refused; }
+                group_pressure(g, UOS_PRESSURE_QUOTA, 0);
+                group_limited = true;
             }
         }
-        if (group_limited && page_budget_remaining(&space->group->memory)!=budget) {
-            group_pressure(space->group,UOS_PRESSURE_QUOTA,0);
+        if (group_limited && page_budget_remaining(&space->group->memory) != budget) {
+            group_pressure(space->group, UOS_PRESSURE_QUOTA, 0);
         }
         return USER_VM_FAULT_DENIED;
     }
-    if (result==USER_VM_FAULT_NO_PAGES && reclaim) { ++proc_oom.unresolved; }
-    if (result==USER_VM_FAULT_OK && !proc_charge_image(space,space->map_count,&space->tables)) { return USER_VM_FAULT_DENIED; }
+    if (result == USER_VM_FAULT_NO_PAGES && reclaim) { ++proc_oom.unresolved; }
+    if (result == USER_VM_FAULT_OK && !proc_charge_image(space, space->map_count, &space->tables)) {
+        return USER_VM_FAULT_DENIED;
+    }
     return result;
 }
 
-bool proc_stack_pending(const struct process *p,uint64_t address,unsigned allowance)
+bool proc_stack_pending(const struct process *p, uint64_t address, unsigned allowance)
 {
-    uint64_t low=p->stack_top-USER_STACK_PAGES*PAGE_SIZE;
-    return !p->thread_stack && p->sp>=low && p->sp<=p->stack_top && !(p->sp&15) &&
-        address>=low && address<p->stack_low &&
-        (address>=p->sp || p->sp-address<=allowance);
+    uint64_t low = p->stack_top - USER_STACK_PAGES * PAGE_SIZE;
+    return !p->thread_stack && p->sp >= low && p->sp <= p->stack_top && !(p->sp & 15) && address >= low &&
+        address < p->stack_low && (address >= p->sp || p->sp - address <= allowance);
 }
 
-bool proc_user_range(struct process *p,uint64_t address,size_t bytes,bool write)
+bool proc_user_range(struct process *p, uint64_t address, size_t bytes, bool write)
 {
-    if (!bytes) { return true; }if (address>=1ULL<<39 || bytes>(1ULL<<39)-address) { return false; }
-    struct process *space=proc_address_space(p);
-    uint64_t first=address&~4095ULL,last=(address+bytes-1)&~4095ULL;
-    bool missing=false,cow=false,general=false;
-    uint64_t stack_page=0;
-    for (uint64_t va=first;va<=last;va+=4096) {
+    if (!bytes) { return true; }
+    if (address >= 1ULL << 39 || bytes > (1ULL << 39) - address) { return false; }
+    struct process *space = proc_address_space(p);
+    uint64_t first = address & ~4095ULL, last = (address + bytes - 1) & ~4095ULL;
+    bool missing = false, cow = false, general = false;
+    uint64_t stack_page = 0;
+    for (uint64_t va = first; va <= last; va += 4096) {
         if (user_mmap_address(va)) {
-            if (!user_vm_access(&space->vm,va,write)) { return false; }
-            general=true;
+            if (!user_vm_access(&space->vm, va, write)) { return false; }
+            general = true;
             continue;
         }
         struct user_translation t;
-        if (user_mmu_lookup(&space->tables,va,&t)) {
-            if (write && t.kind!=USER_PAGE_RW) {
-                if (!proc_cow_present(space,va,&t)) { return false; }
-                cow=true;
+        if (user_mmu_lookup(&space->tables, va, &t)) {
+            if (write && t.kind != USER_PAGE_RW) {
+                if (!proc_cow_present(space, va, &t)) { return false; }
+                cow = true;
             }
-        } else if (proc_stack_pending(p,va==first ? address : va,0)) {
-            if (!stack_page) { stack_page=va; }
+        } else if (proc_stack_pending(p, va == first ? address : va, 0)) {
+            if (!stack_page) { stack_page = va; }
         } else {
-            const struct legacy_elf *segment=proc_legacy_elf_at(space,va);
+            const struct legacy_elf *segment = proc_legacy_elf_at(space, va);
             if (segment) {
-                if (write && !(segment->segment.flags&APP_PF_W)) { return false; }
+                if (write && !(segment->segment.flags & APP_PF_W)) { return false; }
                 continue;
             }
-            const struct vm_region *region=proc_vm_demand_at(space,va);
-            if (!region || (write && !(region->live_rights&UOS_WRITE))) { return false; }
-            missing=true;
+            const struct vm_region *region = proc_vm_demand_at(space, va);
+            if (!region || (write && !(region->live_rights & UOS_WRITE))) { return false; }
+            missing = true;
         }
     }
-    if (stack_page && !proc_stack_grow(p,stack_page)) { return false; }
-    if (missing && !vm_fault_in(space,first,last)) { return false; }
-    for (uint64_t va=first;space->lazy_elf && va<=last;va+=PAGE_SIZE) {
-        if (proc_legacy_elf_at(space,va) && !user_mmu_lookup(&space->tables,va,&(struct user_translation){0}) &&
-            !proc_legacy_elf_fault(space,va,write)) { return false; }
+    if (stack_page && !proc_stack_grow(p, stack_page)) { return false; }
+    if (missing && !vm_fault_in(space, first, last)) { return false; }
+    for (uint64_t va = first; space->lazy_elf && va <= last; va += PAGE_SIZE) {
+        if (proc_legacy_elf_at(space, va) && !user_mmu_lookup(&space->tables, va, &(struct user_translation){0}) &&
+            !proc_legacy_elf_fault(space, va, write)) {
+            return false;
+        }
     }
-    for (uint64_t va=first;general && va<=last;va+=PAGE_SIZE) {
+    for (uint64_t va = first; general && va <= last; va += PAGE_SIZE) {
         if (!user_mmap_address(va)) { continue; }
         struct user_translation t;
-        if ((!user_vm_lookup(&space->vm,va,&t) || (write && t.kind!=USER_PAGE_RW)) &&
-            proc_general_fault(p,va,write,false)!=USER_VM_FAULT_OK) { return false; }
-        user_vm_touch(&space->vm,space->asid,va);
+        if ((!user_vm_lookup(&space->vm, va, &t) || (write && t.kind != USER_PAGE_RW)) &&
+            proc_general_fault(p, va, write, false) != USER_VM_FAULT_OK) {
+            return false;
+        }
+        user_vm_touch(&space->vm, space->asid, va);
     }
-    return !cow || proc_cow_write(space,first,last);
+    return !cow || proc_cow_write(space, first, last);
 }
 
 static bool copy_fault_pending;
 static unsigned copy_fault_slot;
 static uint64_t copy_faults;
 
-bool proc_user_copy(const struct process *p,uint64_t address,void *buffer,size_t bytes,bool to_user)
+bool proc_user_copy(const struct process *p, uint64_t address, void *buffer, size_t bytes, bool to_user)
 {
-    unsigned char *b=buffer;
+    unsigned char *b = buffer;
     while (bytes) {
         struct user_translation t;
-        if (!process_translation(p,address,&t)) {
+        if (!process_translation(p, address, &t)) {
             /* Never hand the syscall stale kernel stack bytes as user data. */
-            if (!to_user) { proc_zero(b,bytes); }
-            if (!copy_fault_pending) { copy_fault_pending=true;copy_fault_slot=p->slot; }
+            if (!to_user) { proc_zero(b, bytes); }
+            if (!copy_fault_pending) {
+                copy_fault_pending = true;
+                copy_fault_slot = p->slot;
+            }
             ++copy_faults;
             return false;
         }
-        size_t n=4096-(size_t)(address&4095);if (n>bytes) { n=bytes; }
-        if (to_user) { proc_copy((void *)(uintptr_t)t.physical,b,n); }else { proc_copy(b,(const void *)(uintptr_t)t.physical,n); }
-        address+=n;b+=n;bytes-=n;
+        size_t n = 4096 - (size_t)(address & 4095);
+        if (n > bytes) { n = bytes; }
+        if (to_user) {
+            proc_copy((void *)(uintptr_t)t.physical, b, n);
+        } else {
+            proc_copy(b, (const void *)(uintptr_t)t.physical, n);
+        }
+        address += n;
+        b += n;
+        bytes -= n;
     }
     return true;
 }
 
-bool proc_settle_copy_fault(struct exception_frame *f,bool handled)
+bool proc_settle_copy_fault(struct exception_frame *f, bool handled)
 {
     if (!copy_fault_pending) { return handled; }
-    copy_fault_pending=false;
-    struct process *victim=proc_task_at(copy_fault_slot);
+    copy_fault_pending = false;
+    struct process *victim = proc_task_at(copy_fault_slot);
     if (!victim) { return handled; }
-    console_write("Kernel user-copy check failed; stopping pid ");console_u64(process_pid(victim));
-    console_write(" faults=");console_u64(copy_faults);console_write("\n");
+    console_write("Kernel user-copy check failed; stopping pid ");
+    console_u64(process_pid(victim));
+    console_write(" faults=");
+    console_u64(copy_faults);
+    console_write("\n");
     if (proc_live(victim)) {
-        proc_stop_process(victim,FAULTED,125,0);
+        proc_stop_process(victim, FAULTED, 125, 0);
         proc_close_process_files(victim->owner);
     }
     /* The exception would resume the stopped process: pick another one. */
-    if (handled && !(f->spsr&15) && proc_current==copy_fault_slot) { return proc_schedule(f,false); }
+    if (handled && !(f->spsr & 15) && proc_current == copy_fault_slot) { return proc_schedule(f, false); }
     return handled;
 }
 
-static bool allocate_backing(struct process *p,uint64_t *physical)
+static bool allocate_backing(struct process *p, uint64_t *physical)
 {
-    struct memory_range pool=page_pool_range(PAGE_POOL_USER);
-    if (!(pool.size ? page_pool_alloc(PAGE_POOL_USER,1,pool,physical) : page_alloc(physical))) { return false; }
+    struct memory_range pool = page_pool_range(PAGE_POOL_USER);
+    if (!(pool.size ? page_pool_alloc(PAGE_POOL_USER, 1, pool, physical) : page_alloc(physical))) { return false; }
     if (!mmu_user_page(*physical)) {
-        if (!page_free(*physical)) { p->heap.failed=true;proc_child_cleanup_failed=true; }
+        if (!page_free(*physical)) {
+            p->heap.failed = true;
+            proc_child_cleanup_failed = true;
+        }
         return false;
     }
-    (void)page_zero(*physical);return true;
+    (void)page_zero(*physical);
+    return true;
 }
 
-bool proc_allocate(struct process *p,uint64_t va,enum user_page_kind kind)
+bool proc_allocate(struct process *p, uint64_t va, enum user_page_kind kind)
 {
-    if (p->map_count==USER_MAPPING_LIMIT) { return false; }uint64_t physical;
-    if (!allocate_backing(p,&physical)) { return false; }
-    p->maps[p->map_count++]=(struct user_mapping){va,physical,kind};return true;
+    if (p->map_count == USER_MAPPING_LIMIT) { return false; }
+    uint64_t physical;
+    if (!allocate_backing(p, &physical)) { return false; }
+    p->maps[p->map_count++] = (struct user_mapping){va, physical, kind};
+    return true;
 }
 
-static bool same_elf_bytes(const unsigned char *disk,uint64_t physical,size_t bytes)
+static bool same_elf_bytes(const unsigned char *disk, uint64_t physical, size_t bytes)
 {
-    const unsigned char *resident=(const void *)(uintptr_t)physical;
-    for (size_t i=0;i<bytes;++i) { if (disk[i]!=resident[i]) { return false; } }
+    const unsigned char *resident = (const void *)(uintptr_t)physical;
+    for (size_t i = 0; i < bytes; ++i) {
+        if (disk[i] != resident[i]) { return false; }
+    }
     return true;
 }
 
 unsigned proc_shared_elf_slot(const struct user_mapping *map)
 {
-    if ((map->kind==USER_PAGE_RO || map->kind==USER_PAGE_RX) &&
-        map->virtual_address<USER_VA_BASE+USER_IMAGE_PAGES*PAGE_SIZE) {
-        for (unsigned i=0;i<ELF_SHARED_LIMIT;++i) {
-            const struct shared_elf_page *entry=&proc_shared_elf[i];
-            if (entry->refs && entry->map.physical==map->physical && entry->map.virtual_address==map->virtual_address &&
-                entry->map.kind==map->kind) { return i; }
+    if ((map->kind == USER_PAGE_RO || map->kind == USER_PAGE_RX) &&
+        map->virtual_address < USER_VA_BASE + USER_IMAGE_PAGES * PAGE_SIZE) {
+        for (unsigned i = 0; i < ELF_SHARED_LIMIT; ++i) {
+            const struct shared_elf_page *entry = &proc_shared_elf[i];
+            if (entry->refs && entry->map.physical == map->physical &&
+                entry->map.virtual_address == map->virtual_address && entry->map.kind == map->kind) {
+                return i;
+            }
         }
     }
     return ELF_SHARED_LIMIT;
 }
 
-bool proc_cow_present(const struct process *p,uint64_t va,const struct user_translation *translation)
+bool proc_cow_present(const struct process *p, uint64_t va, const struct user_translation *translation)
 {
-    if (translation->kind==USER_PAGE_COW) { return true; }
-    if (translation->kind!=USER_PAGE_RO) { return false; }
+    if (translation->kind == USER_PAGE_COW) { return true; }
+    if (translation->kind != USER_PAGE_RO) { return false; }
     /* In the image arena COW and immutable data have identical EL0 PTEs.
      * The process map records which read-only PTE may be promoted. */
-    for (unsigned i=0;i<p->map_count;++i) {
-        if (p->maps[i].virtual_address==va && p->maps[i].kind==USER_PAGE_COW) { return true; }
+    for (unsigned i = 0; i < p->map_count; ++i) {
+        if (p->maps[i].virtual_address == va && p->maps[i].kind == USER_PAGE_COW) { return true; }
     }
-    const struct user_mapping map={va,translation->physical,USER_PAGE_RO};
-    unsigned slot=proc_shared_elf_slot(&map);
-    return slot<ELF_SHARED_LIMIT && proc_shared_elf[slot].cow;
+    const struct user_mapping map = {va, translation->physical, USER_PAGE_RO};
+    unsigned slot = proc_shared_elf_slot(&map);
+    return slot < ELF_SHARED_LIMIT && proc_shared_elf[slot].cow;
 }
 
 bool proc_retain_mapping(const struct user_mapping *map)
 {
-    unsigned slot=proc_shared_elf_slot(map);
-    if (slot==ELF_SHARED_LIMIT) { return page_retain(map->physical); }
+    unsigned slot = proc_shared_elf_slot(map);
+    if (slot == ELF_SHARED_LIMIT) { return page_retain(map->physical); }
     ++proc_shared_elf[slot].refs;
     if (!proc_shared_elf[slot].cow) {
         ++proc_elf_saved;
-        if (proc_elf_saved>proc_elf_peak_saved) { proc_elf_peak_saved=proc_elf_saved; }
+        if (proc_elf_saved > proc_elf_peak_saved) { proc_elf_peak_saved = proc_elf_saved; }
     }
     return true;
 }
 
 static bool release_mapping(const struct user_mapping *map)
 {
-    unsigned slot=proc_shared_elf_slot(map);
-    if (slot<ELF_SHARED_LIMIT && --proc_shared_elf[slot].refs) {
+    unsigned slot = proc_shared_elf_slot(map);
+    if (slot < ELF_SHARED_LIMIT && --proc_shared_elf[slot].refs) {
         if (!proc_shared_elf[slot].cow) { --proc_elf_saved; }
         return true;
     }
     return page_release_user(map->physical);
 }
 
-bool proc_load_elf_page(struct process *p,uint64_t va,enum user_page_kind kind,
-                          const unsigned char *data,unsigned bytes,bool allow_sharing)
+bool proc_load_elf_page(
+    struct process *p, uint64_t va, enum user_page_kind kind, const unsigned char *data, unsigned bytes,
+    bool allow_sharing)
 {
-    if (p->map_count==USER_MAPPING_LIMIT) { return false; }
-    struct shared_elf_page *empty=NULL;
-    bool cow=kind==USER_PAGE_RW;
-    enum user_page_kind shared_kind=cow ? USER_PAGE_RO : kind;
+    if (p->map_count == USER_MAPPING_LIMIT) { return false; }
+    struct shared_elf_page *empty = NULL;
+    bool cow = kind == USER_PAGE_RW;
+    enum user_page_kind shared_kind = cow ? USER_PAGE_RO : kind;
     if (allow_sharing) {
-        for (unsigned i=0;i<ELF_SHARED_LIMIT;++i) {
-            struct shared_elf_page *entry=&proc_shared_elf[i];
-            if (!entry->refs) { if (!empty) { empty=entry; }continue; }
-            if (entry->map.virtual_address!=va || entry->map.kind!=shared_kind || entry->cow!=cow || entry->bytes!=bytes ||
-                !same_elf_bytes(data,entry->map.physical,bytes)) { continue; }
+        for (unsigned i = 0; i < ELF_SHARED_LIMIT; ++i) {
+            struct shared_elf_page *entry = &proc_shared_elf[i];
+            if (!entry->refs) {
+                if (!empty) { empty = entry; }
+                continue;
+            }
+            if (entry->map.virtual_address != va || entry->map.kind != shared_kind || entry->cow != cow ||
+                entry->bytes != bytes || !same_elf_bytes(data, entry->map.physical, bytes)) {
+                continue;
+            }
             /* Bytes beyond the file segment were zeroed on allocation. */
-            p->maps[p->map_count++]=entry->map;
+            p->maps[p->map_count++] = entry->map;
             ++entry->refs;
             if (!cow) {
-                ++proc_elf_reuses;++proc_elf_saved;
-                if (proc_elf_saved>proc_elf_peak_saved) { proc_elf_peak_saved=proc_elf_saved; }
+                ++proc_elf_reuses;
+                ++proc_elf_saved;
+                if (proc_elf_saved > proc_elf_peak_saved) { proc_elf_peak_saved = proc_elf_saved; }
             }
             return true;
         }
     }
-    if (!proc_allocate(p,va,empty ? shared_kind : kind)) { return false; }
-    const struct user_mapping *map=&p->maps[p->map_count-1];
-    proc_copy((void *)(uintptr_t)map->physical,data,bytes);
-    if (kind==USER_PAGE_RX) { mmu_clean_user_code(map->physical); }
-    if (empty) { *empty=(struct shared_elf_page){.map=*map,.bytes=bytes,.refs=1,.cow=cow}; }
-    else if (allow_sharing) { ++proc_elf_private_fallbacks; }
+    if (!proc_allocate(p, va, empty ? shared_kind : kind)) { return false; }
+    const struct user_mapping *map = &p->maps[p->map_count - 1];
+    proc_copy((void *)(uintptr_t)map->physical, data, bytes);
+    if (kind == USER_PAGE_RX) { mmu_clean_user_code(map->physical); }
+    if (empty) {
+        *empty = (struct shared_elf_page){.map = *map, .bytes = bytes, .refs = 1, .cow = cow};
+    } else if (allow_sharing) {
+        ++proc_elf_private_fallbacks;
+    }
     return true;
 }
 
 void process_elf_share_info(void)
 {
-    unsigned rx=0,ro=0,refs=0;
-    unsigned templates=0,cow_refs=0;
-    for (unsigned i=0;i<ELF_SHARED_LIMIT;++i) {
-        const struct shared_elf_page *entry=&proc_shared_elf[i];
+    unsigned rx = 0, ro = 0, refs = 0;
+    unsigned templates = 0, cow_refs = 0;
+    for (unsigned i = 0; i < ELF_SHARED_LIMIT; ++i) {
+        const struct shared_elf_page *entry = &proc_shared_elf[i];
         if (!entry->refs) { continue; }
-        if (entry->cow) { ++templates;cow_refs+=entry->refs;continue; }
-        if (entry->map.kind==USER_PAGE_RX) { ++rx; } else { ++ro; }
-        refs+=entry->refs;
+        if (entry->cow) {
+            ++templates;
+            cow_refs += entry->refs;
+            continue;
+        }
+        if (entry->map.kind == USER_PAGE_RX) {
+            ++rx;
+        } else {
+            ++ro;
+        }
+        refs += entry->refs;
     }
-    console_write("ELF shared pages rx=");console_u64(rx);console_write(" ro=");console_u64(ro);
-    console_write(" refs=");console_u64(refs);console_write(" saved=");console_u64(proc_elf_saved);
-    console_write(" peak_saved=");console_u64(proc_elf_peak_saved);console_write(" reuses=");console_u64(proc_elf_reuses);
-    console_write(" private_fallbacks=");console_u64(proc_elf_private_fallbacks);console_write(" limit=");console_u64(ELF_SHARED_LIMIT);
+    console_write("ELF shared pages rx=");
+    console_u64(rx);
+    console_write(" ro=");
+    console_u64(ro);
+    console_write(" refs=");
+    console_u64(refs);
+    console_write(" saved=");
+    console_u64(proc_elf_saved);
+    console_write(" peak_saved=");
+    console_u64(proc_elf_peak_saved);
+    console_write(" reuses=");
+    console_u64(proc_elf_reuses);
+    console_write(" private_fallbacks=");
+    console_u64(proc_elf_private_fallbacks);
+    console_write(" limit=");
+    console_u64(ELF_SHARED_LIMIT);
     console_write("\n");
-    unsigned object_refs;unsigned object_pages=user_vm_image_shared(&object_refs);
-    console_write("ELF shared object pages=");console_u64(object_pages);
-    console_write(" refs=");console_u64(object_refs);console_write("\n");
-    console_write("ELF COW templates pages=");console_u64(templates);console_write(" refs=");console_u64(cow_refs);
-    console_write(" saved=");console_u64(cow_refs-templates);console_write(" copies=");console_u64(proc_cow_copies);
-    console_write(" promotions=");console_u64(proc_cow_promotions);console_write(" failures=");console_u64(proc_cow_failures);
+    unsigned object_refs;
+    unsigned object_pages = user_vm_image_shared(&object_refs);
+    console_write("ELF shared object pages=");
+    console_u64(object_pages);
+    console_write(" refs=");
+    console_u64(object_refs);
+    console_write("\n");
+    console_write("ELF COW templates pages=");
+    console_u64(templates);
+    console_write(" refs=");
+    console_u64(cow_refs);
+    console_write(" saved=");
+    console_u64(cow_refs - templates);
+    console_write(" copies=");
+    console_u64(proc_cow_copies);
+    console_write(" promotions=");
+    console_u64(proc_cow_promotions);
+    console_write(" failures=");
+    console_u64(proc_cow_failures);
     console_write("\n");
 }
 
 void process_fork_info(void)
 {
-    console_write("Forks=");console_u64(proc_forks);
-    console_write(" refused=");console_u64(proc_fork_failures);
-    console_write(" shared_pages=");console_u64(page_shared_count());
-    console_write(" copies=");console_u64(proc_fork_copies);
-    console_write(" promotions=");console_u64(proc_fork_promotions);
-    console_write(" cow_failures=");console_u64(proc_fork_cow_failures);
+    console_write("Forks=");
+    console_u64(proc_forks);
+    console_write(" refused=");
+    console_u64(proc_fork_failures);
+    console_write(" shared_pages=");
+    console_u64(page_shared_count());
+    console_write(" copies=");
+    console_u64(proc_fork_copies);
+    console_write(" promotions=");
+    console_u64(proc_fork_promotions);
+    console_write(" cow_failures=");
+    console_u64(proc_fork_cow_failures);
     console_write("\n");
 }
 
@@ -401,11 +486,11 @@ static bool allocate_table(struct user_table_page *out)
 {
     uint64_t physical;
     if (!page_alloc(&physical)) { return false; }
-    if (!mmu_dma_buffer(physical,PAGE_SIZE)) {
-        if (!page_free(physical)) { proc_child_cleanup_failed=true; }
+    if (!mmu_dma_buffer(physical, PAGE_SIZE)) {
+        if (!page_free(physical)) { proc_child_cleanup_failed = true; }
         return false;
     }
-    *out=(struct user_table_page){physical,(void *)(uintptr_t)physical};
+    *out = (struct user_table_page){physical, (void *)(uintptr_t)physical};
     return true;
 }
 
@@ -415,187 +500,223 @@ static bool free_table(uint64_t physical)
     return page_free(physical);
 }
 
-const struct user_table_ops proc_table_ops={allocate_table,free_table};
+const struct user_table_ops proc_table_ops = {allocate_table, free_table};
 
-_Static_assert((unsigned)USER_VM_REGION_PAGES==(unsigned)UOS_VM_MAX_PAGES,"VM page limit ABI");
+_Static_assert((unsigned)USER_VM_REGION_PAGES == (unsigned)UOS_VM_MAX_PAGES, "VM page limit ABI");
 
-_Static_assert((unsigned)USER_VM_REGIONS==(unsigned)UOS_VM_MAX_REGIONS,"VM table capacity ABI");
+_Static_assert((unsigned)USER_VM_REGIONS == (unsigned)UOS_VM_MAX_REGIONS, "VM table capacity ABI");
 
 /* Distinct from user handle owners and the IPC descriptor escrow bit. */
-uint64_t proc_vm_file_owner(uint64_t owner) { return owner|(1ULL<<62); }
+uint64_t proc_vm_file_owner(uint64_t owner) { return owner | (1ULL << 62); }
 
-static bool vm_release(struct vm_region *region,uint64_t owner)
+static bool vm_release(struct vm_region *region, uint64_t owner)
 {
     if (!owner) { return true; }
-    bool good=true;
-    if (region->creator==owner) {
+    bool good = true;
+    if (region->creator == owner) {
         if (region->boot_handle) {
-            good=kfile_close(proc_vm_file_owner(owner),region->boot_handle)==FS_OK;
-            region->boot_handle=0;
+            good = kfile_close(proc_vm_file_owner(owner), region->boot_handle) == FS_OK;
+            region->boot_handle = 0;
         }
-        region->creator=0;
-        if (!region->peer_mapped) { region->peer=0; }
+        region->creator = 0;
+        if (!region->peer_mapped) { region->peer = 0; }
     }
-    if (region->peer==owner) { region->peer=0;region->peer_mapped=false; }
+    if (region->peer == owner) {
+        region->peer = 0;
+        region->peer_mapped = false;
+    }
     if (!region->token || region->creator || region->peer) { return good; }
-    for (unsigned i=0;i<region->pages;++i) {
+    for (unsigned i = 0; i < region->pages; ++i) {
         if (!region->physical[i]) { continue; }
         (void)page_zero(region->physical[i]);
-        if (!page_free(region->physical[i])) { good=false; }
+        if (!page_free(region->physical[i])) { good = false; }
     }
-    proc_zero(region,sizeof(*region));
+    proc_zero(region, sizeof(*region));
     return good;
 }
 
 static unsigned asid_budget(void)
 {
-    uint64_t requested=(uint64_t)proc_foreground_limit+proc_service_limit+1;
-    return !proc_foreground_limit || !proc_service_limit || requested>ASID_LIMIT ? ASID_LIMIT : (unsigned)requested;
+    uint64_t requested = (uint64_t)proc_foreground_limit + proc_service_limit + 1;
+    return !proc_foreground_limit || !proc_service_limit || requested > ASID_LIMIT ? ASID_LIMIT : (unsigned)requested;
 }
 
 void proc_allocate_asid(struct process *space)
 {
-    unsigned limit=asid_budget(),tag=1;
-    while (tag<=limit && proc_asid_owners[tag]) { ++tag; }
-    if (tag>limit) {
+    unsigned limit = asid_budget(), tag = 1;
+    while (tag <= limit && proc_asid_owners[tag]) { ++tag; }
+    if (tag > limit) {
         /* Admission and dispatch run between user slices. Earlier picks
          * keep their tags until the next round has been assembled. */
-        do { proc_asid_victim=proc_asid_victim<limit ? proc_asid_victim+1 : 1; } while (proc_asid_pinned[proc_asid_victim]);
-        tag=proc_asid_victim;
+        do {
+            proc_asid_victim = proc_asid_victim < limit ? proc_asid_victim + 1 : 1;
+        } while (proc_asid_pinned[proc_asid_victim]);
+        tag = proc_asid_victim;
         mmu_invalidate_asid((uint8_t)tag);
-        proc_asid_owners[tag]->asid=0;
+        proc_asid_owners[tag]->asid = 0;
         ++proc_asid_evictions;
         ++proc_asid_retirements;
     }
     ++proc_asid_assignments;
     if (proc_asid_used[tag]) { ++proc_asid_reuses; }
-    proc_asid_used[tag]=true;
-    proc_asid_owners[tag]=space;
-    space->asid=(uint8_t)tag;
+    proc_asid_used[tag] = true;
+    proc_asid_owners[tag] = space;
+    space->asid = (uint8_t)tag;
 }
 
 uint64_t process_ttbr0(struct process *p)
 {
-    struct process *space=proc_address_space(p);
+    struct process *space = proc_address_space(p);
     if (!space->asid) { proc_allocate_asid(space); }
-    return mmu_tagged_root(space->tables.root.physical,space->asid);
+    return mmu_tagged_root(space->tables.root.physical, space->asid);
 }
 
 void process_asid_info(void)
 {
-    console_write("EL0 ASIDs bits=8 kernel=0 in_use=");console_u64(proc_asid_assignments-proc_asid_retirements);
-    console_write(" limit=");console_u64(asid_budget());
-    console_write(" assignments=");console_u64(proc_asid_assignments);
-    console_write(" reuses=");console_u64(proc_asid_reuses);
-    console_write(" mapping_invalidations=");console_u64(proc_asid_updates);
-    console_write(" retirements=");console_u64(proc_asid_retirements);
-    if (proc_asid_evictions) { console_write(" evictions=");console_u64(proc_asid_evictions); }
+    console_write("EL0 ASIDs bits=8 kernel=0 in_use=");
+    console_u64(proc_asid_assignments - proc_asid_retirements);
+    console_write(" limit=");
+    console_u64(asid_budget());
+    console_write(" assignments=");
+    console_u64(proc_asid_assignments);
+    console_write(" reuses=");
+    console_u64(proc_asid_reuses);
+    console_write(" mapping_invalidations=");
+    console_u64(proc_asid_updates);
+    console_write(" retirements=");
+    console_u64(proc_asid_retirements);
+    if (proc_asid_evictions) {
+        console_write(" evictions=");
+        console_u64(proc_asid_evictions);
+    }
     console_write("\n");
 }
 
 bool proc_release_memory(struct process *p)
 {
-    bool good=true;
-    for (unsigned i=0;i<PACKAGE_LINK_PINS && p->package_pins[i];++i) {
+    bool good = true;
+    for (unsigned i = 0; i < PACKAGE_LINK_PINS && p->package_pins[i]; ++i) {
         package_link_release(p->package_pins[i]);
-        p->package_pins[i]=0;
+        p->package_pins[i] = 0;
     }
     while (p->lazy_elf) {
-        struct legacy_elf *segment=p->lazy_elf;
-        p->lazy_elf=segment->next;
-        if (!--segment->refs && !kfree(segment)) { good=false; }
+        struct legacy_elf *segment = p->lazy_elf;
+        p->lazy_elf = segment->next;
+        if (!--segment->refs && !kfree(segment)) { good = false; }
     }
     if (p->asid) {
         /* The boot CPU owns this tag, and the scheduler has returned every
          * slice to the kernel root. Reuse only after the broadcast completes. */
         mmu_invalidate_asid(p->asid);
-        proc_asid_owners[p->asid]=NULL;
-        p->asid=0;
+        proc_asid_owners[p->asid] = NULL;
+        p->asid = 0;
         ++proc_asid_retirements;
     }
-    for (unsigned i=0;i<p->map_count;++i) {
-        const struct user_mapping *map=&p->maps[i];
+    for (unsigned i = 0; i < p->map_count; ++i) {
+        const struct user_mapping *map = &p->maps[i];
         if (user_vm_address(map->virtual_address)) { continue; }
-        if (!release_mapping(map)) { good=false; }
+        if (!release_mapping(map)) { good = false; }
     }
-    p->map_count=0;
-    if (!user_mmu_release(&p->tables,&proc_table_ops)) { good=false; }
-    if (!user_vm_destroy(&p->vm,true)) { good=false; }
-    proc_zero(&p->environment,sizeof(p->environment));
-    proc_zero(p->heap.runs,sizeof(p->heap.runs));p->heap.live=0;
-    proc_zero(p->pipe_buffer,sizeof(p->pipe_buffer));p->pipe_bytes=p->pipe_address=0;return good;
+    p->map_count = 0;
+    if (!user_mmu_release(&p->tables, &proc_table_ops)) { good = false; }
+    if (!user_vm_destroy(&p->vm, true)) { good = false; }
+    proc_zero(&p->environment, sizeof(p->environment));
+    proc_zero(p->heap.runs, sizeof(p->heap.runs));
+    p->heap.live = 0;
+    proc_zero(p->pipe_buffer, sizeof(p->pipe_buffer));
+    p->pipe_bytes = p->pipe_address = 0;
+    return good;
 }
 
 bool proc_release_vm(struct process *p)
 {
-    bool good=true;
-    for (unsigned i=0;i<USER_VM_REGIONS;++i) {
-        if (!vm_release(&proc_regions[i],p->owner)) { good=false; }
+    bool good = true;
+    for (unsigned i = 0; i < USER_VM_REGIONS; ++i) {
+        if (!vm_release(&proc_regions[i], p->owner)) { good = false; }
     }
     return good;
 }
 
 bool proc_stop_for_oom(struct process *p)
 {
-    proc_stop_process(p,OOM_KILLED,137,0);
-    bool clean=proc_reap_process(p);
-    p->oom_reaped=true;
-    if (!clean) { proc_child_cleanup_failed=true;p->code=126; }
+    proc_stop_process(p, OOM_KILLED, 137, 0);
+    bool clean = proc_reap_process(p);
+    p->oom_reaped = true;
+    if (!clean) {
+        proc_child_cleanup_failed = true;
+        p->code = 126;
+    }
     return clean;
 }
 
-static bool reclaim_page(struct process *requester,uint64_t address,bool global)
+static bool reclaim_page(struct process *requester, uint64_t address, bool global)
 {
     /* First prefer inactive pages of other address spaces. If scanning
      * clears access flags, give active pages one more pass before OOM. */
-    for (unsigned pass=0;pass<3;++pass) {
-        for (unsigned i=0;i<proc_scheduled_slots();++i) {
-            struct process *p=proc_task_at(proc_scheduled_slot(i));
-            if (!p || p==requester || !proc_live(p) || p->thread_stack ||
-                belongs_to(p,requester->group)==global) { continue; }
-            if (user_vm_reclaim(&p->vm,p->asid,0,pass==1)) { goto reclaimed; }
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        for (unsigned i = 0; i < proc_scheduled_slots(); ++i) {
+            struct process *p = proc_task_at(proc_scheduled_slot(i));
+            if (!p || p == requester || !proc_live(p) || p->thread_stack || belongs_to(p, requester->group) == global) {
+                continue;
+            }
+            if (user_vm_reclaim(&p->vm, p->asid, 0, pass == 1)) { goto reclaimed; }
         }
-        if (!global && user_vm_reclaim(&requester->vm,requester->asid,address,pass==1)) { goto reclaimed; }
+        if (!global && user_vm_reclaim(&requester->vm, requester->asid, address, pass == 1)) { goto reclaimed; }
     }
     if (global) {
-        for (struct resource_group *g=requester->group;g;g=g->parent) { group_pressure(g,UOS_PRESSURE_GLOBAL,0); }
+        for (struct resource_group *g = requester->group; g; g = g->parent) {
+            group_pressure(g, UOS_PRESSURE_GLOBAL, 0);
+        }
     }
     return false;
 reclaimed:
     ++proc_vm_evictions;
-    for (struct resource_group *g=requester->group;g;g=g->parent) {
+    for (struct resource_group *g = requester->group; g; g = g->parent) {
         ++g->reclaimed;
-        group_pressure(g,global ? UOS_PRESSURE_GLOBAL : UOS_PRESSURE_LOCAL,1);
+        group_pressure(g, global ? UOS_PRESSURE_GLOBAL : UOS_PRESSURE_LOCAL, 1);
     }
     return true;
 }
 
-void process_vm_pressure(unsigned low,unsigned high)
+void process_vm_pressure(unsigned low, unsigned high)
 {
-    if (high) { proc_vm_low=low;proc_vm_high=high;proc_vm_reclaiming=false; }
-    struct user_vm_usage usage={0};
-    uint64_t pinned=0;
-    for (struct process *p=proc_tasks;p;p=p->next) {
-        if (!p->thread_stack) { user_vm_usage(&p->vm,&usage); }
-        pinned+=p->io_page_charge;
+    if (high) {
+        proc_vm_low = low;
+        proc_vm_high = high;
+        proc_vm_reclaiming = false;
     }
-    console_write("VM pressure v1 resident=");console_u64(usage.resident);
-    console_write(" shared=");console_u64(usage.shared);
-    console_write(" pinned=");console_u64(pinned);
-    console_write(" dirty=");console_u64(usage.dirty);
-    console_write(" swapped=");console_u64(usage.swapped);
-    console_write(" low=");console_u64(proc_vm_low);
-    console_write(" high=");console_u64(proc_vm_high);
-    console_write(" pressure_events=");console_u64(proc_vm_pressure_events);
-    console_write(" evictions=");console_u64(proc_vm_evictions);
+    struct user_vm_usage usage = {0};
+    uint64_t pinned = 0;
+    for (struct process *p = proc_tasks; p; p = p->next) {
+        if (!p->thread_stack) { user_vm_usage(&p->vm, &usage); }
+        pinned += p->io_page_charge;
+    }
+    console_write("VM pressure v1 resident=");
+    console_u64(usage.resident);
+    console_write(" shared=");
+    console_u64(usage.shared);
+    console_write(" pinned=");
+    console_u64(pinned);
+    console_write(" dirty=");
+    console_u64(usage.dirty);
+    console_write(" swapped=");
+    console_u64(usage.swapped);
+    console_write(" low=");
+    console_u64(proc_vm_low);
+    console_write(" high=");
+    console_u64(proc_vm_high);
+    console_write(" pressure_events=");
+    console_u64(proc_vm_pressure_events);
+    console_write(" evictions=");
+    console_u64(proc_vm_evictions);
     console_write("\n");
 }
 
 bool process_restore_disk_swap(void)
 {
-    for (unsigned i=0;i<proc_scheduled_slots();++i) {
-        struct process *p=proc_task_at(proc_scheduled_slot(i));
-        if (p && p->asid && !user_vm_restore_disk(&p->vm,p->asid)) { return false; }
+    for (unsigned i = 0; i < proc_scheduled_slots(); ++i) {
+        struct process *p = proc_task_at(proc_scheduled_slot(i));
+        if (p && p->asid && !user_vm_restore_disk(&p->vm, p->asid)) { return false; }
     }
     return true;
 }
@@ -603,604 +724,689 @@ bool process_restore_disk_swap(void)
 static bool oom_reap(struct process *requester)
 {
     ++proc_oom.requests;
-    const struct process *request_space=proc_address_space(requester);
-    struct process *victim=NULL;
-    uint64_t best_score=0,best_pid=0;
-    for (unsigned i=1;i<proc_total;++i) {
-        struct process *p=proc_task_at(i);
-        if (!proc_live(p) || p==request_space || p->parent>=proc_total ||
-            p->pipe_stage || p->thread_stack) { continue; }
-        bool proc_has_children=false;
-        for (unsigned j=1;j<proc_total;++j) { proc_has_children|=proc_is_child(i,proc_task_at(j)); }
+    const struct process *request_space = proc_address_space(requester);
+    struct process *victim = NULL;
+    uint64_t best_score = 0, best_pid = 0;
+    for (unsigned i = 1; i < proc_total; ++i) {
+        struct process *p = proc_task_at(i);
+        if (!proc_live(p) || p == request_space || p->parent >= proc_total || p->pipe_stage || p->thread_stack) {
+            continue;
+        }
+        bool proc_has_children = false;
+        for (unsigned j = 1; j < proc_total; ++j) { proc_has_children |= proc_is_child(i, proc_task_at(j)); }
         if (proc_has_children || !user_vm_discardable(&p->vm)) { continue; }
-        uint64_t score=page_budget_oom_score(p->page_charge,p->heap.live,p->vm.resident);
-        uint64_t pid=process_pid(p);
-        if (page_budget_oom_prefer(score,pid,best_score,best_pid)) {
-            victim=p;best_score=score;best_pid=pid;
+        uint64_t score = page_budget_oom_score(p->page_charge, p->heap.live, p->vm.resident);
+        uint64_t pid = process_pid(p);
+        if (page_budget_oom_prefer(score, pid, best_score, best_pid)) {
+            victim = p;
+            best_score = score;
+            best_pid = pid;
         }
     }
     if (!victim) { return false; }
     /* User roots on other cores are quiescent during brokered faults. Keep
      * the exit record available to wait after returning all backing. */
-    struct memory_range general={0,PMM_ADDRESS_LIMIT};
-    uint64_t free_before=page_window_layout(general).free;
-    bool clean=proc_stop_for_oom(victim);
-    uint64_t free_after=page_window_layout(general).free;
-    if (free_after>free_before) { proc_oom.reclaimed+=free_after-free_before; }
+    struct memory_range general = {0, PMM_ADDRESS_LIMIT};
+    uint64_t free_before = page_window_layout(general).free;
+    bool clean = proc_stop_for_oom(victim);
+    uint64_t free_after = page_window_layout(general).free;
+    if (free_after > free_before) { proc_oom.reclaimed += free_after - free_before; }
     ++proc_oom.victims;
-    proc_oom.last_pid=best_pid;
-    proc_oom.last_score=best_score;
+    proc_oom.last_pid = best_pid;
+    proc_oom.last_score = best_score;
     return clean;
 }
 
 void process_oom_info(void)
 {
-    console_write("OOM requests=");console_u64(proc_oom.requests);
-    console_write(" victims=");console_u64(proc_oom.victims);
-    console_write(" unresolved=");console_u64(proc_oom.unresolved);
-    console_write(" reclaimed_pages=");console_u64(proc_oom.reclaimed);
-    console_write(" last_pid=");console_u64(proc_oom.last_pid);
-    console_write(" last_score=");console_u64(proc_oom.last_score);console_write("\n");
+    console_write("OOM requests=");
+    console_u64(proc_oom.requests);
+    console_write(" victims=");
+    console_u64(proc_oom.victims);
+    console_write(" unresolved=");
+    console_u64(proc_oom.unresolved);
+    console_write(" reclaimed_pages=");
+    console_u64(proc_oom.reclaimed);
+    console_write(" last_pid=");
+    console_u64(proc_oom.last_pid);
+    console_write(" last_score=");
+    console_u64(proc_oom.last_score);
+    console_write("\n");
 }
 
-static bool move_service_page(uint64_t source,uint64_t destination)
+static bool move_service_page(uint64_t source, uint64_t destination)
 {
-    for (const struct supervised_service *s=proc_services;s;s=s->next) {
-        struct process *p=s->task;
-        if (proc_live(p) && user_vm_move_page(&p->vm,p->asid,source,destination)) { return true; }
+    for (const struct supervised_service *s = proc_services; s; s = s->next) {
+        struct process *p = s->task;
+        if (proc_live(p) && user_vm_move_page(&p->vm, p->asid, source, destination)) { return true; }
     }
     return false;
 }
 
-static bool compact_probe(void *context,uint64_t source)
+static bool compact_probe(void *context, uint64_t source)
+{ return context ? user_vm_move_page(context, 0, source, 0) : move_service_page(source, 0); }
+
+static void compact_move(void *context, uint64_t source, uint64_t destination)
 {
-    return context ? user_vm_move_page(context,0,source,0) : move_service_page(source,0);
+    if (context) {
+        (void)user_vm_move_page(context, 0, source, destination);
+    } else {
+        (void)move_service_page(source, destination);
+    }
 }
 
-static void compact_move(void *context,uint64_t source,uint64_t destination)
-{
-    if (context) { (void)user_vm_move_page(context,0,source,destination); }
-    else { (void)move_service_page(source,destination); }
-}
+static const struct page_move_ops compact_ops = {compact_probe, compact_move};
 
-static const struct page_move_ops compact_ops={compact_probe,compact_move};
-
-bool process_compact_run(uint64_t physical,unsigned pages,unsigned *moved)
+bool process_compact_run(uint64_t physical, unsigned pages, unsigned *moved)
 {
     /* Services run through the same broker as shell processes. At the
      * monitor there are no live slices or user-copy translations. */
-    return !proc_running && page_compact_run(physical,pages,&compact_ops,NULL,moved);
+    return !proc_running && page_compact_run(physical, pages, &compact_ops, NULL, moved);
 }
 
 bool process_compact_test(void)
 {
-    enum { TEST_PAGES=24 };
-    uint64_t *root=kmalloc(PAGE_SIZE);
+    enum { TEST_PAGES = 24 };
+    uint64_t *root = kmalloc(PAGE_SIZE);
     if (!root) { return false; }
-    proc_zero(root,PAGE_SIZE);
-    struct user_vm_space vm={0};
-    const uint64_t base=USER_MMAP_BASE,permissions=UOS_READ|UOS_WRITE;
-    bool ok=user_vm_map(&vm,root,base,TEST_PAGES*PAGE_SIZE,permissions,UOS_MAP_ANON|UOS_MAP_PRIVATE,
-                        0,0,0,false)==(int64_t)base;
-    uint64_t frames[TEST_PAGES],proc_run=0;
-    unsigned moved=0;
-    for (unsigned i=0;ok && i<TEST_PAGES;++i) {
-        uint64_t va=base+i*PAGE_SIZE;
+    proc_zero(root, PAGE_SIZE);
+    struct user_vm_space vm = {0};
+    const uint64_t base = USER_MMAP_BASE, permissions = UOS_READ | UOS_WRITE;
+    bool ok = user_vm_map(
+                  &vm, root, base, TEST_PAGES * PAGE_SIZE, permissions, UOS_MAP_ANON | UOS_MAP_PRIVATE, 0, 0, 0,
+                  false) == (int64_t)base;
+    uint64_t frames[TEST_PAGES], proc_run = 0;
+    unsigned moved = 0;
+    for (unsigned i = 0; ok && i < TEST_PAGES; ++i) {
+        uint64_t va = base + i * PAGE_SIZE;
         struct user_translation translation;
-        ok=user_vm_fault(&vm,root,0,va,true,UINT32_MAX)==USER_VM_FAULT_OK &&
-           user_vm_lookup(&vm,va,&translation);
+        ok = user_vm_fault(&vm, root, 0, va, true, UINT32_MAX) == USER_VM_FAULT_OK &&
+            user_vm_lookup(&vm, va, &translation);
         if (ok) {
-            frames[i]=translation.physical;
-            *(uint64_t *)(uintptr_t)frames[i]=va;
+            frames[i] = translation.physical;
+            *(uint64_t *)(uintptr_t)frames[i] = va;
         }
     }
-    for (unsigned i=0;ok && !proc_run && i<TEST_PAGES;++i) {
-        if (page_compact_run(frames[i],2,&compact_ops,&vm,&moved)) { proc_run=frames[i]; }
+    for (unsigned i = 0; ok && !proc_run && i < TEST_PAGES; ++i) {
+        if (page_compact_run(frames[i], 2, &compact_ops, &vm, &moved)) { proc_run = frames[i]; }
     }
-    unsigned relocated=0;
-    for (unsigned i=0;ok && i<TEST_PAGES;++i) {
-        uint64_t va=base+i*PAGE_SIZE;
+    unsigned relocated = 0;
+    for (unsigned i = 0; ok && i < TEST_PAGES; ++i) {
+        uint64_t va = base + i * PAGE_SIZE;
         struct user_translation translation;
-        ok=user_vm_lookup(&vm,va,&translation) && translation.kind==USER_PAGE_RW &&
-           *(const uint64_t *)(uintptr_t)translation.physical==va;
-        if (ok && translation.physical!=frames[i]) { ++relocated; }
+        ok = user_vm_lookup(&vm, va, &translation) && translation.kind == USER_PAGE_RW &&
+            *(const uint64_t *)(uintptr_t)translation.physical == va;
+        if (ok && translation.physical != frames[i]) { ++relocated; }
     }
-    bool clean=!proc_run || page_free_run(proc_run,2);
-    clean=user_vm_destroy(&vm,false) && clean;
-    clean=kfree(root) && clean;
-    return ok && proc_run && moved && relocated==moved && clean;
+    bool clean = !proc_run || page_free_run(proc_run, 2);
+    clean = user_vm_destroy(&vm, false) && clean;
+    clean = kfree(root) && clean;
+    return ok && proc_run && moved && relocated == moved && clean;
 }
 
-static bool heap_allocate_page(void *context,uint64_t *physical)
-{ return allocate_backing(context,physical); }
+static bool heap_allocate_page(void *context, uint64_t *physical) { return allocate_backing(context, physical); }
 
-static bool heap_release_page(void *context,uint64_t physical)
-{ (void)context;return page_release_user(physical); }
-
-bool proc_heap_publish(void *context,const struct user_mapping *maps,unsigned count)
+static bool heap_release_page(void *context, uint64_t physical)
 {
-    struct process *p=context;
-    struct user_tables next={0};
-    enum user_mmu_result result=user_mmu_build(&next,(const uint64_t *)(uintptr_t)proc_kernel_root,
-        maps,count,p->tables.writeback,&proc_table_ops);
-    if (result==USER_MMU_RELEASE) { proc_child_cleanup_failed=true; }
-    if (result!=USER_MMU_OK) { return false; }
-    if (!user_vm_install(&p->vm,next.root.entries)) {
-        if (!user_mmu_release(&next,&proc_table_ops)) { proc_child_cleanup_failed=true; }
+    (void)context;
+    return page_release_user(physical);
+}
+
+bool proc_heap_publish(void *context, const struct user_mapping *maps, unsigned count)
+{
+    struct process *p = context;
+    struct user_tables next = {0};
+    enum user_mmu_result result = user_mmu_build(
+        &next, (const uint64_t *)(uintptr_t)proc_kernel_root, maps, count, p->tables.writeback, &proc_table_ops);
+    if (result == USER_MMU_RELEASE) { proc_child_cleanup_failed = true; }
+    if (result != USER_MMU_OK) { return false; }
+    if (!user_vm_install(&p->vm, next.root.entries)) {
+        if (!user_mmu_release(&next, &proc_table_ops)) { proc_child_cleanup_failed = true; }
         return false;
     }
-    if (!proc_charge_image(p,count,&next)) {
+    if (!proc_charge_image(p, count, &next)) {
         ++p->pressure.quota_failures;
-        if (!user_mmu_release(&next,&proc_table_ops)) { proc_child_cleanup_failed=true; }
+        if (!user_mmu_release(&next, &proc_table_ops)) { proc_child_cleanup_failed = true; }
         return false;
     }
     /* No CPU is executing this ASID while the boot CPU publishes changes.
      * Flush all references to the old tree, including walk-cache entries. */
-    mmu_invalidate_asid(p->asid);++proc_asid_updates;
-    struct user_tables old=p->tables;
-    p->tables=next;
-    if (!user_mmu_release(&old,&proc_table_ops)) { proc_child_cleanup_failed=true; }
+    mmu_invalidate_asid(p->asid);
+    ++proc_asid_updates;
+    struct user_tables old = p->tables;
+    p->tables = next;
+    if (!user_mmu_release(&old, &proc_table_ops)) { proc_child_cleanup_failed = true; }
     return true;
 }
 
-bool proc_legacy_elf_fault(struct process *p,uint64_t address,bool write)
+bool proc_legacy_elf_fault(struct process *p, uint64_t address, bool write)
 {
-    const struct legacy_elf *backing=proc_legacy_elf_at(p,address);
-    if (!backing || (write && !(backing->segment.flags&APP_PF_W))) { return false; }
-    const struct app_segment *s=&backing->segment;
-    enum user_page_kind kind=s->flags&APP_PF_X ? USER_PAGE_RX : s->flags&APP_PF_W ? USER_PAGE_RW : USER_PAGE_RO;
-    uint64_t offset=address-s->vaddr;
-    unsigned bytes=offset<s->filesz ? (unsigned)(s->filesz-offset) : 0;
-    if (bytes>PAGE_SIZE) { bytes=PAGE_SIZE; }
-    if (!proc_load_elf_page(p,address,kind,backing->data+(bytes ? offset : 0),bytes,backing->share && !write)) {
+    const struct legacy_elf *backing = proc_legacy_elf_at(p, address);
+    if (!backing || (write && !(backing->segment.flags & APP_PF_W))) { return false; }
+    const struct app_segment *s = &backing->segment;
+    enum user_page_kind kind = s->flags & APP_PF_X ? USER_PAGE_RX : s->flags & APP_PF_W ? USER_PAGE_RW : USER_PAGE_RO;
+    uint64_t offset = address - s->vaddr;
+    unsigned bytes = offset < s->filesz ? (unsigned)(s->filesz - offset) : 0;
+    if (bytes > PAGE_SIZE) { bytes = PAGE_SIZE; }
+    if (!proc_load_elf_page(p, address, kind, backing->data + (bytes ? offset : 0), bytes, backing->share && !write)) {
         return false;
     }
-    if (!proc_heap_publish(p,p->maps,p->map_count)) {
-        if (!release_mapping(&p->maps[--p->map_count])) { proc_child_cleanup_failed=true; }
+    if (!proc_heap_publish(p, p->maps, p->map_count)) {
+        if (!release_mapping(&p->maps[--p->map_count])) { proc_child_cleanup_failed = true; }
         return false;
     }
-    if (kind==USER_PAGE_RX) { mmu_publish_user_code(); }
+    if (kind == USER_PAGE_RX) { mmu_publish_user_code(); }
     return true;
 }
 
-bool proc_cow_write(struct process *p,uint64_t first,uint64_t last)
+bool proc_cow_write(struct process *p, uint64_t first, uint64_t last)
 {
     /* Other CPUs are out of EL0. Stage every changed mapping before
      * publishing the leaf so a failed cross-page write commits none. */
-    struct { struct user_mapping old;unsigned index,slot;bool copied; } changes[USER_MAPPING_LIMIT];
-    unsigned count=0;
-    bool private=false;
-    for (unsigned i=0;i<p->map_count;++i) {
-        struct user_mapping *map=&p->maps[i];
-        if (map->virtual_address<first || map->virtual_address>last) { continue; }
-        unsigned slot=proc_shared_elf_slot(map);
-        bool fork=map->kind==USER_PAGE_COW;
-        if (!fork && (slot==ELF_SHARED_LIMIT || !proc_shared_elf[slot].cow)) { continue; }
-        private|=fork;
-        unsigned refs=fork ? page_references(map->physical) : proc_shared_elf[slot].refs;
-        bool copied=refs>1;
-        uint64_t physical=map->physical;
-        if (!refs || (copied && !allocate_backing(p,&physical))) { goto fail; }
-        if (copied) { proc_copy((void *)(uintptr_t)physical,(const void *)(uintptr_t)map->physical,PAGE_SIZE); }
-        changes[count].old=*map;changes[count].index=i;changes[count].slot=slot;changes[count++].copied=copied;
-        map->kind=USER_PAGE_RW;map->physical=physical;
+    struct {
+        struct user_mapping old;
+        unsigned index, slot;
+        bool copied;
+    } changes[USER_MAPPING_LIMIT];
+    unsigned count = 0;
+    bool private = false;
+    for (unsigned i = 0; i < p->map_count; ++i) {
+        struct user_mapping *map = &p->maps[i];
+        if (map->virtual_address < first || map->virtual_address > last) { continue; }
+        unsigned slot = proc_shared_elf_slot(map);
+        bool fork = map->kind == USER_PAGE_COW;
+        if (!fork && (slot == ELF_SHARED_LIMIT || !proc_shared_elf[slot].cow)) { continue; }
+      private
+        |= fork;
+        unsigned refs = fork ? page_references(map->physical) : proc_shared_elf[slot].refs;
+        bool copied = refs > 1;
+        uint64_t physical = map->physical;
+        if (!refs || (copied && !allocate_backing(p, &physical))) { goto fail; }
+        if (copied) { proc_copy((void *)(uintptr_t)physical, (const void *)(uintptr_t)map->physical, PAGE_SIZE); }
+        changes[count].old = *map;
+        changes[count].index = i;
+        changes[count].slot = slot;
+        changes[count++].copied = copied;
+        map->kind = USER_PAGE_RW;
+        map->physical = physical;
     }
-    if (!count || !proc_heap_publish(p,p->maps,p->map_count)) { goto fail; }
-    for (unsigned i=0;i<count;++i) {
-        if (changes[i].slot<ELF_SHARED_LIMIT) {
+    if (!count || !proc_heap_publish(p, p->maps, p->map_count)) { goto fail; }
+    for (unsigned i = 0; i < count; ++i) {
+        if (changes[i].slot < ELF_SHARED_LIMIT) {
             --proc_shared_elf[changes[i].slot].refs;
-            if (changes[i].copied) { ++proc_cow_copies; } else { ++proc_cow_promotions; }
+            if (changes[i].copied) {
+                ++proc_cow_copies;
+            } else {
+                ++proc_cow_promotions;
+            }
         } else if (changes[i].copied) {
-            if (!page_release_user(changes[i].old.physical)) { proc_child_cleanup_failed=true; }
+            if (!page_release_user(changes[i].old.physical)) { proc_child_cleanup_failed = true; }
             ++proc_fork_copies;
-        } else { ++proc_fork_promotions; }
+        } else {
+            ++proc_fork_promotions;
+        }
     }
     return true;
 fail:
     while (count) {
         --count;
-        struct user_mapping *map=&p->maps[changes[count].index];
-        if (changes[count].copied && !heap_release_page(p,map->physical)) { proc_child_cleanup_failed=true; }
-        *map=changes[count].old;
+        struct user_mapping *map = &p->maps[changes[count].index];
+        if (changes[count].copied && !heap_release_page(p, map->physical)) { proc_child_cleanup_failed = true; }
+        *map = changes[count].old;
     }
-    if (private) { ++proc_fork_cow_failures; } else { ++proc_cow_failures; }
+    if (private) {
+        ++proc_fork_cow_failures;
+    } else {
+        ++proc_cow_failures;
+    }
     return false;
 }
 
-bool proc_stack_grow(struct process *p,uint64_t first)
+bool proc_stack_grow(struct process *p, uint64_t first)
 {
-    unsigned count=p->map_count;
-    for (uint64_t va=first;va<p->stack_low;va+=PAGE_SIZE) {
+    unsigned count = p->map_count;
+    for (uint64_t va = first; va < p->stack_low; va += PAGE_SIZE) {
         uint64_t physical;
-        if (count==USER_MAPPING_LIMIT || !allocate_backing(p,&physical)) { goto fail; }
-        p->maps[count++]=(struct user_mapping){va,physical,USER_PAGE_RW};
+        if (count == USER_MAPPING_LIMIT || !allocate_backing(p, &physical)) { goto fail; }
+        p->maps[count++] = (struct user_mapping){va, physical, USER_PAGE_RW};
     }
-    if (!proc_heap_publish(p,p->maps,count)) { goto fail; }
-    p->stack_low=first;p->map_count=count;return true;
+    if (!proc_heap_publish(p, p->maps, count)) { goto fail; }
+    p->stack_low = first;
+    p->map_count = count;
+    return true;
 fail:
-    while (count>p->map_count) {
-        if (!heap_release_page(p,p->maps[--count].physical)) { proc_child_cleanup_failed=true; }
+    while (count > p->map_count) {
+        if (!heap_release_page(p, p->maps[--count].physical)) { proc_child_cleanup_failed = true; }
     }
     return false;
 }
 
-const struct vm_region *proc_vm_demand_at(const struct process *p,uint64_t address)
+const struct vm_region *proc_vm_demand_at(const struct process *p, uint64_t address)
 {
-    if (address<USER_VM_BASE) { return NULL; }
-    uint64_t index=(address-USER_VM_BASE)/(USER_VM_REGION_PAGES*4096);
-    if (index>=USER_VM_REGIONS) { return NULL; }
-    const struct vm_region *r=&proc_regions[nospec_index(index,USER_VM_REGIONS)];
-    return r->demand && r->creator==p->owner && address-proc_region_address(r)<(uint64_t)r->pages*PAGE_SIZE ? r : NULL;
+    if (address < USER_VM_BASE) { return NULL; }
+    uint64_t index = (address - USER_VM_BASE) / (USER_VM_REGION_PAGES * 4096);
+    if (index >= USER_VM_REGIONS) { return NULL; }
+    const struct vm_region *r = &proc_regions[nospec_index(index, USER_VM_REGIONS)];
+    return r->demand && r->creator == p->owner && address - proc_region_address(r) < (uint64_t)r->pages * PAGE_SIZE
+        ? r
+        : NULL;
 }
 
 static unsigned vm_resident(const struct vm_region *r)
 {
-    unsigned count=0;
-    for (unsigned i=0;i<r->pages;++i) { count+=r->physical[i]!=0; }
+    unsigned count = 0;
+    for (unsigned i = 0; i < r->pages; ++i) { count += r->physical[i] != 0; }
     return count;
 }
 
-static bool vm_fits(const struct process *p,unsigned pages)
+static bool vm_fits(const struct process *p, unsigned pages)
 {
-    unsigned mapped=0;
-    for (unsigned i=0;i<p->map_count;++i) { mapped+=user_vm_address(p->maps[i].virtual_address); }
-    for (unsigned i=0;i<USER_VM_REGIONS;++i) {
-        const struct vm_region *r=&proc_regions[i];
-        if (r->demand && r->creator==p->owner) { mapped+=r->pages-vm_resident(r); }
+    unsigned mapped = 0;
+    for (unsigned i = 0; i < p->map_count; ++i) { mapped += user_vm_address(p->maps[i].virtual_address); }
+    for (unsigned i = 0; i < USER_VM_REGIONS; ++i) {
+        const struct vm_region *r = &proc_regions[i];
+        if (r->demand && r->creator == p->owner) { mapped += r->pages - vm_resident(r); }
     }
-    return mapped<=USER_VM_MAPPED_PAGES && pages<=USER_VM_MAPPED_PAGES-mapped;
+    return mapped <= USER_VM_MAPPED_PAGES && pages <= USER_VM_MAPPED_PAGES - mapped;
 }
 
-static int64_t vm_attach(struct process *p,struct vm_region *region,enum user_page_kind kind)
+static int64_t vm_attach(struct process *p, struct vm_region *region, enum user_page_kind kind)
 {
-    if (!vm_fits(p,region->pages)) { return UOS_ENOSPC; }
-    uint64_t address=proc_region_address(region);
-    for (unsigned i=0;i<region->pages;++i) {
-        p->maps[p->map_count+i]=(struct user_mapping){address+(uint64_t)i*4096,region->physical[i],kind};
+    if (!vm_fits(p, region->pages)) { return UOS_ENOSPC; }
+    uint64_t address = proc_region_address(region);
+    for (unsigned i = 0; i < region->pages; ++i) {
+        p->maps[p->map_count + i] = (struct user_mapping){address + (uint64_t)i * 4096, region->physical[i], kind};
     }
-    uint64_t refused=p->pressure.quota_failures;
-    if (!proc_heap_publish(p,p->maps,p->map_count+region->pages)) {
-        return p->pressure.quota_failures!=refused ? UOS_ENOMEM : UOS_ERROR;
+    uint64_t refused = p->pressure.quota_failures;
+    if (!proc_heap_publish(p, p->maps, p->map_count + region->pages)) {
+        return p->pressure.quota_failures != refused ? UOS_ENOMEM : UOS_ERROR;
     }
-    p->map_count+=region->pages;
+    p->map_count += region->pages;
     return (int64_t)address;
 }
 
-static bool vm_rights_valid(uint64_t rights)
-{ return rights==UOS_READ || rights==(UOS_READ|UOS_WRITE); }
+static bool vm_rights_valid(uint64_t rights) { return rights == UOS_READ || rights == (UOS_READ | UOS_WRITE); }
 
-static enum user_page_kind vm_page_kind(unsigned rights)
-{ return rights&UOS_WRITE ? USER_PAGE_RW : USER_PAGE_RO; }
+static enum user_page_kind vm_page_kind(unsigned rights) { return rights & UOS_WRITE ? USER_PAGE_RW : USER_PAGE_RO; }
 
-static bool vm_fault_in(struct process *p,uint64_t first,uint64_t last)
+static bool vm_fault_in(struct process *p, uint64_t first, uint64_t last)
 {
-    unsigned count=p->map_count;
-    for (uint64_t va=first;va<=last;va+=4096) {
+    unsigned count = p->map_count;
+    for (uint64_t va = first; va <= last; va += 4096) {
         struct user_translation t;
-        if (user_mmu_lookup(&p->tables,va,&t)) { continue; }
-        const struct vm_region *r=proc_vm_demand_at(p,va);
+        if (user_mmu_lookup(&p->tables, va, &t)) { continue; }
+        const struct vm_region *r = proc_vm_demand_at(p, va);
         uint64_t physical;
-        if (!r || r->physical[(va-proc_region_address(r))/4096] || count==USER_MAPPING_LIMIT || !heap_allocate_page(p,&physical)) { goto fail; }
-        p->maps[count++]=(struct user_mapping){va,physical,vm_page_kind(r->live_rights)};
-        size_t offset=(size_t)(va-proc_region_address(r));
-        if (r->boot_handle && offset<r->boot_bytes) {
-            size_t want=r->boot_bytes-offset,got=0;
-            if (want>PAGE_SIZE) { want=PAGE_SIZE; }
-            if (kfile_pread(proc_vm_file_owner(p->owner),r->boot_handle,(void *)(uintptr_t)physical,
-                           want,r->file_offset+offset,&got)!=FS_OK || got!=want) { goto fail; }
+        if (!r || r->physical[(va - proc_region_address(r)) / 4096] || count == USER_MAPPING_LIMIT ||
+            !heap_allocate_page(p, &physical)) {
+            goto fail;
+        }
+        p->maps[count++] = (struct user_mapping){va, physical, vm_page_kind(r->live_rights)};
+        size_t offset = (size_t)(va - proc_region_address(r));
+        if (r->boot_handle && offset < r->boot_bytes) {
+            size_t want = r->boot_bytes - offset, got = 0;
+            if (want > PAGE_SIZE) { want = PAGE_SIZE; }
+            if (kfile_pread(
+                    proc_vm_file_owner(p->owner), r->boot_handle, (void *)(uintptr_t)physical, want,
+                    r->file_offset + offset, &got) != FS_OK ||
+                got != want) {
+                goto fail;
+            }
         }
     }
-    if (!proc_heap_publish(p,p->maps,count)) { goto fail; }
-    for (;p->map_count<count;++p->map_count) {
-        const struct user_mapping *m=&p->maps[p->map_count];
-        struct vm_region *r=&proc_regions[(m->virtual_address-USER_VM_BASE)/(USER_VM_REGION_PAGES*4096)];
-        r->physical[(m->virtual_address-proc_region_address(r))/4096]=m->physical;
+    if (!proc_heap_publish(p, p->maps, count)) { goto fail; }
+    for (; p->map_count < count; ++p->map_count) {
+        const struct user_mapping *m = &p->maps[p->map_count];
+        struct vm_region *r = &proc_regions[(m->virtual_address - USER_VM_BASE) / (USER_VM_REGION_PAGES * 4096)];
+        r->physical[(m->virtual_address - proc_region_address(r)) / 4096] = m->physical;
     }
     return true;
 fail:
-    while (count>p->map_count) {
-        if (!heap_release_page(p,p->maps[--count].physical)) { proc_child_cleanup_failed=true; }
+    while (count > p->map_count) {
+        if (!heap_release_page(p, p->maps[--count].physical)) { proc_child_cleanup_failed = true; }
     }
     return false;
 }
 
-static struct vm_region *vm_reserve(struct process *p,unsigned pages,unsigned bytes,unsigned rights)
+static struct vm_region *vm_reserve(struct process *p, unsigned pages, unsigned bytes, unsigned rights)
 {
-    if (!vm_fits(p,pages) || proc_region_sequence==UINT64_MAX) { return NULL; }
-    for (unsigned i=0;i<USER_VM_REGIONS;++i) {
-        struct vm_region *region=&proc_regions[i];
+    if (!vm_fits(p, pages) || proc_region_sequence == UINT64_MAX) { return NULL; }
+    for (unsigned i = 0; i < USER_VM_REGIONS; ++i) {
+        struct vm_region *region = &proc_regions[i];
         if (region->token) { continue; }
-        region->token=++proc_region_sequence;
-        region->creator=p->owner;
-        region->bytes=bytes;
-        region->owner_rights=rights;
+        region->token = ++proc_region_sequence;
+        region->creator = p->owner;
+        region->bytes = bytes;
+        region->owner_rights = rights;
         return region;
     }
     return NULL;
 }
 
-static int64_t vm_back_pages(struct process *p,struct vm_region *region,unsigned pages)
+static int64_t vm_back_pages(struct process *p, struct vm_region *region, unsigned pages)
 {
-    for (;region->pages<pages;++region->pages) {
-        if (!heap_allocate_page(p,&region->physical[region->pages])) { return UOS_ENOMEM; }
+    for (; region->pages < pages; ++region->pages) {
+        if (!heap_allocate_page(p, &region->physical[region->pages])) { return UOS_ENOMEM; }
     }
     return 0;
 }
 
-static int64_t vm_finish(struct process *p,struct vm_region *region,uint64_t out,int64_t result)
+static int64_t vm_finish(struct process *p, struct vm_region *region, uint64_t out, int64_t result)
 {
-    if (!result) { result=vm_attach(p,region,vm_page_kind(region->owner_rights)); }
-    if (result<0) {
-        if (!vm_release(region,p->owner)) { proc_child_cleanup_failed=true; }
+    if (!result) { result = vm_attach(p, region, vm_page_kind(region->owner_rights)); }
+    if (result < 0) {
+        if (!vm_release(region, p->owner)) { proc_child_cleanup_failed = true; }
         return result;
     }
-    proc_user_copy(p,out,&region->token,sizeof(region->token),true);
+    proc_user_copy(p, out, &region->token, sizeof(region->token), true);
     return result;
 }
 
-static int64_t vm_create(struct process *p,const struct exception_frame *f)
+static int64_t vm_create(struct process *p, const struct exception_frame *f)
 {
-    uint64_t peer_pid=f->x[0],pages=f->x[1],rights=f->x[2],out=f->x[3];
-    if (!pages || pages>USER_VM_REGION_PAGES || (peer_pid ? !vm_rights_valid(rights) : rights!=0)) { return UOS_ERROR; }
-    if (!proc_user_range(p,out,sizeof(uint64_t),true)) { return UOS_EFAULT; }
-    struct process *peer=peer_pid ? proc_owned_child(peer_pid) : NULL;
+    uint64_t peer_pid = f->x[0], pages = f->x[1], rights = f->x[2], out = f->x[3];
+    if (!pages || pages > USER_VM_REGION_PAGES || (peer_pid ? !vm_rights_valid(rights) : rights != 0)) {
+        return UOS_ERROR;
+    }
+    if (!proc_user_range(p, out, sizeof(uint64_t), true)) { return UOS_EFAULT; }
+    struct process *peer = peer_pid ? proc_owned_child(peer_pid) : NULL;
     if (peer_pid && (!peer || !proc_live(peer))) { return UOS_ECHILD; }
-    if (peer && peer->namespaces.ipc!=p->namespaces.ipc) { return UOS_EACCES; }
-    struct vm_region *region=vm_reserve(p,(unsigned)pages,(unsigned)pages*4096,UOS_READ|UOS_WRITE);
+    if (peer && peer->namespaces.ipc != p->namespaces.ipc) { return UOS_EACCES; }
+    struct vm_region *region = vm_reserve(p, (unsigned)pages, (unsigned)pages * 4096, UOS_READ | UOS_WRITE);
     if (!region) { return UOS_ENOSPC; }
-    region->peer=peer ? peer->owner : 0;
-    region->peer_rights=(unsigned)rights;
-    return vm_finish(p,region,out,vm_back_pages(p,region,(unsigned)pages));
+    region->peer = peer ? peer->owner : 0;
+    region->peer_rights = (unsigned)rights;
+    return vm_finish(p, region, out, vm_back_pages(p, region, (unsigned)pages));
 }
 
-static int64_t vm_create_demand(struct process *p,const struct exception_frame *f)
+static int64_t vm_create_demand(struct process *p, const struct exception_frame *f)
 {
-    uint64_t pages=f->x[0],rights=f->x[1],out=f->x[2];
-    if (!pages || pages>USER_VM_REGION_PAGES || !vm_rights_valid(rights)) { return UOS_ERROR; }
-    if (!proc_user_range(p,out,sizeof(uint64_t),true)) { return UOS_EFAULT; }
-    struct vm_region *region=vm_reserve(p,(unsigned)pages,(unsigned)pages*4096,(unsigned)rights);
+    uint64_t pages = f->x[0], rights = f->x[1], out = f->x[2];
+    if (!pages || pages > USER_VM_REGION_PAGES || !vm_rights_valid(rights)) { return UOS_ERROR; }
+    if (!proc_user_range(p, out, sizeof(uint64_t), true)) { return UOS_EFAULT; }
+    struct vm_region *region = vm_reserve(p, (unsigned)pages, (unsigned)pages * 4096, (unsigned)rights);
     if (!region) { return UOS_ENOSPC; }
-    region->demand=true;
-    region->pages=(unsigned)pages;
-    region->live_rights=(unsigned)rights;
-    proc_user_copy(p,out,&region->token,sizeof(region->token),true);
+    region->demand = true;
+    region->pages = (unsigned)pages;
+    region->live_rights = (unsigned)rights;
+    proc_user_copy(p, out, &region->token, sizeof(region->token), true);
     return (int64_t)proc_region_address(region);
 }
 
-static int64_t vm_boot_file(struct process *p,const struct exception_frame *f)
+static int64_t vm_boot_file(struct process *p, const struct exception_frame *f)
 {
-    uint64_t handle=f->x[0],offset=f->x[1],bytes=f->x[2],out=f->x[3];
-    if (!bytes || bytes>USER_VM_REGION_PAGES*4096ULL) { return UOS_ERROR; }
-    if (!proc_user_range(p,out,sizeof(uint64_t),true)) { return UOS_EFAULT; }
+    uint64_t handle = f->x[0], offset = f->x[1], bytes = f->x[2], out = f->x[3];
+    if (!bytes || bytes > USER_VM_REGION_PAGES * 4096ULL) { return UOS_ERROR; }
+    if (!proc_user_range(p, out, sizeof(uint64_t), true)) { return UOS_EFAULT; }
     struct kfile_status file;
-    enum fs_result result=kfile_stat(p->owner,handle,&file);
-    if (result!=FS_OK) { return proc_file_error(result,true); }
-    if (offset>file.bytes) { return UOS_ERROR; }
-    unsigned pages=(unsigned)((bytes+4095)/4096);
-    struct vm_region *region=vm_reserve(p,pages,(unsigned)bytes,UOS_READ);
+    enum fs_result result = kfile_stat(p->owner, handle, &file);
+    if (result != FS_OK) { return proc_file_error(result, true); }
+    if (offset > file.bytes) { return UOS_ERROR; }
+    unsigned pages = (unsigned)((bytes + 4095) / 4096);
+    struct vm_region *region = vm_reserve(p, pages, (unsigned)bytes, UOS_READ);
     if (!region) { return UOS_ENOSPC; }
-    result=kfile_pin_boot(p->owner,handle,proc_vm_file_owner(p->owner),&region->boot_handle);
-    if (result!=FS_OK) {
-        (void)vm_release(region,p->owner);
-        if (result==FS_NO_HANDLES) { return UOS_ENOSPC; }
-        if (result==FS_ACCESS) { return UOS_EACCES; }
-        return proc_file_error(result,true);
+    result = kfile_pin_boot(p->owner, handle, proc_vm_file_owner(p->owner), &region->boot_handle);
+    if (result != FS_OK) {
+        (void)vm_release(region, p->owner);
+        if (result == FS_NO_HANDLES) { return UOS_ENOSPC; }
+        if (result == FS_ACCESS) { return UOS_EACCES; }
+        return proc_file_error(result, true);
     }
-    uint64_t available=file.bytes-offset;
-    region->boot_bytes=(unsigned)(bytes<available ? bytes : available);
-    region->file_backed=true;region->file_offset=offset;
-    region->demand=true;region->pages=pages;region->live_rights=UOS_READ;
-    proc_user_copy(p,out,&region->token,sizeof(region->token),true);
+    uint64_t available = file.bytes - offset;
+    region->boot_bytes = (unsigned)(bytes < available ? bytes : available);
+    region->file_backed = true;
+    region->file_offset = offset;
+    region->demand = true;
+    region->pages = pages;
+    region->live_rights = UOS_READ;
+    proc_user_copy(p, out, &region->token, sizeof(region->token), true);
     return (int64_t)proc_region_address(region);
 }
 
-static int64_t vm_file(struct process *p,const struct exception_frame *f)
+static int64_t vm_file(struct process *p, const struct exception_frame *f)
 {
-    uint64_t handle=f->x[0],offset=f->x[1],bytes=f->x[2],rights=f->x[3],out=f->x[4];
-    if (!bytes || bytes>USER_VM_REGION_PAGES*4096ULL || !vm_rights_valid(rights)) { return UOS_ERROR; }
-    if (!proc_user_range(p,out,sizeof(uint64_t),true)) { return UOS_EFAULT; }
+    uint64_t handle = f->x[0], offset = f->x[1], bytes = f->x[2], rights = f->x[3], out = f->x[4];
+    if (!bytes || bytes > USER_VM_REGION_PAGES * 4096ULL || !vm_rights_valid(rights)) { return UOS_ERROR; }
+    if (!proc_user_range(p, out, sizeof(uint64_t), true)) { return UOS_EFAULT; }
     struct kfile_status file;
-    enum fs_result status=kfile_stat(p->owner,handle,&file);
-    if (status!=FS_OK) { return proc_file_error(status,true); }
-    if (!(file.flags&KFILE_READ)) { return UOS_EACCES; }
-    if (offset>file.bytes) { return UOS_ERROR; }
-    unsigned pages=(unsigned)((bytes+4095)/4096);
-    struct vm_region *region=vm_reserve(p,pages,(unsigned)bytes,(unsigned)rights);
+    enum fs_result status = kfile_stat(p->owner, handle, &file);
+    if (status != FS_OK) { return proc_file_error(status, true); }
+    if (!(file.flags & KFILE_READ)) { return UOS_EACCES; }
+    if (offset > file.bytes) { return UOS_ERROR; }
+    unsigned pages = (unsigned)((bytes + 4095) / 4096);
+    struct vm_region *region = vm_reserve(p, pages, (unsigned)bytes, (unsigned)rights);
     if (!region) { return UOS_ENOSPC; }
-    region->file_backed=true;region->file_offset=offset;
-    int64_t result=vm_back_pages(p,region,pages);
-    size_t remaining=(size_t)(file.bytes-offset);
-    if (remaining>bytes) { remaining=(size_t)bytes; }
-    for (unsigned i=0;!result && remaining;++i) {
-        size_t want=remaining>4096 ? 4096 : remaining,got=0;
-        status=kfile_pread(p->owner,handle,(void *)(uintptr_t)region->physical[i],want,offset+(uint64_t)i*4096,&got);
-        if (status!=FS_OK || got!=want) { result=UOS_ERROR; }
-        remaining-=want;
+    region->file_backed = true;
+    region->file_offset = offset;
+    int64_t result = vm_back_pages(p, region, pages);
+    size_t remaining = (size_t)(file.bytes - offset);
+    if (remaining > bytes) { remaining = (size_t)bytes; }
+    for (unsigned i = 0; !result && remaining; ++i) {
+        size_t want = remaining > 4096 ? 4096 : remaining, got = 0;
+        status = kfile_pread(
+            p->owner, handle, (void *)(uintptr_t)region->physical[i], want, offset + (uint64_t)i * 4096, &got);
+        if (status != FS_OK || got != want) { result = UOS_ERROR; }
+        remaining -= want;
     }
-    return vm_finish(p,region,out,result);
+    return vm_finish(p, region, out, result);
 }
 
-static bool vm_change(struct process *p,const struct vm_region *region,bool remove,enum user_page_kind kind)
+static bool vm_change(struct process *p, const struct vm_region *region, bool remove, enum user_page_kind kind)
 {
-    uint64_t address=proc_region_address(region);
+    uint64_t address = proc_region_address(region);
     struct user_mapping next[USER_MAPPING_LIMIT];
-    unsigned count=0,changed=0;
-    for (unsigned i=0;i<p->map_count;++i) {
-        struct user_mapping row=p->maps[i];
-        if (row.virtual_address>=address && row.virtual_address-address<region->pages*4096ULL) {
+    unsigned count = 0, changed = 0;
+    for (unsigned i = 0; i < p->map_count; ++i) {
+        struct user_mapping row = p->maps[i];
+        if (row.virtual_address >= address && row.virtual_address - address < region->pages * 4096ULL) {
             ++changed;
             if (remove) { continue; }
-            row.kind=kind;
+            row.kind = kind;
         }
-        next[count++]=row;
+        next[count++] = row;
     }
-    unsigned resident=region->demand ? vm_resident(region) : region->pages;
-    if (changed!=resident || (changed && !proc_heap_publish(p,next,count))) { return false; }
-    proc_copy(p->maps,next,count*sizeof(next[0]));p->map_count=count;
-    if (remove) { proc_word_unmapped(p,address,region->pages*PAGE_SIZE); }
+    unsigned resident = region->demand ? vm_resident(region) : region->pages;
+    if (changed != resident || (changed && !proc_heap_publish(p, next, count))) { return false; }
+    proc_copy(p->maps, next, count * sizeof(next[0]));
+    p->map_count = count;
+    if (remove) { proc_word_unmapped(p, address, region->pages * PAGE_SIZE); }
     return true;
 }
 
-static int64_t vm_info(struct process *p,uint64_t pid,uint64_t out)
+static int64_t vm_info(struct process *p, uint64_t pid, uint64_t out)
 {
-    const struct process *target=pid ? proc_owned_child(pid) : p;
+    const struct process *target = pid ? proc_owned_child(pid) : p;
     if (!target) { return UOS_ECHILD; }
-    if (!proc_user_range(p,out,sizeof(struct uos_vm_info),true)) { return UOS_EFAULT; }
-    struct uos_vm_info info={.pid=proc_visible_pid(p,target),.page_limit=USER_VM_MAPPED_PAGES};
-    for (unsigned i=0;i<USER_VM_REGIONS;++i) {
-        const struct vm_region *r=&proc_regions[i];
-        bool owner=r->creator==target->owner;
-        if (!owner && !(r->peer==target->owner && r->peer_mapped)) { continue; }
-        uint64_t address=proc_region_address(r);
+    if (!proc_user_range(p, out, sizeof(struct uos_vm_info), true)) { return UOS_EFAULT; }
+    struct uos_vm_info info = {.pid = proc_visible_pid(p, target), .page_limit = USER_VM_MAPPED_PAGES};
+    for (unsigned i = 0; i < USER_VM_REGIONS; ++i) {
+        const struct vm_region *r = &proc_regions[i];
+        bool owner = r->creator == target->owner;
+        if (!owner && !(r->peer == target->owner && r->peer_mapped)) { continue; }
+        uint64_t address = proc_region_address(r);
         struct user_translation map;
-        if (!r->demand && !user_mmu_lookup(&target->tables,address,&map)) { return UOS_ERROR; }
-        struct uos_vm_entry *e=&info.entries[info.count++];
-        if (target==p) { e->address=address;e->token=r->token;e->file_offset=r->file_offset; }
-        e->bytes=r->bytes;e->pages=r->pages;
-        e->rights=r->demand ? r->live_rights : UOS_READ|(map.kind==USER_PAGE_RW ? UOS_WRITE : 0);
-        e->ceiling=owner ? r->owner_rights : r->peer_rights;
-        e->flags=(r->file_backed ? UOS_VM_FILE_BACKED : 0) | (r->peer ? UOS_VM_SHARED : 0) | (owner ? 0 : UOS_VM_PEER);
-        if (r->demand) { e->flags|=UOS_VM_DEMAND;e->resident_pages=vm_resident(r); }
-        info.pages+=e->pages;
+        if (!r->demand && !user_mmu_lookup(&target->tables, address, &map)) { return UOS_ERROR; }
+        struct uos_vm_entry *e = &info.entries[info.count++];
+        if (target == p) {
+            e->address = address;
+            e->token = r->token;
+            e->file_offset = r->file_offset;
+        }
+        e->bytes = r->bytes;
+        e->pages = r->pages;
+        e->rights = r->demand ? r->live_rights : UOS_READ | (map.kind == USER_PAGE_RW ? UOS_WRITE : 0);
+        e->ceiling = owner ? r->owner_rights : r->peer_rights;
+        e->flags =
+            (r->file_backed ? UOS_VM_FILE_BACKED : 0) | (r->peer ? UOS_VM_SHARED : 0) | (owner ? 0 : UOS_VM_PEER);
+        if (r->demand) {
+            e->flags |= UOS_VM_DEMAND;
+            e->resident_pages = vm_resident(r);
+        }
+        info.pages += e->pages;
     }
-    proc_user_copy(p,out,&info,sizeof(info),true);
+    proc_user_copy(p, out, &info, sizeof(info), true);
     return 0;
 }
 
-int64_t proc_vm_call(struct process *p,struct exception_frame *f)
+int64_t proc_vm_call(struct process *p, struct exception_frame *f)
 {
-    if (f->x[8]==UOS_SYS_VM_CREATE) { return vm_create(p,f); }
-    if (f->x[8]==UOS_SYS_VM_RESERVE) { return vm_create_demand(p,f); }
-    if (f->x[8]==UOS_SYS_VM_BOOT_FILE) { return vm_boot_file(p,f); }
-    if (f->x[8]==UOS_SYS_VM_FILE) { return vm_file(p,f); }
-    if (f->x[8]==UOS_SYS_VM_INFO) { return vm_info(p,f->x[0],f->x[1]); }
-    struct vm_region *region=NULL;
-    for (unsigned i=0;i<USER_VM_REGIONS;++i) {
-        if (f->x[0] && proc_regions[i].token==f->x[0]) { region=&proc_regions[i];break; }
+    if (f->x[8] == UOS_SYS_VM_CREATE) { return vm_create(p, f); }
+    if (f->x[8] == UOS_SYS_VM_RESERVE) { return vm_create_demand(p, f); }
+    if (f->x[8] == UOS_SYS_VM_BOOT_FILE) { return vm_boot_file(p, f); }
+    if (f->x[8] == UOS_SYS_VM_FILE) { return vm_file(p, f); }
+    if (f->x[8] == UOS_SYS_VM_INFO) { return vm_info(p, f->x[0], f->x[1]); }
+    struct vm_region *region = NULL;
+    for (unsigned i = 0; i < USER_VM_REGIONS; ++i) {
+        if (f->x[0] && proc_regions[i].token == f->x[0]) {
+            region = &proc_regions[i];
+            break;
+        }
     }
     if (!region) { return UOS_ENOENT; }
-    bool creator=region->creator==p->owner,peer=region->peer==p->owner;
-    if (f->x[8]==UOS_SYS_VM_MAP) {
-        if (!peer || region->peer_mapped || !proc_ipc_peer(p,proc_visible_pid(p,proc_ipc_owner(region->creator)))) { return UOS_ENOENT; }
-        int64_t address=vm_attach(p,region,vm_page_kind(region->peer_rights));
-        if (address>0) { region->peer_mapped=true; }
+    bool creator = region->creator == p->owner, peer = region->peer == p->owner;
+    if (f->x[8] == UOS_SYS_VM_MAP) {
+        if (!peer || region->peer_mapped || !proc_ipc_peer(p, proc_visible_pid(p, proc_ipc_owner(region->creator)))) {
+            return UOS_ENOENT;
+        }
+        int64_t address = vm_attach(p, region, vm_page_kind(region->peer_rights));
+        if (address > 0) { region->peer_mapped = true; }
         return address;
     }
-    if (f->x[8]==UOS_SYS_VM_REVOKE) {
+    if (f->x[8] == UOS_SYS_VM_REVOKE) {
         if (!creator || !region->peer) { return UOS_ENOENT; }
         if (region->peer_mapped) {
-            struct process *mapped=proc_task(region->peer,true);
-            if (mapped && mapped->tables.ready && !vm_change(mapped,region,true,USER_PAGE_RO)) { return UOS_ERROR; }
+            struct process *mapped = proc_task(region->peer, true);
+            if (mapped && mapped->tables.ready && !vm_change(mapped, region, true, USER_PAGE_RO)) { return UOS_ERROR; }
         }
-        (void)vm_release(region,region->peer);
+        (void)vm_release(region, region->peer);
         return 0;
     }
     if (!creator && !(peer && region->peer_mapped)) { return UOS_ENOENT; }
-    if (f->x[8]==UOS_SYS_VM_PROTECT) {
-        uint64_t rights=f->x[1];
+    if (f->x[8] == UOS_SYS_VM_PROTECT) {
+        uint64_t rights = f->x[1];
         if (!vm_rights_valid(rights)) { return UOS_ERROR; }
-        if (rights&~(uint64_t)(creator ? region->owner_rights : region->peer_rights)) { return UOS_EACCES; }
-        if (!vm_change(p,region,false,vm_page_kind((unsigned)rights))) { return UOS_ERROR; }
-        if (region->demand) { region->live_rights=(unsigned)rights; }
+        if (rights & ~(uint64_t)(creator ? region->owner_rights : region->peer_rights)) { return UOS_EACCES; }
+        if (!vm_change(p, region, false, vm_page_kind((unsigned)rights))) { return UOS_ERROR; }
+        if (region->demand) { region->live_rights = (unsigned)rights; }
         return 0;
     }
-    if (!vm_change(p,region,true,USER_PAGE_RO)) { return UOS_ERROR; }
-    if (vm_release(region,p->owner)) { return 0; }
-    proc_child_cleanup_failed=true;proc_stop_process(p,FAULTED,126,0);
+    if (!vm_change(p, region, true, USER_PAGE_RO)) { return UOS_ERROR; }
+    if (vm_release(region, p->owner)) { return 0; }
+    proc_child_cleanup_failed = true;
+    proc_stop_process(p, FAULTED, 126, 0);
     return UOS_ERROR;
 }
 
-static bool thread_stack_overlaps(const struct process *owner,uint64_t base,uint64_t proc_length)
+static bool thread_stack_overlaps(const struct process *owner, uint64_t base, uint64_t proc_length)
 {
-    for (unsigned i=0;i<proc_total;++i) {
-        const struct process *thread=proc_task_at(i);
-        if (!thread || !thread->thread_stack || thread->parent!=owner->slot) { continue; }
-        if (base<thread->thread_stack+THREAD_STACK_BYTES && thread->thread_stack<base+proc_length) { return true; }
+    for (unsigned i = 0; i < proc_total; ++i) {
+        const struct process *thread = proc_task_at(i);
+        if (!thread || !thread->thread_stack || thread->parent != owner->slot) { continue; }
+        if (base < thread->thread_stack + THREAD_STACK_BYTES && thread->thread_stack < base + proc_length) {
+            return true;
+        }
     }
     return false;
 }
 
-int64_t proc_general_vm_call(struct process *p,const struct exception_frame *f)
+int64_t proc_general_vm_call(struct process *p, const struct exception_frame *f)
 {
-    uint64_t address=f->x[0],bytes=f->x[1];
-    uint64_t proc_length=bytes<=USER_MMAP_SIZE ? (bytes+PAGE_SIZE-1)&~(PAGE_SIZE-1) : 0;
-    if ((f->x[8]==UOS_SYS_MPROTECT || f->x[8]==UOS_SYS_MUNMAP) &&
-        proc_length && user_mmap_address(address) && thread_stack_overlaps(p,address,proc_length)) { return UOS_EBUSY; }
+    uint64_t address = f->x[0], bytes = f->x[1];
+    uint64_t proc_length = bytes <= USER_MMAP_SIZE ? (bytes + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1) : 0;
+    if ((f->x[8] == UOS_SYS_MPROTECT || f->x[8] == UOS_SYS_MUNMAP) && proc_length && user_mmap_address(address) &&
+        thread_stack_overlaps(p, address, proc_length)) {
+        return UOS_EBUSY;
+    }
     switch (f->x[8]) {
-    case UOS_SYS_MMAP: {
-        uint64_t flags=f->x[3],owner=p->owner,handle=f->x[4];
-        if ((flags&UOS_MAP_JIT) && exec_signature_required()) { return UOS_EACCES; }
-        if (flags&UOS_MAP_NUMBERED) {
-            if (flags&UOS_MAP_ANON) { return UOS_ERROR; }
-            if (handle>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
-            handle=proc_descriptor_file(p,p->numbered[nospec_index(handle,UOS_NUMBERED_FD_MAX)],&owner);
-            if (!handle) { return UOS_EBADF; }
-            flags&=~(uint64_t)UOS_MAP_NUMBERED;
+        case UOS_SYS_MMAP: {
+            uint64_t flags = f->x[3], owner = p->owner, handle = f->x[4];
+            if ((flags & UOS_MAP_JIT) && exec_signature_required()) { return UOS_EACCES; }
+            if (flags & UOS_MAP_NUMBERED) {
+                if (flags & UOS_MAP_ANON) { return UOS_ERROR; }
+                if (handle >= UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
+                handle = proc_descriptor_file(p, p->numbered[nospec_index(handle, UOS_NUMBERED_FD_MAX)], &owner);
+                if (!handle) { return UOS_EBADF; }
+                flags &= ~(uint64_t)UOS_MAP_NUMBERED;
+            }
+            return user_vm_map(
+                &p->vm, p->tables.root.entries, address, bytes, f->x[2], flags, owner, handle, f->x[5],
+                (p->permissions & UOS_ALLOW_FILE_WRITE) != 0);
         }
-        return user_vm_map(&p->vm,p->tables.root.entries,address,bytes,f->x[2],flags,owner,handle,f->x[5],
-                           (p->permissions&UOS_ALLOW_FILE_WRITE)!=0);
-    }
-    case UOS_SYS_MPROTECT: {
-        if ((f->x[2]&UOS_PROT_EXEC) && exec_signature_required()) { return UOS_EACCES; }
-        int64_t result=user_vm_protect(&p->vm,p->asid,address,bytes,f->x[2]);
-        if (!result && !f->x[2]) { proc_word_unmapped(p,address,proc_length); }
-        else if (!result && !(f->x[2]&UOS_WRITE)) { proc_pi_revoke(p,address,proc_length); }
-        return result;
-    }
-    case UOS_SYS_MSYNC:return user_vm_sync(&p->vm,address,bytes);
-    default: {
-        int64_t result=user_vm_unmap(&p->vm,p->tables.root.entries,p->asid,address,bytes);
-        if (!result) { proc_word_unmapped(p,address,proc_length); }
-        if (!proc_charge_image(p,p->map_count,&p->tables)) { proc_child_cleanup_failed=true; }
-        return result;
-    }
+        case UOS_SYS_MPROTECT: {
+            if ((f->x[2] & UOS_PROT_EXEC) && exec_signature_required()) { return UOS_EACCES; }
+            int64_t result = user_vm_protect(&p->vm, p->asid, address, bytes, f->x[2]);
+            if (!result && !f->x[2]) {
+                proc_word_unmapped(p, address, proc_length);
+            } else if (!result && !(f->x[2] & UOS_WRITE)) {
+                proc_pi_revoke(p, address, proc_length);
+            }
+            return result;
+        }
+        case UOS_SYS_MSYNC: return user_vm_sync(&p->vm, address, bytes);
+        default: {
+            int64_t result = user_vm_unmap(&p->vm, p->tables.root.entries, p->asid, address, bytes);
+            if (!result) { proc_word_unmapped(p, address, proc_length); }
+            if (!proc_charge_image(p, p->map_count, &p->tables)) { proc_child_cleanup_failed = true; }
+            return result;
+        }
     }
 }
 
 struct uos_memory_info proc_memory_snapshot(const struct process *p)
 {
-    return (struct uos_memory_info){PAGE_SIZE,USER_HEAP_PAGES,p->heap.live,p->heap.peak,p->heap.allocations,p->heap.free_calls};
+    return (struct uos_memory_info){PAGE_SIZE,    USER_HEAP_PAGES,     p->heap.live,
+                                    p->heap.peak, p->heap.allocations, p->heap.free_calls};
 }
 
 struct uos_memory_pressure proc_pressure_snapshot(const struct process *p)
 {
-    struct uos_memory_pressure info=p->pressure;
-    info.free_pages=USER_HEAP_PAGES-p->heap.live;
-    info.largest_run=user_heap_largest_free_run(&p->heap);
+    struct uos_memory_pressure info = p->pressure;
+    info.free_pages = USER_HEAP_PAGES - p->heap.live;
+    info.largest_run = user_heap_largest_free_run(&p->heap);
     return info;
 }
 
-int64_t proc_memory_call(struct process *p,struct exception_frame *f)
+int64_t proc_memory_call(struct process *p, struct exception_frame *f)
 {
-    if (f->x[8]==UOS_SYS_MEMORY_PRESSURE) {
-        if (!proc_user_range(p,f->x[0],sizeof(struct uos_memory_pressure),true)) { return UOS_EFAULT; }
-        struct uos_memory_pressure info=proc_pressure_snapshot(p);
-        proc_user_copy(p,f->x[0],&info,sizeof(info),true);return 0;
+    if (f->x[8] == UOS_SYS_MEMORY_PRESSURE) {
+        if (!proc_user_range(p, f->x[0], sizeof(struct uos_memory_pressure), true)) { return UOS_EFAULT; }
+        struct uos_memory_pressure info = proc_pressure_snapshot(p);
+        proc_user_copy(p, f->x[0], &info, sizeof(info), true);
+        return 0;
     }
-    if (f->x[8]==UOS_SYS_MEMORY_INFO) {
-        if (!proc_user_range(p,f->x[0],sizeof(struct uos_memory_info),true)) { return UOS_EFAULT; }
-        struct uos_memory_info info=proc_memory_snapshot(p);
-        proc_user_copy(p,f->x[0],&info,sizeof(info),true);return 0;
+    if (f->x[8] == UOS_SYS_MEMORY_INFO) {
+        if (!proc_user_range(p, f->x[0], sizeof(struct uos_memory_info), true)) { return UOS_EFAULT; }
+        struct uos_memory_info info = proc_memory_snapshot(p);
+        proc_user_copy(p, f->x[0], &info, sizeof(info), true);
+        return 0;
     }
-    struct user_heap_ops ops={heap_allocate_page,heap_release_page,proc_heap_publish,p};enum user_heap_result r;uint64_t address=0;
-    uint64_t refused=p->pressure.quota_failures;
-    if (f->x[8]==UOS_SYS_ALLOC_PAGES) {
-        if (!f->x[0] || f->x[0]>USER_HEAP_PAGES) { return UOS_ERROR; }
-        r=user_heap_allocate(&p->heap,p->maps,&p->map_count,(unsigned)f->x[0],&ops,&address);
-    } else if (f->x[8]==UOS_SYS_RESIZE_PAGES) {
-        if (!f->x[1] || f->x[1]>USER_HEAP_PAGES) { return UOS_ERROR; }
-        r=user_heap_resize(&p->heap,p->maps,&p->map_count,f->x[0],(unsigned)f->x[1],&ops);
-    } else { r=user_heap_free(&p->heap,p->maps,&p->map_count,f->x[0],&ops); }
-    if (r==USER_HEAP_CORRUPT) { proc_child_cleanup_failed=true;proc_stop_process(p,FAULTED,126,0); }
+    struct user_heap_ops ops = {heap_allocate_page, heap_release_page, proc_heap_publish, p};
+    enum user_heap_result r;
+    uint64_t address = 0;
+    uint64_t refused = p->pressure.quota_failures;
+    if (f->x[8] == UOS_SYS_ALLOC_PAGES) {
+        if (!f->x[0] || f->x[0] > USER_HEAP_PAGES) { return UOS_ERROR; }
+        r = user_heap_allocate(&p->heap, p->maps, &p->map_count, (unsigned)f->x[0], &ops, &address);
+    } else if (f->x[8] == UOS_SYS_RESIZE_PAGES) {
+        if (!f->x[1] || f->x[1] > USER_HEAP_PAGES) { return UOS_ERROR; }
+        r = user_heap_resize(&p->heap, p->maps, &p->map_count, f->x[0], (unsigned)f->x[1], &ops);
+    } else {
+        r = user_heap_free(&p->heap, p->maps, &p->map_count, f->x[0], &ops);
+    }
+    if (r == USER_HEAP_CORRUPT) {
+        proc_child_cleanup_failed = true;
+        proc_stop_process(p, FAULTED, 126, 0);
+    }
     switch (r) {
-    case USER_HEAP_QUOTA:++p->pressure.quota_failures;return UOS_ENOMEM;
-    case USER_HEAP_FRAGMENTED:++p->pressure.fragmentation_failures;return UOS_ENOMEM;
-    case USER_HEAP_NO_MEMORY:++p->pressure.backing_failures;return UOS_ENOMEM;
-    case USER_HEAP_MAP_FAILED:
-        if (p->pressure.quota_failures!=refused) { return UOS_ENOMEM; }
-        ++p->pressure.mapping_failures;break;
-    default:break;
+        case USER_HEAP_QUOTA: ++p->pressure.quota_failures; return UOS_ENOMEM;
+        case USER_HEAP_FRAGMENTED: ++p->pressure.fragmentation_failures; return UOS_ENOMEM;
+        case USER_HEAP_NO_MEMORY: ++p->pressure.backing_failures; return UOS_ENOMEM;
+        case USER_HEAP_MAP_FAILED:
+            if (p->pressure.quota_failures != refused) { return UOS_ENOMEM; }
+            ++p->pressure.mapping_failures;
+            break;
+        default: break;
     }
-    if (r==USER_HEAP_OK && f->x[8]!=UOS_SYS_ALLOC_PAGES) { proc_word_heap_trimmed(p); }
-    return r==USER_HEAP_OK ? (int64_t)address : UOS_ERROR;
+    if (r == USER_HEAP_OK && f->x[8] != UOS_SYS_ALLOC_PAGES) { proc_word_heap_trimmed(p); }
+    return r == USER_HEAP_OK ? (int64_t)address : UOS_ERROR;
 }

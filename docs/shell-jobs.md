@@ -21,7 +21,7 @@ hardware cases; their emulator checks already pass.
 
 ## Application-only update
 
-Use [OurOS-shell-jobs-update.zip](../build/apps/OurOS-shell-jobs-update.zip).
+Use `build/apps/OurOS-shell-jobs-update.zip`, produced by a local build.
 It contains SHELL.ELF, instructions, a manifest and SHA-256 values. For the
 preceding Pi-tested process-control installation, copy only the new SHELL.ELF
 onto its existing FAT boot volume, beside OUROS.IMG, replacing the old shell.

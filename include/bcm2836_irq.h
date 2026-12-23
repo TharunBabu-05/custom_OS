@@ -33,11 +33,9 @@ struct bcm2836_irq_state {
     struct bcm2836_irq_io io;
 };
 
-bool bcm2836_irq_discover(const char *board, const void *dtb, size_t bytes,
-                          struct bcm2836_irq_description *out);
-bool bcm2836_irq_init(struct bcm2836_irq_state *state,
-                      const struct bcm2836_irq_description *desc,
-                      const struct bcm2836_irq_io *io);
+bool bcm2836_irq_discover(const char *board, const void *dtb, size_t bytes, struct bcm2836_irq_description *out);
+bool bcm2836_irq_init(
+    struct bcm2836_irq_state *state, const struct bcm2836_irq_description *desc, const struct bcm2836_irq_io *io);
 bool bcm2836_irq_timer_enable(struct bcm2836_irq_state *state, bool enable);
 bool bcm2836_irq_pending(const struct bcm2836_irq_state *state, uint32_t *pending_out);
 

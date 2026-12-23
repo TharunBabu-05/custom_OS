@@ -4,7 +4,7 @@
 #include "app_args.h"
 #include "vfs.h"
 enum fs_result package_data_writable_volume(struct vfs_volume_info *out);
-void package_set_private_mode(const char *path,unsigned mode);
+void package_set_private_mode(const char *path, unsigned mode);
 
 bool package_trust_command(const struct app_args *args);
 uint64_t package_trust_epoch(void);

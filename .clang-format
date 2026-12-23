@@ -1,0 +1,48 @@
+# Repository C style, applied by scripts/format-code.py with clang-format 23.1.5.
+# One statement per line; short guard clauses such as 'if (x) { return y; }' stay on one line.
+---
+Language: Cpp
+BasedOnStyle: LLVM
+IndentWidth: 4
+ContinuationIndentWidth: 4
+ColumnLimit: 120
+UseTab: Never
+# Matches .gitattributes (eol=lf for C sources), whatever the checkout did.
+LineEnding: LF
+# Keep each message and test vector in one literal so the source can be searched for it.
+BreakStringLiterals: false
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+  AfterControlStatement: Never
+  AfterEnum: false
+  AfterStruct: false
+  AfterUnion: false
+  BeforeElse: false
+  SplitEmptyFunction: false
+AllowShortFunctionsOnASingleLine: All
+AllowShortBlocksOnASingleLine: Always
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: true
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortEnumsOnASingleLine: true
+IndentCaseLabels: true
+PointerAlignment: Right
+SortIncludes: Never
+ReflowComments: false
+# A call or braced list that does not fit breaks after its opening bracket and
+# continues 4 spaces in; conditions align inside their parenthesis. This also
+# keeps long byte tables packed in columns instead of one element per line.
+AlignAfterOpenBracket: true
+BreakAfterOpenBracketFunction: true
+BreakAfterOpenBracketBracedList: true
+AlignOperands: DontAlign
+AlignTrailingComments:
+  Kind: Never
+AlignEscapedNewlines: DontAlign
+AlignConsecutiveMacros: None
+IndentPPDirectives: None
+MaxEmptyLinesToKeep: 1
+KeepEmptyLines:
+  AtStartOfBlock: false
+...

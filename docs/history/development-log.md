@@ -1,7 +1,9 @@
 # Development log
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 Newest entries first. Each entry links the guide or Pi capture that holds
-the full evidence; the [proof index](../proofs/README.md) lists every run.
+the full evidence; the [proof index](../../proofs/README.md) lists every run.
 
 ## 2026-11-28 - Cache profiles, ASIDs, segmented ELFs and stack growth
 
@@ -14,10 +16,10 @@ Opt-in `ouros.cache=wb`, `wb-text` and `wb-user` profiles enable write-back
 heap, kernel text with the instruction cache, and EL0 memory, each with
 separate non-cacheable DMA pools. Segmented static ELFs add writable
 globals and BSS, and EL0 stacks grow on demand from 16 KiB to 32 KiB.
-[Four CPUs](../proofs/pi5-four-cpu-el0-2026-11-28.txt) ·
-[ASIDs](../proofs/pi5-asids-2026-11-28.txt) ·
-[Write-back EL0](../proofs/pi5-cached-user-2026-11-28.txt) ·
-[Segmented ELF](../proofs/pi5-segmented-elf-2026-11-28.txt)
+[Four CPUs](../../proofs/pi5-four-cpu-el0-2026-11-28.txt) ·
+[ASIDs](../../proofs/pi5-asids-2026-11-28.txt) ·
+[Write-back EL0](../../proofs/pi5-cached-user-2026-11-28.txt) ·
+[Segmented ELF](../../proofs/pi5-segmented-elf-2026-11-28.txt)
 
 ## 2026-11-27 - Multicore EL0, demand paging and wired DHCP
 
@@ -26,9 +28,9 @@ workers. Demand-zero reservations, broadcast TLB invalidation and cached RP1
 DMA passed on the Pi. The RP1 Ethernet driver gained a two-entry TX ring, a
 cancellable DHCP client with ARP conflict detection, renewal and rebinding.
 A spare drive passed v4-to-v5 archive import and a physical power cut.
-[Core SMP/VM](../proofs/pi5-core-smp-vm-dma-2026-11-27.txt) ·
-[Wired DHCP](../proofs/pi5-wired-dhcp-bound-2026-11-27.txt) ·
-[Power cut](../proofs/pi5-storage-migration-power-cut-2026-11-27.txt)
+[Core SMP/VM](../../proofs/pi5-core-smp-vm-dma-2026-11-27.txt) ·
+[Wired DHCP](../../proofs/pi5-wired-dhcp-bound-2026-11-27.txt) ·
+[Power cut](../../proofs/pi5-storage-migration-power-cut-2026-11-27.txt)
 
 ## 2026-11-26 - Secondary CPUs, services, IPC and socket readiness
 
@@ -37,8 +39,8 @@ multi-source event waits, named services with dependencies, irreversible
 process permissions, three secondary EL1 workers with SGIs, work queues,
 TLB remaps and page leases, system statistics, process history, process
 timers, TCP/UDP readiness, TCP half-close, `netstat`, and Ethernet carrier
-recovery. [Secondary CPUs](secondary-cpus.md) ·
-[Process control](process-control.md) · [Socket readiness](socket-readiness.md)
+recovery. [Secondary CPUs](../secondary-cpus.md) ·
+[Process control](../process-control.md) · [Socket readiness](../socket-readiness.md)
 
 ## 2026-11-24 - Ethernet, microSD, PCIe and the Core OS milestones
 
@@ -46,9 +48,9 @@ The RP1 GEM driver passed PHY reset, link, MAC loopback, ARP, ICMP, UDP and
 TCP on a direct cable. Read-only microSD reads, PCIe inventory, RTC and
 power queries, WAV tools, text pipelines and ustar archives passed. Phases
 27 to 30 completed the six original Core OS milestones, verified by
-`CORECHK.ELF`. [Ethernet](../proofs/pi5-ethernet-tcp-pass-2026-11-24.txt) ·
-[Core OS](../proofs/pi5-core-os-2026-11-24.txt) ·
-[Platform driver plan](platform-driver-plan.md)
+`CORECHK.ELF`. [Ethernet](../../proofs/pi5-ethernet-tcp-pass-2026-11-24.txt) ·
+[Core OS](../../proofs/pi5-core-os-2026-11-24.txt) ·
+[Platform driver plan](../platform-driver-plan.md)
 
 ## 2026-11-22 - Pi package download verified and HDMI text output
 
@@ -56,7 +58,7 @@ The Pi downloaded and verified the Windows ELF, refused to overwrite it
 on a repeated download, and installed and ran it as `netdemo`. Phase 11
 adds discovery and reservation of the firmware framebuffer, a color-bar
 test, and an opt-in HDMI mirror of UART text.
-[Pi package capture](../proofs/pi5-package-download-2026-11-22.txt) · [HDMI test](hdmi-framebuffer.md)
+[Pi package capture](../../proofs/pi5-package-download-2026-11-22.txt) · [HDMI test](../hdmi-framebuffer.md)
 
 ## 2026-11-22 - Verified HTTPS package download
 
@@ -64,7 +66,7 @@ test, and an opt-in HDMI mirror of UART text.
 operator's SHA-256 and the ELF loader rules, and publishes a checked
 staging file under a new name in `/data`. The Windows helper serves one
 selected file and prints the corresponding PuTTY commands.
-[Package download test](package-download.md)
+[Package download test](../package-download.md)
 
 ## 2026-11-22 - Pi transcript verified and live TLS over TCP
 
@@ -76,7 +78,7 @@ the existing operator-set UTC and pin policy, and verifies the peer
 before sending the test message.
 The physical Pi and Windows both passed the 9-byte encrypted echo.
 The Pi also passed the checked EL0 hardware-random test.
-[Pi transcript capture](../proofs/pi5-tls-transcript-2026-11-22.txt) · [Live TLS test](tls-live.md)
+[Pi transcript capture](../../proofs/pi5-tls-transcript-2026-11-22.txt) · [Live TLS test](../tls-live.md)
 
 ## 2026-11-22 - Pi pinned certificate verified and TLS transcript authentication
 
@@ -85,7 +87,7 @@ and rejected the missing pin and wrong DNS name. `TLSCHK.ELF` now checks
 the pinned leaf, CertificateVerify and server Finished in a captured TLS
 1.3 handshake from an OpenSSL loopback session. It exercises the same
 boot-local trust and UTC policy as the certificate test.
-[Pi certificate capture](../proofs/pi5-pinned-cert-2026-11-22.txt) · [TLS transcript test](tls-transcript.md)
+[Pi certificate capture](../../proofs/pi5-pinned-cert-2026-11-22.txt) · [TLS transcript test](../tls-transcript.md)
 
 ## 2026-11-22 - Pi UTC verified and pinned certificate checks
 
@@ -94,7 +96,7 @@ the valid trust window, and rejected the expired one. `CERTCHK.ELF`
 now checks an exact pinned self-signed P-256 server certificate's DNS name,
 signature, DER fingerprint and validity. The kernel exposes a read-only
 trust check to EL0. Live TLS authentication is a later increment.
-[Pi UTC capture](../proofs/pi5-trust-time-2026-11-22.txt) · [Certificate checks](pinned-certificates.md)
+[Pi UTC capture](../../proofs/pi5-trust-time-2026-11-22.txt) · [Certificate checks](../pinned-certificates.md)
 
 ## 2026-11-22 - Pi TCP verified and Phase 10 time and trust
 
@@ -104,7 +106,7 @@ The Phase 10 build adds operator-set UTC, a checked EL0 UTC query, and
 boot-local trust fingerprints with validity-window preflight. Native and
 both QEMU profiles passed. The preview changes `OUROS.IMG` and adds
 `UTCCHECK.ELF`. The Pi UTC test remains open.
-[TCP evidence](../proofs/pi5-tcp-echo-2026-11-22.txt) · [UTC and trust guide](trust-time.md)
+[TCP evidence](../../proofs/pi5-tcp-echo-2026-11-22.txt) · [UTC and trust guide](../trust-time.md)
 
 ## 2026-11-22 - EL0 local TCP clients
 
@@ -114,7 +116,7 @@ reset and close. `TCPCHK.ELF` transfers the 16 KiB boot fixture to a local
 peer, verifies the echoed bytes, and reports SHA-256. Both QEMU profiles
 passed the transfer and the Windows helper passed loopback. The Pi boot-file
 preview selects `OUROS.IMG` and the new app. Physical transfer remains
-pending. [TCP ABI and commands](tcp-sockets.md)
+pending. [TCP ABI and commands](../tcp-sockets.md)
 
 ## 2026-11-22 - EL0 local UDP sockets
 
@@ -125,7 +127,7 @@ including ownership, checked buffers, process exit, timeouts and link loss.
 The Windows echo helper passed loopback, and the updater preview selected
 the kernel, process viewer and new echo app. The Pi passed a 10-byte round
 trip with the Windows echo helper, and the child exited with code 0.
-[ABI and Pi commands](udp-sockets.md) · [Pi and Windows capture](../proofs/pi5-udp-echo-2026-11-22.txt)
+[ABI and Pi commands](../udp-sockets.md) · [Pi and Windows capture](../../proofs/pi5-udp-echo-2026-11-22.txt)
 
 ## 2026-11-22 - Pi hotspot reconnect verified and group key rotation
 
@@ -135,7 +137,7 @@ radio DOWN, key deletion and policy restoration. The next build handles
 authenticated group-key changes during a running session. Native tests
 passed duplicate, replay, link loss and failed-install cases. The real
 Pi rotation test remains open.
-[Pi reconnect capture](../proofs/pi5-hotspot-reconnect-2026-11-22.txt) · [Rotation test](background-networking.md#test-rotation-on-raspberry-pi-5)
+[Pi reconnect capture](../../proofs/pi5-hotspot-reconnect-2026-11-22.txt) · [Rotation test](../background-networking.md#test-rotation-on-raspberry-pi-5)
 
 ## 2026-11-22 - Reconnect after a hotspot restart
 
@@ -144,7 +146,7 @@ Each retry now scans before joining. `netup -R` supports hotspots that
 change BSSID by deriving SAE for the newly observed peer. Native scan and
 target tests and both QEMU worker profiles passed. The updater preview
 against the prior rejoin build selected only `OUROS.IMG`. The live toggle
-test remains open. [Pi test steps](background-networking.md#same-access-point-reconnect)
+test remains open. [Pi test steps](../background-networking.md#same-access-point-reconnect)
 
 ## 2026-11-22 - Wi-Fi rejoin and group rekey wire validation
 
@@ -153,7 +155,7 @@ build permits another `netup` after confirmed teardown and gives each join
 its own firmware transaction range. The shell directs an SSID containing an
 apostrophe to the monitor. The offline group rekey validator passed 16
 independent signed and wrapped exchanges with byte-exact replies.
-[Pi cleanup capture](../proofs/pi5-link-loss-cleanup-2026-11-22.txt) · [Pi test steps](background-networking.md#same-access-point-reconnect)
+[Pi cleanup capture](../../proofs/pi5-link-loss-cleanup-2026-11-22.txt) · [Pi test steps](../background-networking.md#same-access-point-reconnect)
 
 ## 2026-11-22 - Live DHCP renewal and reconnect candidate
 
@@ -161,7 +163,7 @@ The Pi passed `networktest el0`, two gateway ping sets and three DHCP
 renewals. `netinfo` now reports an active association as online. The
 next build adds opt-in same-access-point reconnect with fresh SAE and
 DHCP after confirmed cleanup. Native models passed the loss and cleanup
-checks. [Pi renewal capture](../proofs/pi5-dhcp-renewal-2026-11-22.txt) · [Reconnect guide](background-networking.md#same-access-point-reconnect)
+checks. [Pi renewal capture](../../proofs/pi5-dhcp-renewal-2026-11-22.txt) · [Reconnect guide](../background-networking.md#same-access-point-reconnect)
 
 ## 2026-11-22 - DHCP lease renewal and monitor guidance
 
@@ -170,7 +172,7 @@ now directs Wi-Fi commands to the monitor, which accepts `networktest e10`
 as an alias for `networktest el0`. Background Wi-Fi renews at T1 and tries
 broadcast rebinding at T2. `netrenew` queues an early request for hardware
 verification. Native tests exercise renewal during a ping and cleanup after
-a lease rejection. [Pi smoke capture](../proofs/pi5-network-worker-smoke-2026-11-22.txt) · [Verification guide](background-networking.md)
+a lease rejection. [Pi smoke capture](../../proofs/pi5-network-worker-smoke-2026-11-22.txt) · [Verification guide](../background-networking.md)
 
 ## 2026-11-22 - Background Wi-Fi worker
 
@@ -179,7 +181,7 @@ with the connection active. Polling has its own guarded stack and runs at
 cooperative checkpoints, including between EL0 timer dispatches. Native
 tests passed ping, failure and cleanup cases. Both QEMU profiles passed
 the worker and EL0 checkpoint tests. The Pi boot-file update is ready for
-live testing. [Commands and verification](background-networking.md)
+live testing. [Commands and verification](../background-networking.md)
 
 ## 2026-11-22 - Local application lifecycle
 
@@ -189,7 +191,7 @@ and v5 install, blocked publication, rollback, cold reboot and uninstall
 checks. A boot-file preview against the Phase 5 delivery selected only
 `OUROS.IMG`. The Pi boot verified `applist`. App installation, rollback and
 uninstall remain open on hardware.
-[Commands and verification](app-lifecycle.md) · [Pi capture](../proofs/pi5-app-lifecycle-boot-2026-11-22.txt)
+[Commands and verification](../app-lifecycle.md) · [Pi capture](../../proofs/pi5-app-lifecycle-boot-2026-11-22.txt)
 
 ## 2026-11-22 - Extent-backed storage prototype
 
@@ -199,7 +201,7 @@ metadata generation. Native tests passed interrupted writes and recovery.
 Both QEMU profiles passed v4 import, cold reopening, and fallback when the
 newest file was corrupted. The default image still uses v4. The v5 image is
 packaged for spare-drive Pi verification. The Pi booted it and reported the
-expected v5 limits. [Format and verification](data-v5.md) · [Pi boot capture](../proofs/pi5-data-v5-boot-2026-11-22.txt)
+expected v5 limits. [Format and verification](../data-v5.md) · [Pi boot capture](../../proofs/pi5-data-v5-boot-2026-11-22.txt)
 
 ## 2026-11-22 - Two shell jobs and command lists
 
@@ -211,7 +213,7 @@ returned to a fresh kernel banner after the watchdog reset. The follow-up
 splits shell help output and uses firmware boot metadata to route USB startup
 on a warm boot. The corrected build printed the complete help text, passed
 both workflows again, and booted back into the shell after the watchdog reset.
-[Commands and verification](shell-workflows.md) · [Pi capture](../proofs/pi5-safe-reboot-2026-11-22.txt)
+[Commands and verification](../shell-workflows.md) · [Pi capture](../../proofs/pi5-safe-reboot-2026-11-22.txt)
 
 ## 2026-11-22 - Safe reboot
 
@@ -220,7 +222,7 @@ for the storage controller before requesting reset. Native tests confirm
 that a failed flush or controller stop blocks reset. QEMU passed PSCI HVC
 and SMC reboots with retained data hashes. The Pi watchdog test confirmed
 a fresh boot, remounted USB storage, and matching data generation and file hash.
-[Commands and evidence](safe-reboot.md) · [Pi capture](../proofs/pi5-safe-reboot-2026-11-22.txt)
+[Commands and evidence](../safe-reboot.md) · [Pi capture](../../proofs/pi5-safe-reboot-2026-11-22.txt)
 
 ## 2026-11-21 - Peripheral IRQ dispatch
 
@@ -232,7 +234,7 @@ The native model, both QEMU profiles and the boot updater passed. On
 2026-11-22 the Pi 5 delivered two compare interrupts and two deferred
 callbacks. Timer context preservation, EL0 preemption, FAT reads and snapshot
 generation 14 verification also passed.
-[Commands and evidence](peripheral-irqs.md) · [Pi capture](../proofs/pi5-peripheral-irqs-2026-11-22.txt)
+[Commands and evidence](../peripheral-irqs.md) · [Pi capture](../../proofs/pi5-peripheral-irqs-2026-11-22.txt)
 
 ## 2026-11-21 - Memory accounting and pressure
 
@@ -242,7 +244,7 @@ classify quota, fragmentation and backing-page failures through syscall 45.
 `MEMCHK.ELF pressure` verifies that exhaustion preserves live pages and the
 arena can be reused afterward. The Pi test passed with both children reaped
 and the physical-page, kernel heap and file-handle counts restored.
-[Commands and ABI](memory-pressure.md) · [Pi capture](../proofs/pi5-memory-pressure-2026-11-21.txt)
+[Commands and ABI](../memory-pressure.md) · [Pi capture](../../proofs/pi5-memory-pressure-2026-11-21.txt)
 
 ## 2026-11-21 - In-place application memory resizing
 
@@ -250,21 +252,21 @@ Added `RESIZE_PAGES=44` for private allocation runs. It preserves existing
 pages during growth, maps zeroed new pages and releases the unmapped tail on
 shrink. `uos_realloc` tries in-place resizing for dedicated runs before moving
 them. The Pi passed `HEAPCHK.ELF resize` with child exit 0.
-[Memory ABI](user-memory.md) · [Pi capture](../proofs/pi5-heap-resize-2026-11-21.txt)
+[Memory ABI](../user-memory.md) · [Pi capture](../../proofs/pi5-heap-resize-2026-11-21.txt)
 
 ## 2026-11-21 - Open-ended serial shell sessions
 
 The boot shell and `appshell` stay open while idle. Ctrl+C clears the input
 line without losing an outstanding background job. Foreground children
 and `appterm` keep their deadlines. A program that replaces the shell with
-`exec` gets a 30-second deadline. [Terminal behavior](user-shell.md)
+`exec` gets a 30-second deadline. [Terminal behavior](../user-shell.md)
 
 ## 2026-11-21 - Snapshot bank verification and previous-generation backup
 
 Added `datacheck` to verify both mounted snapshot banks from media and
 `dataexport previous` to export the older valid generation through the
 existing serial backup format. Both use bounded sector reads while the live
-snapshot remains available. [Data recovery](data-recovery.md)
+snapshot remains available. [Data recovery](../data-recovery.md)
 
 ## 2026-11-21 - Verified boot-file updates
 
@@ -272,16 +274,16 @@ Added a Windows package builder and a boot-volume updater with a preview,
 SHA256 readback and rollback from verified PC backups. The package pairs the
 Pi header kernel with its user programs. The hardware capture verifies
 automatic shell startup, exit and the v4 capacity checks.
-[Update workflow](boot-updates-tharun_verified.md) · [Pi capture](../proofs/pi5-startup-v4chk-2026-11-21.txt)
+[Update workflow](../boot-updates-tharun_verified.md) · [Pi capture](../../proofs/pi5-startup-v4chk-2026-11-21.txt)
 
 ## 2026-11-21 — Automatic serial-shell startup
 
-The [Pi capture](../proofs/pi5-data-v4-mount-2026-11-21.txt) verifies manual
+The [Pi capture](../../proofs/pi5-data-v4-mount-2026-11-21.txt) verifies manual
 mount of the SanDisk v4 volume and the mount-query utility. Added a firmware
 boot option and a monitor command to open the shell after mounting storage
 and initializing its execution environment. The header image now includes
 the boot option and the builder produces a two-file update for the existing
-v4 installation. [Usage and hardware acceptance](startup.md)
+v4 installation. [Usage and hardware acceptance](../startup.md)
 
 ## 2026-11-15 - Snapshot v4 capacity and mount-query syscall
 

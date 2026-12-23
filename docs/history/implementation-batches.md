@@ -1,8 +1,10 @@
 # OurOS implementation batches
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 **Current batch:** RV64 userland parity. The remaining Pi 5 hardware gates are tracked below.
 
-The [earlier implementation and verification plan](implementation-plan.md)
+The [earlier implementation and verification plan](../implementation-plan.md)
 records the original milestones and commit audit.
 
 Work through the batches below in order. Each batch has five deliverables,
@@ -25,10 +27,10 @@ the changes and a number-free commit message for the maintainer to publish.
   Automatic trial rejection and commit, USB reads, OurFS v7 integrity, and the
   `/data` sentinel passed. The follow-up run also passed RP1 DMA, the deferred
   GIC IRQ test, watchdog arm/feed/disarm, GEM loopback, and passive Wi-Fi scan.
-  [Release acceptance](rpi5-release-acceptance.md) · [Automatic trial capture](../proofs/pi5-automatic-trial-health-2026-12-12.txt)
+  [Release acceptance](../rpi5-release-acceptance.md) · [Automatic trial capture](../../proofs/pi5-automatic-trial-health-2026-12-12.txt)
 - The QEMU acceptance matrix passed shell, exec, fork, pipelines, and
   persistent storage on AArch64, RV64, and x86_64. The x86_64 suite also passed
-  a 32 KiB transfer through seven stages. [Acceptance suite](../scripts/test-cross-arch.py) · [x86_64 verification](x86_64.md)
+  a 32 KiB transfer through seven stages. [Acceptance suite](../../scripts/test-cross-arch.py) · [x86_64 verification](../x86_64.md)
 - The current Pi backlog starts with PAN after returning from EL0, the SPI
   and PWM MMIO discovery path, Bluetooth HCI transmit, and live RP1 MSI-X.
   Physical microSD and NVMe I/O need the corresponding peripherals.
@@ -43,7 +45,7 @@ the changes and a number-free commit message for the maintainer to publish.
 | 4 | Validate RP1 MSI-X discovery and prove live interrupt delivery on the supported Pi firmware layout. | The preflight identifies the live PCIe bus and doorbell window. A bounded peripheral IRQ test confirms delivery, acknowledgement, and route restoration. The unsupported path returns a diagnostic without changing claims. |
 | 5 | Extend the Pi acceptance runner with named platform checks and offline UART replay. | The runner reports passed, failed, and skipped checks individually. Replay fixtures cover command failures and unavailable peripherals. A live run confirms slot A, USB and v7 health, the sentinel, and resource restoration. |
 
-[Existing Pi harness](../scripts/test-pi5-hil.ps1) · [Proof verifier](../scripts/verify-proof.ps1) · [Platform driver plan](platform-driver-plan.md)
+[Existing Pi harness](../../scripts/test-pi5-hil.ps1) · [Proof verifier](../../scripts/verify-proof.ps1) · [Platform driver plan](../platform-driver-plan.md)
 
 ### Batch 1 progress
 
@@ -55,7 +57,7 @@ the changes and a number-free commit message for the maintainer to publish.
 | 4 | Host tests cover temporary numbering, doorbell and vector readback, and rollback. The Pi passed the GIC software-edge test. During `FIX6.ORB`, all three optional preflight probes identified the running `usb0` xHCI controller and refused temporary configuration before `/boot` mounted. | Verify endpoint-generated MSI-X with the bridge, doorbell, and interrupt route active. |
 | 5 | Replay checks slot identity, filesystem format, resource claims and repeated Bluetooth results. The `FIX6.ORB` trial mounted slot B with `tryboot=1`, then returned to slot A at sequence 3 with `tryboot=0`. The sentinel and zero open files matched before and after the trial. | Capture a complete named matrix after the Bluetooth fix. The manual `FIX6.ORB` transcript has two command-entry errors and omits some matrix steps. |
 
-The [platform candidate ZIP](../image_files/OurOS-Pi5-header-platform-verification.zip)
+The [platform candidate ZIP](../../image_files/OurOS-Pi5-header-platform-verification.zip)
 includes a standalone disk image and a signed kernel trial for the existing
 A/B acceptance drive. QEMU staged the signed trial to B, verified the
 destination kernel hash, and read the original v7 sentinel. The full disk
@@ -72,7 +74,7 @@ volume.
 | 9 | Expand signed full-distribution upgrade coverage to interrupted staging. | Tests interrupt file copy and selector/state publication in both slot directions. Repeated recovery preserves the approved slot and sentinel. |
 | 10 | Add read-only validation of A/B image layout and signed bundle compatibility to the packaging flow. | Automated checks reject missing `SLOTSTAT.BIN`, mismatched kernels/manifests, and incompatible data or exchange layouts before any physical write. |
 
-[OurFS v7 format and recovery](ourfs-v7.md) · [Concurrent v7 workload](../scripts/test-v7-workload.py) · [Release test](../scripts/test-release-qemu.py)
+[OurFS v7 format and recovery](../ourfs-v7.md) · [Concurrent v7 workload](../../scripts/test-v7-workload.py) · [Release test](../../scripts/test-release-qemu.py)
 
 ### Batch 2 progress
 
@@ -84,7 +86,7 @@ volume.
 | 9 | A full 361-file install was interrupted during copying and succeeded on retry. QEMU also passed interrupted signed staging and commit in both slot directions, repeated recovery and sentinel retention. | Complete. |
 | 10 | Packaging validates the factory layout, installer state and mirrors, v7 sentinel and both signed fixtures before publishing. Ten corruption cases pass in the host suite wired into CI. | Complete. |
 
-The [storage and release acceptance ZIP](../image_files/OurOS-Pi5-header-storage-release-acceptance.zip)
+The [storage and release acceptance ZIP](../../image_files/OurOS-Pi5-header-storage-release-acceptance.zip)
 passed QEMU verification and a physical SanDisk USB boot. The Pi reported
 firmware partition 1 with `tryboot=0`, slot A at sequence 1, the packaged
 kernel digest, and the expected OurFS v7 sentinel. The physical storage
@@ -100,7 +102,7 @@ write and recovery gates remain listed above.
 | 14 | Build RV64 HTTP and TLS clients against that socket path. | A local fixture passes HTTP and HTTPS body verification. A mismatched certificate identity and a failed connection return errors with clean descriptor teardown. |
 | 15 | Load RV64 PIE and shared runtime libraries. | QEMU runs one relocated PIE and two processes sharing a read-only library image. Invalid relocations are rejected and private writable pages remain isolated. |
 
-[Current RV64 implementation and tests](riscv64.md)
+[Current RV64 implementation and tests](../riscv64.md)
 
 Task 12 passed on both RV64 boot formats. The tests exercised shared-page
 copying, promotion after a child exits, isolation across protection changes,
@@ -108,7 +110,7 @@ cross-page syscall writes, repeated unmaps, and fork refusal at the depth
 limit. The shell restored the allocator baseline. The updated RV64 build
 also passed the shared shell, exec, fork, pipeline and persistence matrix
 with AArch64 and x86_64.
-[RV64 copy-on-write boot ZIP](../image_files/OurOS-QEMU-RV64-cow.zip)
+[RV64 copy-on-write boot ZIP](../../image_files/OurOS-QEMU-RV64-cow.zip)
 
 ### December 14–20, 2026 plan
 
@@ -150,7 +152,7 @@ persistence on AArch64, RV64, and x86_64.
 Tasks 11, 13, and 14 passed. Task 15 passed the static PIE relocation and
 out-of-range rejection checks. Batch 6 completed its shared-library checks
 with two clients sharing the RV64 `libuos.so` image.
-[Verified RV64 SMP and networking ZIP](../image_files/OurOS-QEMU-RV64-smp-network.zip)
+[Verified RV64 SMP and networking ZIP](../../image_files/OurOS-QEMU-RV64-smp-network.zip)
 
 ## Batch 4 — AArch64 concurrency and storage scale
 
@@ -162,7 +164,7 @@ with two clients sharing the RV64 `libuos.so` image.
 | 19 | Grow writable OurFS v7 files beyond the current 2 MiB ceiling. | Large sparse and contiguous files support random writes, truncate, and integrity verification. The crash harness exercises allocation and journal limits, with space reclamation checked after unlink. |
 | 20 | Improve buffered I/O and shared-mapping coherency on v7. | Competing descriptor and `MAP_SHARED` writes have defined visibility. `fsync` and `msync` report failures and retain acknowledged contents across simulated cuts. |
 
-[Core VM and SMP](core-vm-smp.md) · [OurFS v7 limits](ourfs-v7.md)
+[Core VM and SMP](../core-vm-smp.md) · [OurFS v7 limits](../ourfs-v7.md)
 
 ## Batch 5 — Standalone Pi desktop and devices
 
@@ -174,7 +176,7 @@ with two clients sharing the RV64 `libuos.so` image.
 | 24 | Verify wired IPv6 neighbor discovery and SLAAC on the Pi. | With a local router fixture, the Pi receives advertisements, configures an address, resolves a neighbor, and completes a local IPv6 exchange. |
 | 25 | Qualify supervised Wi-Fi reconnect and DHCP recovery. | A controlled access-point outage and return restore the lease and local traffic without leaking driver claims or changing persisted data. |
 
-[Local console and desktop](hdmi-framebuffer.md) · [Background networking](background-networking.md)
+[Local console and desktop](../hdmi-framebuffer.md) · [Background networking](../background-networking.md)
 
 ## Next implementation plan
 

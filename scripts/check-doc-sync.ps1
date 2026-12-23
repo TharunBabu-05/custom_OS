@@ -50,3 +50,7 @@ if (!$readme.Contains('(docs/architecture.md#architecture-decisions)') -or !$rea
 foreach ($decision in Get-ChildItem -LiteralPath (Join-Path $root 'docs/adr') -File -Filter '*.md') {
     if (!$architecture.Contains("(adr/$($decision.Name))")) { throw "Unlinked architecture decision $($decision.Name)" }
 }
+& python (Join-Path $PSScriptRoot 'docs-index.py')
+if ($LASTEXITCODE) { throw 'Documentation index or links are out of date' }
+& python (Join-Path $PSScriptRoot 'check-sources.py')
+if ($LASTEXITCODE) { throw 'A source file is not used by any build' }

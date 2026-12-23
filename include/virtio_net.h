@@ -5,6 +5,6 @@
 
 bool qemu_network_command(const char *);
 bool qemu_ipv6_bindable(const uint8_t *address);
-int64_t qemu_ipv6_socket(uint64_t owner,unsigned,const struct uos_ipv6_peer *);
+int64_t qemu_ipv6_socket(uint64_t owner, unsigned, const struct uos_ipv6_peer *);
 bool qemu_loopback_route(unsigned cpu);
 #endif

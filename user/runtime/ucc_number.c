@@ -4,7 +4,7 @@
 #endif
 int ucc_hex_digit(int ch);
 
-int ucc_integer(char *source,UCC_WORD *value,int *size)
+int ucc_integer(char *source, UCC_WORD *value, int *size)
 {
     int offset = 0;
     int base = 10;

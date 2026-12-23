@@ -15,7 +15,5 @@ void probe_entry(void);
 void probe_entry(void)
 {
     probe_result = 0x1234UL + probe_current_el();
-    for (;;) {
-        __asm__ volatile ("nop");
-    }
+    for (;;) { __asm__ volatile("nop"); }
 }

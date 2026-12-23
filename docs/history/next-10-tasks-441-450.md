@@ -1,5 +1,7 @@
 # Tasks 441-450 - POSIX runtime compatibility
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 This batch extends the SDK's existing partial POSIX runtime using the native
 numbered descriptor, working-directory, process and timing interfaces.
 

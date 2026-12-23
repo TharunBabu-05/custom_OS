@@ -4,5 +4,5 @@
 #define LOCK_EX 2
 #define LOCK_NB 4
 #define LOCK_UN 8
-int flock(int,int);
+int flock(int, int);
 #endif

@@ -1,5 +1,7 @@
 # OurOS implementation plan, tasks 46–85
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 **Baseline** · December 13, 2026 · `9f096fe`
 
 This phase starts with P3 networking interoperability, then advances storage,
@@ -12,13 +14,13 @@ The wired failover run is paused. P2 remains open for physical dual-uplink
 failover, SD/NVMe recovery, HDMI desktop, and Zero 2 W boot. Host and QEMU
 results below establish their own acceptance scope. The archived P2 results
 and remaining physical procedures are in the
-[consolidation roadmap](consolidation-roadmap.md#p2--close-the-pi-5-hardware-gaps-612-weeks).
+[consolidation roadmap](../consolidation-roadmap.md#p2--close-the-pi-5-hardware-gaps-612-weeks).
 
 ## Batch 10 · TLS 1.3 interoperability
 
 Extend the existing P-256 and AES-128-GCM path with independently checked
 alternatives and certificate rejection cases. Use local reference peers.
-[Current TLS evidence](tls-live.md)
+[Current TLS evidence](../tls-live.md)
 
 | ID | Task | Acceptance |
 | --- | --- | --- |
@@ -43,16 +45,16 @@ Do 46 first. Use the fixture for 47–50 and record actual negotiations in each 
 The host fixture also passed under Clang ASan and UBSan. RV64 QEMU passed
 its HTTPS and hostname-rejection regression. Pi hardware verification
 remains pending for this batch.
-[TLS profile and test links](tls-live.md#reference-peer-interoperability)
+[TLS profile and test links](../tls-live.md#reference-peer-interoperability)
 
-[Pi 5 A/B ZIP](../image_files/OurOS-Pi5-header-tls13.zip) ·
-[AArch64 QEMU ZIP](../image_files/OurOS-QEMU-AArch64-tls13.zip) ·
-[RV64 QEMU ZIP](../image_files/OurOS-QEMU-RV64-tls13.zip)
+[Pi 5 A/B ZIP](../../image_files/OurOS-Pi5-header-tls13.zip) ·
+[AArch64 QEMU ZIP](../../image_files/OurOS-QEMU-AArch64-tls13.zip) ·
+[RV64 QEMU ZIP](../../image_files/OurOS-QEMU-RV64-tls13.zip)
 
 ## Batch 11 · HTTPS and trust lifecycle
 
 Build on the TLS fixture and the existing HTTP and package clients.
-[HTTPS package workflow](package-download.md)
+[HTTPS package workflow](../package-download.md)
 
 | ID | Task | Acceptance |
 | --- | --- | --- |
@@ -83,16 +85,16 @@ test certificates run locally in CI.
   as well as the redirect limit, downgrade rejection, and rejection of
   a hostname that lacks an explicit address mapping.
 
-[HTTPS commands and scope](tls-live.md#persistent-trust-and-http) ·
-[Pi 5 A/B ZIP](../image_files/OurOS-Pi5-header-https.zip) ·
-[AArch64 QEMU ZIP](../image_files/OurOS-QEMU-AArch64-https.zip) ·
-[RV64 QEMU ZIP](../image_files/OurOS-QEMU-RV64-https.zip)
+[HTTPS commands and scope](../tls-live.md#persistent-trust-and-http) ·
+[Pi 5 A/B ZIP](../../image_files/OurOS-Pi5-header-https.zip) ·
+[AArch64 QEMU ZIP](../../image_files/OurOS-QEMU-AArch64-https.zip) ·
+[RV64 QEMU ZIP](../../image_files/OurOS-QEMU-RV64-https.zip)
 
 ## Batch 12 · OpenSSH interoperability
 
 Advance the existing SSH app and PTY path with a stock OpenSSH endpoint in
 each direction. Keep credentials and test keys confined to disposable fixtures.
-[Current network applications](distributed-networking.md)
+[Current network applications](../distributed-networking.md)
 
 | ID | Task | Acceptance |
 | --- | --- | --- |
@@ -110,13 +112,13 @@ sessions, handled live window resize and stdin EOF, rejected a removed key,
 and transferred 96 KiB with low rekey limits. After an injected write failure
 and reboot, the SSH client connected using the prior `known_hosts` entry.
 The host fixture also forced rekeys from each side and interrupted a rekey.
-[SSH test harness](../scripts/test-ssh-interop.py)
+[SSH test harness](../../scripts/test-ssh-interop.py)
 
 ## Batch 13 · DNS, IPv6 and packet policy
 
 Extend the existing dual-stack QEMU networking path using local DNS servers
 and packet fixtures. The Pi Ethernet and Wi-Fi route test can stay paused.
-[Current network acceptance](p2-wired-acceptance.md)
+[Current network acceptance](../p2-wired-acceptance.md)
 
 | ID | Task | Acceptance |
 | --- | --- | --- |
@@ -136,17 +138,17 @@ with an unreachable IPv6 address. The firewall profile is active during IPv4
 DHCP, IPv6 SLAAC, DNS, and HTTPS. A second fixture injects valid out-of-order
 IPv4 and IPv6 fragments and checks delivery and filtering on the completed
 packet. Host tests cover overlap, expiration, queue exhaustion, and TCP reset
-cleanup. [QEMU network fixtures](../scripts/test-tls13-qemu.py) ·
-[Host protocol checks](../tests/net_protocols_host.c)
+cleanup. [QEMU network fixtures](../../scripts/test-tls13-qemu.py) ·
+[Host protocol checks](../../tests/net_protocols_host.c)
 
-[Pi 5 A/B acceptance ZIP](../image_files/OurOS-Pi5-header-dns-policy.zip) ·
-[AArch64 QEMU ZIP](../image_files/OurOS-QEMU-AArch64-dns-policy.zip)
+[Pi 5 A/B acceptance ZIP](../../image_files/OurOS-Pi5-header-dns-policy.zip) ·
+[AArch64 QEMU ZIP](../../image_files/OurOS-QEMU-AArch64-dns-policy.zip)
 
 ## Batch 14 · OurFS v7 capacity and recovery
 
 Build on the existing 16 MiB write path, journal replay, and checked disk
 interchange. Use disposable sparse images and retain prior-format fixtures.
-[Current on-disk format and test scope](ourfs-v7.md)
+[Current on-disk format and test scope](../ourfs-v7.md)
 
 | ID | Task | Acceptance |
 | --- | --- | --- |
@@ -162,11 +164,11 @@ The same suite covers 128 MiB files and cut points during inode growth,
 positioned writes, and snapshot removal. The FAT32 checker passes factory
 exchange images and detects corrupt mirrors, cycles, cross-links, and
 invalid directory records without modifying the input files.
-[Indexed format and recovery](ourfs-v7.md) ·
-[FAT32 checker tests](../scripts/test-fsck-exchange.py)
+[Indexed format and recovery](../ourfs-v7.md) ·
+[FAT32 checker tests](../../scripts/test-fsck-exchange.py)
 
-[Pi 5 A/B acceptance ZIP](../image_files/OurOS-Pi5-header-v7-capacity.zip) ·
-[AArch64 QEMU ZIP](../image_files/OurOS-QEMU-AArch64-v7-capacity.zip)
+[Pi 5 A/B acceptance ZIP](../../image_files/OurOS-Pi5-header-v7-capacity.zip) ·
+[AArch64 QEMU ZIP](../../image_files/OurOS-QEMU-AArch64-v7-capacity.zip)
 
 Do 66 before 67. Start 69 with the existing snapshot fixtures, then repeat the
 recovery run on the larger volumes from 66–68.
@@ -175,7 +177,7 @@ recovery run on the larger volumes from 66–68.
 
 Extend the existing worker file and VirtIO completion paths in measured
 increments. Keep the existing public syscall IDs and verify their contracts.
-[Current SMP and VM paths](core-vm-smp.md)
+[Current SMP and VM paths](../core-vm-smp.md)
 
 | ID | Task | Acceptance |
 | --- | --- | --- |
@@ -211,7 +213,7 @@ Batch results on AArch64
 
 Use the existing runtime, signed package format, and service supervisor to
 prove a third-party application can be built, installed, started, and updated.
-[Package and storage applications](storage-apps.md)
+[Package and storage applications](../storage-apps.md)
 
 | ID | Task | Acceptance |
 | --- | --- | --- |
@@ -243,7 +245,7 @@ Batch verification
 
 Use the independent architecture jobs and existing release manifests as the
 entry point for qualified candidate ZIPs.
-[Current verification workflow](../.github/workflows/verify.yml)
+[Current verification workflow](../../.github/workflows/verify.yml)
 
 | ID | Task | Acceptance |
 | --- | --- | --- |

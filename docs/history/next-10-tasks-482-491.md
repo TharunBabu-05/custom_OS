@@ -1,5 +1,7 @@
 # Tasks 482–491 — POSIX, dynamic SDK and self-hosting
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 This batch extends the existing ABI v1.1 runtime and preserves frozen syscall
 numbers and error values. The table records the boundaries of implementation
 and local qualification.

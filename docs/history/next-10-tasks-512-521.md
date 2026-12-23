@@ -1,5 +1,7 @@
 # Batch 6 verification record
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 The local candidate was built from the Batch 6 working tree based on `7a25ac8`. Its packages, SDK and checksums are staged under `build/`. Release promotion requires a committed source revision and a hosted qualification run for that revision.
 
 | Task | Implementation and local evidence | Remaining acceptance |
@@ -15,4 +17,4 @@ The local candidate was built from the Batch 6 working tree based on `7a25ac8`. 
 | 520 | The contributor guide covers tools, ABI changes, apps, flashing and UART capture. The documentation workflow replay passed in a fresh clone with the batch changes applied. | Complete the second-maintainer tool installation and physical bench walkthrough. |
 | 521 | Four release ZIPs and the SDK passed offline verification. AArch64, RV64 and x86-64 passed release acceptance and cross-architecture disk interchange. The Zero 2 W image passed boot-file readback, image hash verification and offline fsck. Extracted SDK, zlib and portable application checks passed on all three QEMU architectures. AArch64 signed deployment and the Pi 5 QEMU signed A/B checks passed. | Collect physical P2 and watchdog acceptance, complete independent replay and qualify the hosted run before tagging. |
 
-The local qualification report in `build/batch6-candidate-summary/release-qualification.json` records `UNQUALIFIED` because the tested candidate came from a modified checkout and hosted job results are missing. After correcting the Windows portable launcher, the refreshed package set in `build/batch6-final-candidate` passed offline verification and its own 14-asset release dry run. The release acceptance and two-root reproduction reports remain bound to the earlier rehearsal artifacts. [Contributor guide](CONTRIBUTING.md) · [Release procedure](portable-release.md)
+The local qualification report in `build/batch6-candidate-summary/release-qualification.json` records `UNQUALIFIED` because the tested candidate came from a modified checkout and hosted job results are missing. After correcting the Windows portable launcher, the refreshed package set in `build/batch6-final-candidate` passed offline verification and its own 14-asset release dry run. The release acceptance and two-root reproduction reports remain bound to the earlier rehearsal artifacts. [Contributor guide](../CONTRIBUTING.md) · [Release procedure](../portable-release.md)

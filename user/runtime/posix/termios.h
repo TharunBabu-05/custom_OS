@@ -13,10 +13,10 @@ typedef unsigned char cc_t;
 #define TCSADRAIN 1
 #define TCSAFLUSH 2
 struct termios {
-    tcflag_t c_iflag,c_oflag,c_cflag,c_lflag;
+    tcflag_t c_iflag, c_oflag, c_cflag, c_lflag;
     cc_t c_cc[NCCS];
 };
-int tcgetattr(int,struct termios *);
-int tcsetattr(int,int,const struct termios *);
+int tcgetattr(int, struct termios *);
+int tcsetattr(int, int, const struct termios *);
 void cfmakeraw(struct termios *);
 #endif

@@ -175,13 +175,15 @@
 #define SCNuFAST64 SCNu64
 #define SCNxFAST64 SCNx64
 
-typedef struct { intmax_t quot,rem; } imaxdiv_t;
-static inline intmax_t imaxabs(intmax_t n) { return n<0 ? -n : n; }
-static inline imaxdiv_t imaxdiv(intmax_t n,intmax_t d)
+typedef struct {
+    intmax_t quot, rem;
+} imaxdiv_t;
+static inline intmax_t imaxabs(intmax_t n) { return n < 0 ? -n : n; }
+static inline imaxdiv_t imaxdiv(intmax_t n, intmax_t d)
 {
-    imaxdiv_t value={n/d,n%d};
+    imaxdiv_t value = {n / d, n % d};
     return value;
 }
-static inline intmax_t strtoimax(const char *text,char **end,int base) { return strtoll(text,end,base); }
-static inline uintmax_t strtoumax(const char *text,char **end,int base) { return strtoull(text,end,base); }
+static inline intmax_t strtoimax(const char *text, char **end, int base) { return strtoll(text, end, base); }
+static inline uintmax_t strtoumax(const char *text, char **end, int base) { return strtoull(text, end, base); }
 #endif

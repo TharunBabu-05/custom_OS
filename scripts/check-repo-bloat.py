@@ -98,6 +98,68 @@ def check_retirement(root, allowlist, manifest, *, remote=False):
         raise ValueError("Retirement manifest retained records differ from the allowlist")
 
 
+def remote_digest(url, fetch=urlopen):
+    """SHA-256 and size of a hosted release asset; raises OSError when it is missing."""
+    with fetch(url, timeout=120) as response:
+        digest, size = hashlib.sha256(), 0
+        for chunk in iter(lambda: response.read(1024*1024), b""):
+            digest.update(chunk);size+=len(chunk)
+    return digest.hexdigest(), size
+
+
+def retire_verified(root=ROOT, *, fetch=urlopen, untrack=True):
+    """Retire every retained archive whose release asset is uploaded and matches.
+
+    ADR 0005: a tracked ZIP leaves the tree only after its bytes are verified at
+    the release URL. Verified archives are marked retired, dropped from the
+    allowlist, removed from the index (the local file is kept, and .gitignore
+    ignores it), and Markdown links to them are pointed at the release URL.
+    Missing assets are reported and left tracked; a checksum mismatch stops."""
+    manifest_path = root / RETIREMENT_PATH.relative_to(ROOT)
+    allowlist_path = root / ALLOWLIST_PATH.relative_to(ROOT)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    allowlist = load_allowlist(allowlist_path)
+    retired, missing = [], []
+    for row in manifest["archives"]:
+        if row["state"] != "retained":
+            continue
+        try:
+            digest, size = remote_digest(row["url"], fetch)
+        except OSError:
+            missing.append(row["path"])
+            continue
+        if digest != row["sha256"] or size != row["bytes"]:
+            raise ValueError(f"Release asset differs from the tracked archive: {row['path']}")
+        row["state"], row["verified_sha256"] = "retired", digest
+        allowlist.discard(row["path"])
+        retired.append(row)
+    if retired:
+        manifest_path.write_text(json.dumps(manifest, indent=2)+"\n", encoding="utf-8", newline="\n")
+        allowlist_path.write_text("".join(p+"\n" for p in sorted(allowlist)), encoding="utf-8", newline="\n")
+        if untrack:
+            for start in range(0, len(retired), 100):
+                subprocess.run(["git", "rm", "--cached", "--quiet", "--", *(r["path"] for r in retired[start:start+100])],
+                               cwd=root, check=True)
+        urls = {r["path"]: r["url"] for r in retired}
+        tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "*.md"], cwd=root).decode("utf-8").split("\0")
+        for rel in filter(None, tracked):
+            path = root / rel
+            text = path.read_text(encoding="utf-8")
+            def link(match):
+                target = Path(rel).parent.joinpath(match.group(2)).as_posix()
+                parts = []
+                for part in target.split("/"):
+                    if part == "..":
+                        parts.pop() if parts else None
+                    elif part not in ("", "."):
+                        parts.append(part)
+                return match.group(1) + urls.get("/".join(parts), match.group(2)) + match.group(3)
+            changed = re.sub(r"(\]\()([^)\s#]+\.zip)(\))", link, text)
+            if changed != text:
+                path.write_text(changed, encoding="utf-8", newline="")
+    return [r["path"] for r in retired], missing
+
+
 def check_status_lines(status_lines):
     """Reject staged or unignored working-tree .zip/.img additions."""
     bad = []
@@ -163,8 +225,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepare-retirement", action="store_true", help="Record local archive hashes and proposed release URLs")
     parser.add_argument("--verify-remote", action="store_true", help="Download and check retired assets")
+    parser.add_argument("--retire", action="store_true",
+                        help="Retire every retained archive whose release asset is uploaded and verified")
     args = parser.parse_args()
     try:
+        if args.retire:
+            retired, missing = retire_verified()
+            print(f"Retired {len(retired)} archives; {len(missing)} release assets are not uploaded yet.")
+            if missing:
+                print("Upload them first, for example: gh release create legacy-archives-v1 " + " ".join(missing[:3]) + " ...")
         if args.prepare_retirement:
             if RETIREMENT_PATH.exists():
                 raise ValueError("Retirement manifest already exists; preserve historical records")

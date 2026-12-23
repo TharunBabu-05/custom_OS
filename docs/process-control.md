@@ -22,7 +22,7 @@ SHELL.ELF for a scoped application update.
 
 ## Install the update without reflashing
 
-The [boot-update ZIP](../build/rpi5-header/OurOS-process-control-boot-update.zip)
+The boot-update ZIP (`build/rpi5-header/OurOS-process-control-boot-update.zip`, produced by a local build)
 contains **OUROS.IMG and PS.ELF**, a manifest, hashes and instructions. It is
 for the preceding Pi 5 header-console memory/allocator installation. The new
 program needs the new kernel; copying PS.ELF alone is insufficient.

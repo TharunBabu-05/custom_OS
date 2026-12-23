@@ -3,8 +3,12 @@
 #include <sys/socket.h>
 typedef uint16_t in_port_t;
 typedef uint32_t in_addr_t;
-struct in_addr { in_addr_t s_addr; };
-struct in6_addr { uint8_t s6_addr[16]; };
+struct in_addr {
+    in_addr_t s_addr;
+};
+struct in6_addr {
+    uint8_t s6_addr[16];
+};
 struct sockaddr_in {
     sa_family_t sin_family;
     in_port_t sin_port;
@@ -23,7 +27,7 @@ struct sockaddr_in6 {
 #define INADDR_ANY UINT32_C(0)
 #define INADDR_LOOPBACK UINT32_C(0x7f000001)
 #define IN6ADDR_ANY_INIT {{0}}
-#define IN6ADDR_LOOPBACK_INIT {{0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1}}
+#define IN6ADDR_LOOPBACK_INIT {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}
 uint16_t htons(uint16_t);
 uint16_t ntohs(uint16_t);
 uint32_t htonl(uint32_t);

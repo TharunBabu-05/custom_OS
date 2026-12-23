@@ -6,13 +6,7 @@
 
 struct uos_hv_call;
 
-enum {
-    RV_HV_VMS=2,
-    RV_HV_HARTS=4,
-    RV_HV_CONSOLE_CAP=1024,
-    RV_HV_EVENTS=16,
-    RV_HV_MAX_PAGES=512
-};
+enum { RV_HV_VMS = 2, RV_HV_HARTS = 4, RV_HV_CONSOLE_CAP = 1024, RV_HV_EVENTS = 16, RV_HV_MAX_PAGES = 512 };
 
 #define RV_CSR_SSTATUS 0x100
 #define RV_CSR_SIE 0x104
@@ -47,49 +41,49 @@ enum {
 #define RV_CSR_HTINST 0x64a
 #define RV_CSR_HGATP 0x680
 
-#define RV_SSTATUS_SIE (1ULL<<1)
-#define RV_SSTATUS_SPIE (1ULL<<5)
+#define RV_SSTATUS_SIE (1ULL << 1)
+#define RV_SSTATUS_SPIE (1ULL << 5)
 #ifndef RV_SSTATUS_SPP
 #define RV_SSTATUS_SPP 0x100
 #endif
-#define RV_SSTATUS_SUM (1ULL<<18)
+#define RV_SSTATUS_SUM (1ULL << 18)
 
-#define RV_HSTATUS_SPV (1ULL<<7)
-#define RV_HSTATUS_SPVP (1ULL<<8)
-#define RV_HSTATUS_VTW (1ULL<<21)
+#define RV_HSTATUS_SPV (1ULL << 7)
+#define RV_HSTATUS_SPVP (1ULL << 8)
+#define RV_HSTATUS_VTW (1ULL << 21)
 
-#define RV_PTE_VALID (1ULL<<0)
-#define RV_PTE_READ (1ULL<<1)
-#define RV_PTE_WRITE (1ULL<<2)
-#define RV_PTE_EXEC (1ULL<<3)
-#define RV_PTE_USER (1ULL<<4)
-#define RV_PTE_ACCESSED (1ULL<<6)
-#define RV_PTE_DIRTY (1ULL<<7)
+#define RV_PTE_VALID (1ULL << 0)
+#define RV_PTE_READ (1ULL << 1)
+#define RV_PTE_WRITE (1ULL << 2)
+#define RV_PTE_EXEC (1ULL << 3)
+#define RV_PTE_USER (1ULL << 4)
+#define RV_PTE_ACCESSED (1ULL << 6)
+#define RV_PTE_DIRTY (1ULL << 7)
 
-#define RV_HV_PTE_STAGE2 (RV_PTE_VALID|RV_PTE_USER|RV_PTE_ACCESSED)
-#define RV_HEDELEG_GUEST ((1ULL<<8)|(1ULL<<12)|(1ULL<<13)|(1ULL<<15))
-#define RV_HIDELEG_GUEST ((1ULL<<2)|(1ULL<<6)|(1ULL<<10))
-#define RV_HVIP_VSSIP (1ULL<<2)
-#define RV_HVIP_VSTIP (1ULL<<6)
-#define RV_HVIP_VSEIP (1ULL<<10)
+#define RV_HV_PTE_STAGE2 (RV_PTE_VALID | RV_PTE_USER | RV_PTE_ACCESSED)
+#define RV_HEDELEG_GUEST ((1ULL << 8) | (1ULL << 12) | (1ULL << 13) | (1ULL << 15))
+#define RV_HIDELEG_GUEST ((1ULL << 2) | (1ULL << 6) | (1ULL << 10))
+#define RV_HVIP_VSSIP (1ULL << 2)
+#define RV_HVIP_VSTIP (1ULL << 6)
+#define RV_HVIP_VSEIP (1ULL << 10)
 
 enum {
-    RV_CAUSE_INST_MISALIGNED=0,
-    RV_CAUSE_ILLEGAL_INST=2,
-    RV_CAUSE_BREAKPOINT=3,
-    RV_CAUSE_ECALL_U=8,
-    RV_CAUSE_ECALL_VS=10,
-    RV_CAUSE_INST_PAGE_FAULT=12,
-    RV_CAUSE_LOAD_PAGE_FAULT=13,
-    RV_CAUSE_STORE_PAGE_FAULT=15,
-    RV_CAUSE_INST_GUEST_PF=20,
-    RV_CAUSE_LOAD_GUEST_PF=21,
-    RV_CAUSE_VIRTUAL_INST=22,
-    RV_CAUSE_STORE_GUEST_PF=23
+    RV_CAUSE_INST_MISALIGNED = 0,
+    RV_CAUSE_ILLEGAL_INST = 2,
+    RV_CAUSE_BREAKPOINT = 3,
+    RV_CAUSE_ECALL_U = 8,
+    RV_CAUSE_ECALL_VS = 10,
+    RV_CAUSE_INST_PAGE_FAULT = 12,
+    RV_CAUSE_LOAD_PAGE_FAULT = 13,
+    RV_CAUSE_STORE_PAGE_FAULT = 15,
+    RV_CAUSE_INST_GUEST_PF = 20,
+    RV_CAUSE_LOAD_GUEST_PF = 21,
+    RV_CAUSE_VIRTUAL_INST = 22,
+    RV_CAUSE_STORE_GUEST_PF = 23
 };
 
-#define RV_CAUSE_IRQ (1ULL<<63)
-enum { RV_IRQ_SOFT=1, RV_IRQ_TIMER=5, RV_IRQ_EXTERNAL=9 };
+#define RV_CAUSE_IRQ (1ULL << 63)
+enum { RV_IRQ_SOFT = 1, RV_IRQ_TIMER = 5, RV_IRQ_EXTERNAL = 9 };
 
 #define RV_SBI_EID_BASE 0x10UL
 #define RV_SBI_EID_TIME 0x54494d45UL
@@ -147,7 +141,7 @@ bool rv_hv_available(void);
 void rv_hv_vcpu_enter(struct rv_hv_vcpu *vcpu);
 bool rv_hv_check(void);
 bool rv_hv_smp_check(void);
-int64_t rv_hv_ioctl(uintptr_t owner,unsigned request,void *data,size_t bytes);
+int64_t rv_hv_ioctl(uintptr_t owner, unsigned request, void *data, size_t bytes);
 void rv_hv_owner_close(uintptr_t owner);
 unsigned rv_hv_active_vms(void);
 #endif

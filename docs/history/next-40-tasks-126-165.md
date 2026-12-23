@@ -1,11 +1,13 @@
 # OurOS roadmap · tasks 126–165
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 Continued in [tasks 166–210](next-45-tasks-166-210.md).
 
 The next eight batches turn the existing release tools, filesystem, architecture
 ports, networking and desktop into a daily-use system with repeatable recovery.
 Start with CI because each later batch depends on trustworthy results. The
-[physical acceptance tasks 121–125](pi5-release-handoff.md) stay open and can run
+[physical acceptance tasks 121–125](../pi5-release-handoff.md) stay open and can run
 alongside this plan once the equipment is available. Host and QEMU work can
 start immediately.
 
@@ -57,7 +59,7 @@ separate VirtIO pointer fixture in `test-qemu-devices.py --only desktop`.
 Use 131 to capture the starting state, 132 as the backup input, and 134 to
 exercise the recovery steps in 135.
 
-See the [Pi 5 recovery guide](pi5-disaster-recovery.md) for the inventory,
+See the [Pi 5 recovery guide](../pi5-disaster-recovery.md) for the inventory,
 logical backup, signed migration and read-only rescue procedures.
 
 ## Batch 28 · OurFS maintenance under load
@@ -73,7 +75,7 @@ logical backup, signed migration and read-only rescue procedures.
 Build accounting visibility in 137 and 139 before interpreting quota and
 reclamation results. Keep all destructive fixtures on scratch images.
 
-The [OurFS v7 guide](ourfs-v7.md) documents quota charging, snapshot
+The [OurFS v7 guide](../ourfs-v7.md) documents quota charging, snapshot
 reclamation and fsck inspection. CI runs the AArch64 maintenance suite on
 scratch media, including a sparse 5 GiB volume with a 128 MiB file.
 
@@ -90,7 +92,7 @@ scratch media, including a sparse 5 GiB volume with a 128 MiB file.
 Use 141 to scope gaps before implementing 142–145. Keep the existing syscall
 numbers frozen and version any unavoidable ABI extension.
 
-The [host SDK guide](../user/sdk/README.md) documents the capabilities and
+The [host SDK guide](../../user/sdk/README.md) documents the capabilities and
 the portable signed service installer. CI runs the guest matrix while
 moving the same v7 data partition across the three targets. The shared
 record-lock test covers v7 byte ranges, fork ownership, signal interruption,

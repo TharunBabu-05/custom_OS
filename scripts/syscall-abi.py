@@ -60,8 +60,13 @@ def check_v1_compatibility(v1, v1_1):
 
 
 def enum(tag, rows, extra=()):
-    members = [f"    {name}={value}" for name, value in rows] + list(extra)
-    return f"enum{tag} {{\n" + ",\n".join(members) + "\n};"
+    """Lay the enum out as clang-format does (.clang-format: ColumnLimit 120, AllowShortEnums),
+    so the generated blocks pass both this check and scripts/format-code.py."""
+    members = [f"{name} = {value}" for name, value in rows] + list(extra)
+    line = f"enum{tag} {{ " + ", ".join(members) + " };"
+    if len(line) <= 120:
+        return line
+    return f"enum{tag} {{\n" + ",\n".join("    " + member for member in members) + "\n};"
 
 
 def render_blocks(constants):
@@ -70,7 +75,7 @@ def render_blocks(constants):
     return {
         "syscalls": enum(" uos_syscall", calls) + f"\n#define UOS_SYS_LAST {calls[-1][0]}",
         "permissions": enum(" uos_permission", constants["permission"], [
-            "    UOS_POLICY_ALL=" + "|".join(name for name, _ in constants["permission"]),
+            "UOS_POLICY_ALL = " + " | ".join(name for name, _ in constants["permission"]),
         ]),
         "filters": enum("", constants["filter"]),
         "errors": "\n".join(f"#define {name} ({value}LL)" for name, value in constants["error"]),

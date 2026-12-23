@@ -9,7 +9,7 @@ enum device_state { DEVICE_DETACHED, DEVICE_ATTACHING, DEVICE_ATTACHED, DEVICE_Q
 struct device_step {
     bool (*acquire)(void *);
     /* Undo even a partial acquire. A failure retains this step and its prerequisites. */
-    bool (*release)(void *,enum device_remove);
+    bool (*release)(void *, enum device_remove);
 };
 struct device_binding {
     const struct device_step *steps;
@@ -20,6 +20,6 @@ struct device_binding {
 };
 
 /* Serialize calls in the owning driver. Steps live until detach succeeds. */
-bool device_attach(struct device_binding *,const struct device_step *,size_t,void *);
-bool device_detach(struct device_binding *,enum device_remove);
+bool device_attach(struct device_binding *, const struct device_step *, size_t, void *);
+bool device_detach(struct device_binding *, enum device_remove);
 #endif

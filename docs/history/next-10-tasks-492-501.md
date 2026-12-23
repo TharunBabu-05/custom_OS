@@ -1,5 +1,7 @@
 # Tasks 492–501 — Networking and transport security
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 | Task | Implementation and local verification |
 | --- | --- |
 | 492 | Partial. The existing VirtIO and HTTPS resolver paths retry truncated DNS replies over TCP. The DNS self-test now checks truncation and transaction-ID validation, and QEMU reports CNAME hops. The forced-truncation QEMU DNS fixture passed. Raw Wi-Fi monitor DNS fallback remains open. |

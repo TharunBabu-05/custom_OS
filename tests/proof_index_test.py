@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import unittest
 
@@ -130,3 +131,48 @@ class EvidenceIndexTest(unittest.TestCase):
         self.status.write_text(json.dumps(entries[:-1]), encoding="utf-8")
         self.verify(self.root, update=True)
         self.verify(self.root)
+
+
+class LayoutOnlyTest(unittest.TestCase):
+    """Formatting-only edits must not mark hardware evidence stale; code edits must."""
+
+    tokens = staticmethod(INDEX["c_tokens"])
+    ORIGINAL = (b"#define TWICE(x) ((x)+(x))\nstatic int f(int a){if(a) return 1;//x\n"
+                b"  /* two\n     lines */ return a-- -1;}\n")
+
+    def test_formatting_keeps_tokens(self):
+        formatted = (b"#define TWICE(x) ((x) + (x))\r\nstatic int f(int a)\r\n{\r\n    if (a) return 1; // x\r\n"
+                     b"    /* two\r\n       lines */\r\n    return a-- - 1;\r\n}\r\n")
+        self.assertEqual(self.tokens(self.ORIGINAL), self.tokens(formatted))
+        spliced = b"#define TWICE(x) \\\n    ((x) + (x))\n" + self.ORIGINAL.split(b"\n", 1)[1]
+        self.assertEqual(self.tokens(self.ORIGINAL), self.tokens(spliced))
+
+    def test_code_edits_change_tokens(self):
+        for edited in (self.ORIGINAL.replace(b"a-- -1", b"a- --1"),
+                       self.ORIGINAL.replace(b"return 1;", b"return 2;"),
+                       self.ORIGINAL.replace(b"two", b"three"),
+                       self.ORIGINAL.replace(b"((x)+(x))\n", b"((x)+(x)) ")):
+            self.assertNotEqual(self.tokens(self.ORIGINAL), self.tokens(edited))
+
+    def test_git_comparison(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        git = lambda *args: subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+        git("init", "-q")
+        for name in ("a.c", "b.c", "notes.txt"):
+            (root / name).write_bytes(self.ORIGINAL)
+        git("add", ".")
+        git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base")
+        commit = git("rev-parse", "HEAD").stdout.decode().strip()
+        (root / "a.c").write_bytes(self.ORIGINAL.replace(b"){", b")\n{\n"))
+        (root / "b.c").write_bytes(self.ORIGINAL.replace(b"return 1", b"return 3"))
+        (root / "notes.txt").write_bytes(self.ORIGINAL.replace(b"){", b")\n{\n"))
+        layout_only = INDEX["LayoutOnly"](root)
+        try:
+            self.assertTrue(layout_only(commit, "a.c"))
+            self.assertFalse(layout_only(commit, "b.c"))
+            self.assertFalse(layout_only(commit, "notes.txt"))
+            self.assertFalse(layout_only(commit, "missing.c"))
+        finally:
+            layout_only.close()

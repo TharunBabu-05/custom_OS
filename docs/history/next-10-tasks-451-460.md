@@ -1,5 +1,7 @@
 # Tasks 451-460 - Kernel stability, ABI v1.1, portability and regression hardening
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 This batch resolves the ABI v1 error collision with backward-compatible ABI v1.1,
 fixes namespace/thread/exec resource-management bugs, aligns RV64 and x86-64
 numbered-descriptor parity, hardens kernel file and OurFS v7 error paths, and
@@ -7,7 +9,7 @@ pairs these changes with CI repository-bloat controls and GitHub Releases distri
 
 | ID | Implementation | Acceptance |
 | --- | --- | --- |
-| 451 | Syscall ABI v1.1 and unique `UOS_ESTOPPED`. | Publish [syscall-abi-v1.1.tsv](syscall-abi-v1.1.tsv) assigning `UOS_ESTOPPED = -30`, keep v1 major `1` and non-colliding values intact, enforce error uniqueness and v1 compatibility in `scripts/syscall-abi.py`, expose `OUROS_SYSCALL_ABI_MINOR` / `abi_v1_1`, and map `UOS_ESTOPPED` distinctly to `ECANCELED`. |
+| 451 | Syscall ABI v1.1 and unique `UOS_ESTOPPED`. | Publish [syscall-abi-v1.1.tsv](../syscall-abi-v1.1.tsv) assigning `UOS_ESTOPPED = -30`, keep v1 major `1` and non-colliding values intact, enforce error uniqueness and v1 compatibility in `scripts/syscall-abi.py`, expose `OUROS_SYSCALL_ABI_MINOR` / `abi_v1_1`, and map `UOS_ESTOPPED` distinctly to `ECANCELED`. |
 | 452 | Namespace-aware `UOS_SYS_VM_REVOKE`. | Resolve peer task by unique `owner` via `proc_task(region->peer, true)` instead of global PID lookup, and verify shared region revocation inside `UOS_CLONE_NEWPID` namespaces (`NSCHK.ELF`). |
 | 453 | Thread credential, policy and `io_ring` inheritance. | Inherit `uid`, `gid`, `permissions`, `file_mask`, `syscall_filter` and `cwd` into worker threads, and route poll refresh, descriptor transfers, `sendfile` and `io_uring` checks through `proc_address_space(p)`. |
 | 454 | `execve` staging and teardown leak fixes. | Validate execute mode with `fs_mode_allows(&mode, 0100)`, stage `uid`/`gid`/`permissions`/`file_mask` before image load, preserve `fd_generation`, release thread page charge even on unmap error, and free `poll_items` in `proc_poll_close`. |

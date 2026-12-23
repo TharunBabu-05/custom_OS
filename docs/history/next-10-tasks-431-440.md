@@ -1,5 +1,7 @@
 # Tasks 431-440 - Shell, filesystem tools and runtime robustness
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 The [371-430 implementation roadmap](next-60-tasks-371-430.md) completed the
 preceding portability, desktop and security phases. This batch extends the
 existing command-line tools and their shared runtime.

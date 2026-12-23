@@ -11,13 +11,13 @@
 #define EAI_SERVICE (-8)
 #define EAI_MEMORY (-10)
 struct addrinfo {
-    int ai_flags,ai_family,ai_socktype,ai_protocol;
+    int ai_flags, ai_family, ai_socktype, ai_protocol;
     socklen_t ai_addrlen;
     struct sockaddr *ai_addr;
     char *ai_canonname;
     struct addrinfo *ai_next;
 };
-int getaddrinfo(const char *,const char *,const struct addrinfo *,struct addrinfo **);
+int getaddrinfo(const char *, const char *, const struct addrinfo *, struct addrinfo **);
 void freeaddrinfo(struct addrinfo *);
 const char *gai_strerror(int);
 #endif

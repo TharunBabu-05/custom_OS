@@ -105,20 +105,18 @@ struct virtio_gpu_scanout_summary {
     bool enabled;
 };
 
-void virtio_gpu_encode_create_2d(struct virtio_gpu_resource_create_2d *out,
-                                 uint32_t resource_id, uint32_t format,
-                                 uint32_t width, uint32_t height);
-void virtio_gpu_encode_attach_single(struct virtio_gpu_attach_single *out,
-                                     uint32_t resource_id, uint64_t addr, uint32_t length);
-void virtio_gpu_encode_set_scanout(struct virtio_gpu_set_scanout *out,
-                                   uint32_t scanout_id, uint32_t resource_id,
-                                   uint32_t width, uint32_t height);
-void virtio_gpu_encode_transfer_2d(struct virtio_gpu_transfer_to_host_2d *out,
-                                   uint32_t resource_id, uint32_t width, uint32_t height);
-void virtio_gpu_encode_flush(struct virtio_gpu_resource_flush *out,
-                             uint32_t resource_id, uint32_t width, uint32_t height);
-bool virtio_gpu_parse_display_info(const struct virtio_gpu_resp_display_info *resp,
-                                   struct virtio_gpu_scanout_summary *out);
+void virtio_gpu_encode_create_2d(
+    struct virtio_gpu_resource_create_2d *out, uint32_t resource_id, uint32_t format, uint32_t width, uint32_t height);
+void virtio_gpu_encode_attach_single(
+    struct virtio_gpu_attach_single *out, uint32_t resource_id, uint64_t addr, uint32_t length);
+void virtio_gpu_encode_set_scanout(
+    struct virtio_gpu_set_scanout *out, uint32_t scanout_id, uint32_t resource_id, uint32_t width, uint32_t height);
+void virtio_gpu_encode_transfer_2d(
+    struct virtio_gpu_transfer_to_host_2d *out, uint32_t resource_id, uint32_t width, uint32_t height);
+void virtio_gpu_encode_flush(
+    struct virtio_gpu_resource_flush *out, uint32_t resource_id, uint32_t width, uint32_t height);
+bool virtio_gpu_parse_display_info(
+    const struct virtio_gpu_resp_display_info *resp, struct virtio_gpu_scanout_summary *out);
 
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 bool virtio_gpu_command(const char *line);

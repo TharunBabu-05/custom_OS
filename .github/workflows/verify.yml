@@ -21,7 +21,7 @@ permissions:
 jobs:
   documentation-evidence:
     runs-on: windows-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -41,12 +41,29 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/check-hardware-freeze.py --committed-only
           exit $LASTEXITCODE
+      - name: Check code format, build coverage, docs index and commit scope
+        shell: powershell
+        env:
+          SCOPE_RANGE: ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || github.event_name == 'push' && format('{0}..{1}', github.event.before, github.sha) || 'HEAD' }}
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes --target build/clang-format -r scripts/ci-format-requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/format-code.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/check-sources.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/docs-index.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/check-commit-scope.py $env:SCOPE_RANGE
+          exit $LASTEXITCODE
       - name: Replay evidence regression tests
         shell: powershell
         run: |
           python -m unittest discover -s tests -p proof_index_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p hardware_freeze_test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p commit_scope_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p syscall_abi_test.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

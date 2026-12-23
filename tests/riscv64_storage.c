@@ -1,61 +1,68 @@
 #include "user.h"
 
-enum { STREAM_BLOCK=4096,STREAM_BLOCKS=256 };
+enum { STREAM_BLOCK = 4096, STREAM_BLOCKS = 256 };
 static char stream_data[STREAM_BLOCK];
 
 static int stream_check(const char *mode)
 {
-    if (mode[0]=='t') {
-        struct app_args produce,consume;
-        const struct uos_stdio io={.output="/data/stream"};
-        if (!app_args_parse("/boot/RVV7.ELF hold",&produce) ||
-            !app_args_parse("/boot/CAT.ELF",&consume)) { return 10; }
-        if (uos_pipeline_append(&produce,&consume,2,&io)!=124) { return 11; }
+    if (mode[0] == 't') {
+        struct app_args produce, consume;
+        const struct uos_stdio io = {.output = "/data/stream"};
+        if (!app_args_parse("/boot/RVV7.ELF hold", &produce) || !app_args_parse("/boot/CAT.ELF", &consume)) {
+            return 10;
+        }
+        if (uos_pipeline_append(&produce, &consume, 2, &io) != 124) { return 11; }
         uos_puts("PASS: timed-out staged append was discarded.\n");
         return 0;
     }
-    if (mode[0]=='w' || mode[0]=='f' || mode[0]=='h') {
-        unsigned blocks=mode[0]=='w' ? STREAM_BLOCKS : 16;
-        for (unsigned i=0;i<blocks;++i) {
-            for (unsigned j=0;j<sizeof(stream_data);++j) { stream_data[j]=(char)(i*17+j*3); }
-            if (uos_write(stream_data,sizeof(stream_data))!=sizeof(stream_data)) { return 4; }
+    if (mode[0] == 'w' || mode[0] == 'f' || mode[0] == 'h') {
+        unsigned blocks = mode[0] == 'w' ? STREAM_BLOCKS : 16;
+        for (unsigned i = 0; i < blocks; ++i) {
+            for (unsigned j = 0; j < sizeof(stream_data); ++j) { stream_data[j] = (char)(i * 17 + j * 3); }
+            if (uos_write(stream_data, sizeof(stream_data)) != sizeof(stream_data)) { return 4; }
         }
-        if (mode[0]=='h') { for (;;) { __asm__ volatile("" ::: "memory"); } }
-        return mode[0]=='f' ? 7 : 0;
+        if (mode[0] == 'h') {
+            for (;;) { __asm__ volatile("" ::: "memory"); }
+        }
+        return mode[0] == 'f' ? 7 : 0;
     }
-    int64_t file=uos_open("/data/stream",UOS_READ);
-    if (file<0) { return 5; }
-    for (unsigned i=0;i<STREAM_BLOCKS;++i) {
-        if (uos_read((uint64_t)file,stream_data,sizeof(stream_data))!=sizeof(stream_data)) { return 6; }
-        for (unsigned j=0;j<sizeof(stream_data);++j) {
-            if ((unsigned char)stream_data[j]!=(unsigned char)(i*17+j*3)) { return 8; }
+    int64_t file = uos_open("/data/stream", UOS_READ);
+    if (file < 0) { return 5; }
+    for (unsigned i = 0; i < STREAM_BLOCKS; ++i) {
+        if (uos_read((uint64_t)file, stream_data, sizeof(stream_data)) != sizeof(stream_data)) { return 6; }
+        for (unsigned j = 0; j < sizeof(stream_data); ++j) {
+            if ((unsigned char)stream_data[j] != (unsigned char)(i * 17 + j * 3)) { return 8; }
         }
     }
-    if (uos_read((uint64_t)file,stream_data,sizeof(stream_data))!=0 || uos_close((uint64_t)file)) { return 9; }
+    if (uos_read((uint64_t)file, stream_data, sizeof(stream_data)) != 0 || uos_close((uint64_t)file)) { return 9; }
     uos_puts("PASS: RV64 staged pipeline retained every byte of the 1 MiB file.\n");
     return 0;
 }
 
 int app_main(void)
 {
-    if (uos_argc()==2) {
+    if (uos_argc() == 2) {
         char mode[8];
-        if (uos_arg(1,mode,sizeof(mode))<=0) { return 2; }
+        if (uos_arg(1, mode, sizeof(mode)) <= 0) { return 2; }
         return stream_check(mode);
     }
-    const char path[]="/data/docs/descriptor";
-    int64_t file=uos_open(path,UOS_READ|UOS_WRITE|UOS_CREATE|UOS_TRUNC);
-    if (file<0 || uos_open(path,UOS_READ)!=UOS_EBUSY ||
-        uos_rename("/data/docs","/data/elsewhere")!=UOS_EBUSY || uos_write_file((uint64_t)file,"a",1)!=1 ||
-        uos_seek((uint64_t)file,3,UOS_SEEK_SET)!=3 || uos_write_file((uint64_t)file,"z",1)!=1 ||
-        uos_close((uint64_t)file)) { return 1; }
-    file=uos_open(path,UOS_WRITE|UOS_APPEND);
-    if (file<0 || uos_write_file((uint64_t)file,"!",1)!=1 || uos_close((uint64_t)file) || uos_sync()) { return 2; }
+    const char path[] = "/data/docs/descriptor";
+    int64_t file = uos_open(path, UOS_READ | UOS_WRITE | UOS_CREATE | UOS_TRUNC);
+    if (file < 0 || uos_open(path, UOS_READ) != UOS_EBUSY || uos_rename("/data/docs", "/data/elsewhere") != UOS_EBUSY ||
+        uos_write_file((uint64_t)file, "a", 1) != 1 || uos_seek((uint64_t)file, 3, UOS_SEEK_SET) != 3 ||
+        uos_write_file((uint64_t)file, "z", 1) != 1 || uos_close((uint64_t)file)) {
+        return 1;
+    }
+    file = uos_open(path, UOS_WRITE | UOS_APPEND);
+    if (file < 0 || uos_write_file((uint64_t)file, "!", 1) != 1 || uos_close((uint64_t)file) || uos_sync()) {
+        return 2;
+    }
     char bytes[5];
-    file=uos_open(path,UOS_READ);
-    if (file<0 || uos_read((uint64_t)file,bytes,sizeof(bytes))!=sizeof(bytes) ||
-        bytes[0]!='a' || bytes[1] || bytes[2] || bytes[3]!='z' || bytes[4]!='!' ||
-        uos_close((uint64_t)file)) { return 3; }
+    file = uos_open(path, UOS_READ);
+    if (file < 0 || uos_read((uint64_t)file, bytes, sizeof(bytes)) != sizeof(bytes) || bytes[0] != 'a' || bytes[1] ||
+        bytes[2] || bytes[3] != 'z' || bytes[4] != '!' || uos_close((uint64_t)file)) {
+        return 3;
+    }
     uos_puts("PASS: RV64 v7 descriptor writes, sparse growth, append and sync.\n");
     return 0;
 }

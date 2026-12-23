@@ -11,7 +11,8 @@ struct md_block {
 
 /* The caller supplies authoritative member zero for a newly assembled mirror.
  * Member one becomes readable only after a complete, flushed rebuild. */
-bool md_block_init(struct md_block *,enum md_layout,const struct block_device *,
-                   const struct block_device *,unsigned stripe_sectors);
-enum block_result md_block_rebuild(struct md_block *,unsigned target);
+bool md_block_init(
+    struct md_block *, enum md_layout, const struct block_device *, const struct block_device *,
+    unsigned stripe_sectors);
+enum block_result md_block_rebuild(struct md_block *, unsigned target);
 #endif

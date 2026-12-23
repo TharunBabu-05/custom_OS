@@ -1,5 +1,7 @@
 # OurOS reliability and general-purpose platform roadmap
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 ## 371–380 · Reliability and performance
 
 | ID | Task | Acceptance |

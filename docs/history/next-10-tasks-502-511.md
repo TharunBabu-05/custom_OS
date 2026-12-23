@@ -1,5 +1,7 @@
 # Tasks 502–511 — Pi hardware and peripheral qualification
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 | Task | Implementation and acceptance status |
 | --- | --- |
 | 502 | Physical acceptance pending. QEMU passed 1920x1080 scanout, window drag and taskbar hit testing. The physical HDMI0 console and desktop visual capture have not been collected. |
@@ -21,4 +23,4 @@
 - Zero 2 W image and manifest generated under `build/batch5-zero2w/`. Firmware bytes are hash-checked against the pinned revision. The image is a candidate for physical acceptance.
 - P2 evidence regression tests, frozen ABI and classified historical captures.
 
-Follow [P2 physical platform acceptance](p2-platform-acceptance.md) for the remaining UART, storage-readback and display evidence. The hosted GitHub Actions workflow and fresh physical acceptance are pending.
+Follow [P2 physical platform acceptance](../p2-platform-acceptance.md) for the remaining UART, storage-readback and display evidence. The hosted GitHub Actions workflow and fresh physical acceptance are pending.

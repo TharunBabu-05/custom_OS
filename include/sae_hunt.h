@@ -8,5 +8,6 @@
  * after finding a point. This source-level discipline is not an independent
  * compiler/CPU side-channel audit. Output must not overlap any input.
  * Password: 1..128 bytes, two distinct nonzero unicast MACs. */
-bool sae_hunt_pwe(const void *password,size_t length,const unsigned char a[6],const unsigned char b[6],unsigned char output[64]);
+bool sae_hunt_pwe(
+    const void *password, size_t length, const unsigned char a[6], const unsigned char b[6], unsigned char output[64]);
 #endif

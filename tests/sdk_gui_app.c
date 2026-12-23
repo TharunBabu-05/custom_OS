@@ -23,7 +23,10 @@ static void show_file(struct gui_client *client, const char *path)
         if (n >= 0) {
             preview[n] = 0;
             for (int64_t i = 0; i < n; ++i) {
-                if (preview[i] == '\n' || preview[i] == '\r') { preview[i] = 0; break; }
+                if (preview[i] == '\n' || preview[i] == '\r') {
+                    preview[i] = 0;
+                    break;
+                }
             }
         }
     }
@@ -62,9 +65,7 @@ int app_main(void)
         struct canvas_input event;
         if (!gui_next(&client, &event, 200)) { continue; }
         if (event.kind != CANVAS_KEY) { continue; }
-        if (event.key == 'q' || event.key == 'Q' || event.key == 27 || event.key == CANVAS_CLOSE) {
-            break;
-        }
+        if (event.key == 'q' || event.key == 'Q' || event.key == 27 || event.key == CANVAS_CLOSE) { break; }
         if (event.key == 'o' || event.key == 'O') {
             char chosen[256] = "";
             if (gui_file_dialog(&client, false, chosen)) {

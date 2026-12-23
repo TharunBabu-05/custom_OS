@@ -1,5 +1,7 @@
 # OurOS implementation plan
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 This plan starts from `dd7afea`, the RV64 dual-hart and HTTPS milestone.
 The next 20 tasks close the RV64 shared-library gap, improve multicore I/O,
 scale OurFS v7 writes, and make release verification easier to reproduce.
@@ -20,7 +22,7 @@ tracked in tasks 16–20.
 
 Do 27 before 28. Use 26 to exercise the existing relative relocation path
 before adding library symbols. Tasks 29 and 30 can progress independently.
-[RV64 runtime and tests](riscv64.md) · [Shared ELF planner](../kernel/process/elf_app.c)
+[RV64 runtime and tests](../riscv64.md) · [Shared ELF planner](../../kernel/process/elf_app.c)
 
 ### Batch 6 verification
 
@@ -36,7 +38,7 @@ The verified QEMU ZIP contains the kernel ELF, flat kernel, and separate v5
 and v7 boot disks. Both extracted disks booted. The extracted v5 disk ran
 the shared-library pipeline, and the extracted v7 disk retained a write
 across reboot.
-[RV64 shared-runtime ZIP](../image_files/OurOS-QEMU-RV64-shared-runtime.zip)
+[RV64 shared-runtime ZIP](../../image_files/OurOS-QEMU-RV64-shared-runtime.zip)
 
 ## Batch 7 — Multicore I/O and scheduling
 
@@ -49,7 +51,7 @@ across reboot.
 | 35 | Diagnose the intermittent x86_64 `X86SMP.ELF` failure from the previous verification run. Add per-check diagnostics and repeated runs. | The failing subcheck can be identified from UART. Fix the observed cause and pass 20 consecutive four-CPU QEMU runs with one run under concurrent host CI load. |
 
 Do 31 before 32–34. Task 35 can run alongside the AArch64 work.
-[Core VM and SMP](core-vm-smp.md) · [x86_64 runtime](x86_64.md)
+[Core VM and SMP](../core-vm-smp.md) · [x86_64 runtime](../x86_64.md)
 
 ### Batch 7 verification
 
@@ -62,9 +64,9 @@ Do 31 before 32–34. Task 35 can run alongside the AArch64 work.
 | 34 | Verified in QEMU. The tested run recorded 192 block batches and one Ethernet RX batch on each of three workers. The 4 ms EL0 sleeps stayed within the 200 ms budget under the I/O workload. Teardown restored descriptor and resource counts. |
 | 35 | Verified. Diagnostics reproduced a missing Ring 3 APIC sample on boot six. The revised test uses bounded user-mode work between samples. Twenty four-CPU QEMU boots passed, including two guests under concurrent load, and the full x86 boot suite passed. |
 
-[Pi 5 header image ZIP](../image_files/OurOS-Pi5-header-worker-io.zip) ·
-[RV64 regression ZIP](../image_files/OurOS-QEMU-RV64-storage-regression.zip) ·
-[x86_64 SMP ZIP](../image_files/OurOS-QEMU-x86_64-smp-verified.zip)
+[Pi 5 header image ZIP](../../image_files/OurOS-Pi5-header-worker-io.zip) ·
+[RV64 regression ZIP](../../image_files/OurOS-QEMU-RV64-storage-regression.zip) ·
+[x86_64 SMP ZIP](../../image_files/OurOS-QEMU-x86_64-smp-verified.zip)
 
 ## Batch 8 — OurFS v7 write scale and durability
 
@@ -78,7 +80,7 @@ Do 31 before 32–34. Task 35 can run alongside the AArch64 work.
 
 Do 36 before 37 and 39. Task 40 depends on the RV64 v7 mount in task 30.
 Use sparse host files and disposable QEMU disks for recovery tests.
-[OurFS v7 format and recovery](ourfs-v7.md) · [Crash workload](../scripts/test-v7-workload.py)
+[OurFS v7 format and recovery](../ourfs-v7.md) · [Crash workload](../../scripts/test-v7-workload.py)
 
 | ID | Verified result |
 | --- | --- |
@@ -88,11 +90,11 @@ Use sparse host files and disposable QEMU disks for recovery tests.
 | 39 | Two processes observed shared-map and buffered writes in both directions. Separate QEMU cuts after `fsync` and `msync` preserved the acknowledged bytes. Both calls reported ENOSPC and injected block errors, with the prior bytes retained. |
 | 40 | AArch64, RV64, x86_64 and AArch64 again updated one checked v7 partition. A host reader confirmed the bytes, owner UID 1234, group GID 456 and mode 0640 after every handoff. |
 
-[Host v7 regression](../tests/ourfs_v7_host.c) ·
-[QEMU scale and interchange test](../scripts/test-v7-scale.py) ·
-[Pi 5 ZIP](../image_files/OurOS-Pi5-header-v7-scale.zip) ·
-[RV64 ZIP](../image_files/OurOS-QEMU-RV64-v7-scale.zip) ·
-[x86_64 ZIP](../image_files/OurOS-QEMU-x86_64-v7-scale.zip)
+[Host v7 regression](../../tests/ourfs_v7_host.c) ·
+[QEMU scale and interchange test](../../scripts/test-v7-scale.py) ·
+[Pi 5 ZIP](../../image_files/OurOS-Pi5-header-v7-scale.zip) ·
+[RV64 ZIP](../../image_files/OurOS-QEMU-RV64-v7-scale.zip) ·
+[x86_64 ZIP](../../image_files/OurOS-QEMU-x86_64-v7-scale.zip)
 
 The ZIPs contain fresh 64 MiB v7 data partitions with shared extent paths
 enabled. Physical Pi 5 verification remains pending for this build.
@@ -111,7 +113,7 @@ Tasks 41–43 run on host and QEMU. Task 44 needs the Pi, the existing USB
 installation, the keyboard, and UART. It uses the signed trial workflow to
 preserve `/data`. No separate microSD card, NVMe drive, or HDMI display is
 needed for this batch. Task 45 follows the target acceptance checks.
-[Verification workflow](../.github/workflows/verify.yml) · [Pi release acceptance](rpi5-release-acceptance.md)
+[Verification workflow](../../.github/workflows/verify.yml) · [Pi release acceptance](../rpi5-release-acceptance.md)
 
 | ID | Release verification |
 | --- | --- |
@@ -121,14 +123,14 @@ needed for this batch. Task 45 follows the target acceptance checks.
 | 44 | The release-specific replay checker accepts a complete capture and rejects missing reconnect, bad partition, changed kernel hash, changed sentinel and cleanup failures. Pending a fresh Pi 5 capture from the existing USB A/B installation. |
 | 45 | The AArch64, RV64 and x86_64 acceptance guests booted from verified ZIP payloads and retained v7 writes across reboot. The packaged guests exchanged the same v7 partition. Pi A/B disk-state checks run in QEMU, with hardware boot covered by task 44. |
 
-[Manifest verifier](../scripts/release-manifest.py) ·
-[Release package runner](../scripts/test-release-package.py) ·
-[Pi 5 release capture checker](../scripts/pi5-release-proof.py)
+[Manifest verifier](../../scripts/release-manifest.py) ·
+[Release package runner](../../scripts/test-release-package.py) ·
+[Pi 5 release capture checker](../../scripts/pi5-release-proof.py)
 
-[Pi 5 A/B ZIP](../image_files/OurOS-Pi5-header-AB-release.zip) ·
-[AArch64 ZIP](../image_files/OurOS-QEMU-AArch64-release.zip) ·
-[RV64 ZIP](../image_files/OurOS-QEMU-RV64-release.zip) ·
-[x86_64 ZIP](../image_files/OurOS-QEMU-x86_64-release.zip)
+[Pi 5 A/B ZIP](../../image_files/OurOS-Pi5-header-AB-release.zip) ·
+[AArch64 ZIP](../../image_files/OurOS-QEMU-AArch64-release.zip) ·
+[RV64 ZIP](../../image_files/OurOS-QEMU-RV64-release.zip) ·
+[x86_64 ZIP](../../image_files/OurOS-QEMU-x86_64-release.zip)
 
 Work through one batch of five at a time. Mark a task complete after its
 stated checks pass. Record the test revision and link the logs or Pi capture.

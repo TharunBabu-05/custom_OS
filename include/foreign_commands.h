@@ -2,5 +2,5 @@
 #define OUROS_FOREIGN_COMMANDS_H
 #include <stdbool.h>
 #include <stdint.h>
-bool foreign_command(const char *,uintptr_t);
+bool foreign_command(const char *, uintptr_t);
 #endif

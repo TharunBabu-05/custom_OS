@@ -8,360 +8,424 @@
 #include "user_abi.h"
 #include "page_swap.h"
 
-enum { PAGES=1600, ROOT_INDEX=USER_MMAP_BASE>>30 };
-static unsigned char arena[PAGES*PAGE_SIZE+UOS_HUGE_PAGE_SIZE-1];
+enum { PAGES = 1600, ROOT_INDEX = USER_MMAP_BASE >> 30 };
+static unsigned char arena[PAGES * PAGE_SIZE + UOS_HUGE_PAGE_SIZE - 1];
 static unsigned char (*ram)[PAGE_SIZE];
-static bool claimed[PAGES],fail_read,fail_write,fail_sync,immutable_file;
-static unsigned live,objects,pins,invalidations,writes,tlb_syncs;
-static int allocation_budget=-1;
-static unsigned char file[PAGE_SIZE+7];
-static uint32_t file_length=sizeof(file);
-static void (*resize_mapping)(const void *,uint32_t);
-static enum fs_result (*sync_mapping)(const void *,uint64_t,uint64_t,uint32_t);
-static uint64_t root[512],child_root[512];
+static bool claimed[PAGES], fail_read, fail_write, fail_sync, immutable_file;
+static unsigned live, objects, pins, invalidations, writes, tlb_syncs;
+static int allocation_budget = -1;
+static unsigned char file[PAGE_SIZE + 7];
+static uint32_t file_length = sizeof(file);
+static void (*resize_mapping)(const void *, uint32_t);
+static enum fs_result (*sync_mapping)(const void *, uint64_t, uint64_t, uint32_t);
+static uint64_t root[512], child_root[512];
 
 void *kmalloc(size_t bytes)
 {
-    void *p=calloc(1,bytes);
+    void *p = calloc(1, bytes);
     if (p) { ++objects; }
     return p;
 }
-void *kcalloc(size_t count,size_t bytes)
+void *kcalloc(size_t count, size_t bytes)
 {
-    if (!count || !bytes || count>SIZE_MAX/bytes) { return NULL; }
-    return kmalloc(count*bytes);
+    if (!count || !bytes || count > SIZE_MAX / bytes) { return NULL; }
+    return kmalloc(count * bytes);
 }
 void *kvmalloc(size_t bytes) { return kmalloc(bytes); }
-bool kfree(void *p) { if (p) { free(p);--objects; }return true; }
+bool kfree(void *p)
+{
+    if (p) {
+        free(p);
+        --objects;
+    }
+    return true;
+}
 bool page_alloc(uint64_t *physical)
 {
     if (!allocation_budget) { return false; }
-    for (unsigned i=0;i<PAGES;++i) {
+    for (unsigned i = 0; i < PAGES; ++i) {
         if (claimed[i]) { continue; }
-        if (allocation_budget>0) { --allocation_budget; }
-        claimed[i]=true;++live;
-        *physical=(uintptr_t)ram[i];return true;
+        if (allocation_budget > 0) { --allocation_budget; }
+        claimed[i] = true;
+        ++live;
+        *physical = (uintptr_t)ram[i];
+        return true;
     }
     return false;
 }
-unsigned page_zero(uint64_t physical) { memset((void *)(uintptr_t)physical,0,PAGE_SIZE);return 0; }
+unsigned page_zero(uint64_t physical)
+{
+    memset((void *)(uintptr_t)physical, 0, PAGE_SIZE);
+    return 0;
+}
 bool page_free(uint64_t physical)
 {
-    assert(physical>=(uintptr_t)ram && physical-(uintptr_t)ram<PAGES*PAGE_SIZE);
-    unsigned page=(unsigned)((physical-(uintptr_t)ram)/PAGE_SIZE);
-    assert(claimed[page]);claimed[page]=false;--live;return true;
+    assert(physical >= (uintptr_t)ram && physical - (uintptr_t)ram < PAGES * PAGE_SIZE);
+    unsigned page = (unsigned)((physical - (uintptr_t)ram) / PAGE_SIZE);
+    assert(claimed[page]);
+    claimed[page] = false;
+    --live;
+    return true;
 }
-bool page_alloc_aligned(unsigned count,unsigned alignment,uint64_t *physical)
+bool page_alloc_aligned(unsigned count, unsigned alignment, uint64_t *physical)
 {
-    if (allocation_budget>=0 && (unsigned)allocation_budget<count) { return false; }
-    for (unsigned i=0;i+count<=PAGES;i+=alignment) {
-        unsigned j=0;
-        while (j<count && !claimed[i+j]) { ++j; }
-        if (j!=count) { continue; }
-        for (j=0;j<count;++j) { claimed[i+j]=true; }
-        live+=count;
-        if (allocation_budget>=0) { allocation_budget-=(int)count; }
-        *physical=(uintptr_t)ram[i];return true;
+    if (allocation_budget >= 0 && (unsigned)allocation_budget < count) { return false; }
+    for (unsigned i = 0; i + count <= PAGES; i += alignment) {
+        unsigned j = 0;
+        while (j < count && !claimed[i + j]) { ++j; }
+        if (j != count) { continue; }
+        for (j = 0; j < count; ++j) { claimed[i + j] = true; }
+        live += count;
+        if (allocation_budget >= 0) { allocation_budget -= (int)count; }
+        *physical = (uintptr_t)ram[i];
+        return true;
     }
     return false;
 }
-bool page_free_run(uint64_t physical,unsigned count)
+bool page_free_run(uint64_t physical, unsigned count)
 {
-    for (unsigned i=0;i<count;++i) { assert(page_free(physical+(uint64_t)i*PAGE_SIZE)); }
+    for (unsigned i = 0; i < count; ++i) { assert(page_free(physical + (uint64_t)i * PAGE_SIZE)); }
     return true;
 }
 static unsigned char saved_page[PAGE_SIZE];
-static bool saved,swap_io_error;
+static bool saved, swap_io_error;
 bool page_swap_available(void) { return !saved; }
-bool page_swap_is_disk(unsigned slot) { return slot==1; }
+bool page_swap_is_disk(unsigned slot) { return slot == 1; }
 unsigned page_swap_store(const void *page)
 {
-    assert(!saved);memcpy(saved_page,page,PAGE_SIZE);saved=true;return 1;
+    assert(!saved);
+    memcpy(saved_page, page, PAGE_SIZE);
+    saved = true;
+    return 1;
 }
-bool page_swap_load(unsigned slot,void *page)
+bool page_swap_load(unsigned slot, void *page)
 {
-    assert(slot==1 && saved);
+    assert(slot == 1 && saved);
     if (swap_io_error) { return false; }
-    memcpy(page,saved_page,PAGE_SIZE);return true;
+    memcpy(page, saved_page, PAGE_SIZE);
+    return true;
 }
-void page_swap_release(unsigned slot) { assert(slot==1 && saved);saved=false; }
-void mmu_invalidate_asid(uint8_t tag) { assert(tag);++invalidations; }
+void page_swap_release(unsigned slot)
+{
+    assert(slot == 1 && saved);
+    saved = false;
+}
+void mmu_invalidate_asid(uint8_t tag)
+{
+    assert(tag);
+    ++invalidations;
+}
 void mmu_tlb_sync(void) { ++tlb_syncs; }
 void mmu_clean_user_code(uint64_t physical) { assert(physical); }
-void mmu_publish_user_code(void) { }
-bool kfile_immutable_boot(uint64_t owner,uint64_t handle)
-{ return immutable_file && owner==1 && handle==1; }
-enum fs_result kfile_stat(uint64_t owner,uint64_t handle,struct kfile_status *info)
+void mmu_publish_user_code(void) {}
+bool kfile_immutable_boot(uint64_t owner, uint64_t handle) { return immutable_file && owner == 1 && handle == 1; }
+enum fs_result kfile_stat(uint64_t owner, uint64_t handle, struct kfile_status *info)
 {
-    if (!((owner==1 && handle==1) || (owner && handle==2 && pins))) { return FS_BAD_HANDLE; }
-    *info=(struct kfile_status){file_length,0,KFILE_READ|KFILE_WRITE};return FS_OK;
+    if (!((owner == 1 && handle == 1) || (owner && handle == 2 && pins))) { return FS_BAD_HANDLE; }
+    *info = (struct kfile_status){file_length, 0, KFILE_READ | KFILE_WRITE};
+    return FS_OK;
 }
-enum fs_result kfile_pin_mapping(uint64_t owner,uint64_t handle,uint64_t recipient,unsigned access,
-                                uint64_t *pin,const void **identity)
+enum fs_result kfile_pin_mapping(
+    uint64_t owner, uint64_t handle, uint64_t recipient, unsigned access, uint64_t *pin, const void **identity)
 {
-    assert(owner==1 && handle==1 && recipient!=owner && (access&KFILE_READ));
-    ++pins;*pin=2;*identity=file;return FS_OK;
+    assert(owner == 1 && handle == 1 && recipient != owner && (access & KFILE_READ));
+    ++pins;
+    *pin = 2;
+    *identity = file;
+    return FS_OK;
 }
-enum fs_result kfile_close(uint64_t owner,uint64_t pin)
-{ assert(owner && pin==2 && pins);--pins;return FS_OK; }
-enum fs_result kfile_pread(uint64_t owner,uint64_t pin,void *buffer,size_t count,uint64_t offset,size_t *got)
+enum fs_result kfile_close(uint64_t owner, uint64_t pin)
 {
-    assert(owner && pin==2 && pins && offset+count<=sizeof(file));
+    assert(owner && pin == 2 && pins);
+    --pins;
+    return FS_OK;
+}
+enum fs_result kfile_pread(uint64_t owner, uint64_t pin, void *buffer, size_t count, uint64_t offset, size_t *got)
+{
+    assert(owner && pin == 2 && pins && offset + count <= sizeof(file));
     if (fail_read) { return FS_IO; }
-    memcpy(buffer,file+offset,count);*got=count;return FS_OK;
+    memcpy(buffer, file + offset, count);
+    *got = count;
+    return FS_OK;
 }
-enum fs_result kfile_write_mapping(uint64_t owner,uint64_t pin,const void *buffer,size_t count,uint64_t offset)
+enum fs_result kfile_write_mapping(uint64_t owner, uint64_t pin, const void *buffer, size_t count, uint64_t offset)
 {
-    assert(owner && pin==2 && pins && offset+count<=sizeof(file));
+    assert(owner && pin == 2 && pins && offset + count <= sizeof(file));
     if (fail_write) { return FS_IO; }
-    memcpy(file+offset,buffer,count);++writes;return FS_OK;
+    memcpy(file + offset, buffer, count);
+    ++writes;
+    return FS_OK;
 }
-void kfile_set_page_resize(void (*resize)(const void *,uint32_t)) { resize_mapping=resize; }
-void kfile_set_page_sync(enum fs_result (*writeback)(const void *,uint64_t,uint64_t,uint32_t))
-{ sync_mapping=writeback; }
-enum fs_result kfile_sync_mapping(uint64_t owner,uint64_t pin)
-{ assert(owner && pin==2 && pins);return fail_sync ? FS_IO : FS_OK; }
-void kfile_set_page_lookup(void *(*lookup)(const void *identity,uint64_t offset,bool *dirty))
-{ (void)lookup; }
+void kfile_set_page_resize(void (*resize)(const void *, uint32_t)) { resize_mapping = resize; }
+void kfile_set_page_sync(enum fs_result (*writeback)(const void *, uint64_t, uint64_t, uint32_t))
+{ sync_mapping = writeback; }
+enum fs_result kfile_sync_mapping(uint64_t owner, uint64_t pin)
+{
+    assert(owner && pin == 2 && pins);
+    return fail_sync ? FS_IO : FS_OK;
+}
+void kfile_set_page_lookup(void *(*lookup)(const void *identity, uint64_t offset, bool *dirty)) { (void)lookup; }
 
 static void sparse(void)
 {
-    struct user_vm_space vm={0};
-    const uint64_t size=96ULL<<20,base=USER_MMAP_BASE;
-    unsigned permissions=UOS_READ|UOS_WRITE;
-    assert(user_vm_map(&vm,root,0,size,permissions,UOS_MAP_PRIVATE|UOS_MAP_ANON,1,0,0,true)==(int64_t)base);
-    assert(user_vm_private_word(&vm,base,true) && !user_vm_private_word(&vm,base+size,false));
-    assert(!user_vm_private_word(&vm,base+1,true));
-    assert(!live && !root[ROOT_INDEX] && user_vm_fault(&vm,root,1,base,true,2)==USER_VM_FAULT_DENIED);
-    for (int budget=0;budget<3;++budget) {
-        allocation_budget=budget;
-        assert(user_vm_fault(&vm,root,1,base,true,3)==USER_VM_FAULT_NO_PAGES && !live && !root[ROOT_INDEX]);
+    struct user_vm_space vm = {0};
+    const uint64_t size = 96ULL << 20, base = USER_MMAP_BASE;
+    unsigned permissions = UOS_READ | UOS_WRITE;
+    assert(
+        user_vm_map(&vm, root, 0, size, permissions, UOS_MAP_PRIVATE | UOS_MAP_ANON, 1, 0, 0, true) == (int64_t)base);
+    assert(user_vm_private_word(&vm, base, true) && !user_vm_private_word(&vm, base + size, false));
+    assert(!user_vm_private_word(&vm, base + 1, true));
+    assert(!live && !root[ROOT_INDEX] && user_vm_fault(&vm, root, 1, base, true, 2) == USER_VM_FAULT_DENIED);
+    for (int budget = 0; budget < 3; ++budget) {
+        allocation_budget = budget;
+        assert(user_vm_fault(&vm, root, 1, base, true, 3) == USER_VM_FAULT_NO_PAGES && !live && !root[ROOT_INDEX]);
     }
-    allocation_budget=-1;
-    for (unsigned i=0;i<48;++i) {
-        uint64_t a=base+((uint64_t)i<<21);
-        assert(user_vm_fault(&vm,root,1,a,true,3)==USER_VM_FAULT_OK);
-        assert(user_vm_fault(&vm,root,1,a+PAGE_SIZE,false,1)==USER_VM_FAULT_OK);
+    allocation_budget = -1;
+    for (unsigned i = 0; i < 48; ++i) {
+        uint64_t a = base + ((uint64_t)i << 21);
+        assert(user_vm_fault(&vm, root, 1, a, true, 3) == USER_VM_FAULT_OK);
+        assert(user_vm_fault(&vm, root, 1, a + PAGE_SIZE, false, 1) == USER_VM_FAULT_OK);
     }
-    assert(vm.resident==96 && vm.table_pages==49 && live==145 && root[ROOT_INDEX]);
+    assert(vm.resident == 96 && vm.table_pages == 49 && live == 145 && root[ROOT_INDEX]);
     struct user_translation entry;
-    assert(user_vm_lookup(&vm,base,&entry) && entry.kind==USER_PAGE_RW);
-    assert((entry.descriptor&(3ULL<<53))==(3ULL<<53));
-    uint64_t previous=entry.physical,destination;
-    *(unsigned char *)(uintptr_t)previous=43;
-    assert(!user_vm_protect(&vm,1,base,PAGE_SIZE,0) && !user_vm_lookup(&vm,base,&entry));
-    assert(!user_vm_private_word(&vm,base,false));
-    assert(page_alloc(&destination) && user_vm_move_page(&vm,1,previous,destination));
-    assert(!user_vm_lookup(&vm,base,&entry) && page_free(previous));
-    assert(!user_vm_protect(&vm,1,base,PAGE_SIZE,permissions) && user_vm_lookup(&vm,base,&entry));
-    assert(entry.physical==destination && *(const unsigned char *)(uintptr_t)entry.physical==43);
-    assert(!user_vm_unmap(&vm,root,1,base,2*PAGE_SIZE) && vm.table_pages==48);
-    assert(user_vm_unmap(&vm,root,1,base,size)==UOS_ENOENT);
-    assert(!user_vm_unmap(&vm,root,1,base+2*PAGE_SIZE,size-2*PAGE_SIZE));
+    assert(user_vm_lookup(&vm, base, &entry) && entry.kind == USER_PAGE_RW);
+    assert((entry.descriptor & (3ULL << 53)) == (3ULL << 53));
+    uint64_t previous = entry.physical, destination;
+    *(unsigned char *)(uintptr_t)previous = 43;
+    assert(!user_vm_protect(&vm, 1, base, PAGE_SIZE, 0) && !user_vm_lookup(&vm, base, &entry));
+    assert(!user_vm_private_word(&vm, base, false));
+    assert(page_alloc(&destination) && user_vm_move_page(&vm, 1, previous, destination));
+    assert(!user_vm_lookup(&vm, base, &entry) && page_free(previous));
+    assert(!user_vm_protect(&vm, 1, base, PAGE_SIZE, permissions) && user_vm_lookup(&vm, base, &entry));
+    assert(entry.physical == destination && *(const unsigned char *)(uintptr_t)entry.physical == 43);
+    assert(!user_vm_unmap(&vm, root, 1, base, 2 * PAGE_SIZE) && vm.table_pages == 48);
+    assert(user_vm_unmap(&vm, root, 1, base, size) == UOS_ENOENT);
+    assert(!user_vm_unmap(&vm, root, 1, base + 2 * PAGE_SIZE, size - 2 * PAGE_SIZE));
     assert(!live && !objects && !root[ROOT_INDEX] && !vm.table_pages && invalidations);
-    puts("PASS: sparse mappings with 48 leaves, quota and allocation rollback, protection splits and empty table reclamation.");
+    puts(
+        "PASS: sparse mappings with 48 leaves, quota and allocation rollback, protection splits and empty table reclamation.");
 }
 
 static void files(void)
 {
-    struct user_vm_space vm={0},child={0};
-    const uint64_t base=USER_MMAP_BASE,a=base,b=base+PAGE_SIZE,c=b+PAGE_SIZE;
-    const unsigned rw=UOS_READ|UOS_WRITE;
-    file[PAGE_SIZE]='a';
-    assert(user_vm_map(&vm,root,a,7,rw,UOS_MAP_SHARED,1,1,PAGE_SIZE,true)==(int64_t)a);
-    assert(user_vm_map(&vm,root,b,7,UOS_READ,UOS_MAP_SHARED,1,1,PAGE_SIZE,true)==(int64_t)b);
-    assert(user_vm_map(&vm,root,c,7,rw,UOS_MAP_PRIVATE,1,1,PAGE_SIZE,true)==(int64_t)c);
-    assert(user_vm_map(&vm,root,c+PAGE_SIZE,7,rw,UOS_MAP_SHARED,1,1,PAGE_SIZE,false)==UOS_EACCES);
-    assert(pins==3 && !live);
-    struct shared_word first,alias_word;
-    assert(user_vm_shared_word(&vm,a,true,&first) && first.object==file && first.offset==PAGE_SIZE);
-    assert(user_vm_shared_word(&vm,b,false,&alias_word) && alias_word.object==first.object &&
-           alias_word.offset==first.offset);
-    assert(!user_vm_shared_word(&vm,b,true,&alias_word) && !user_vm_shared_word(&vm,c,false,&alias_word));
-    assert(!user_vm_shared_word(&vm,a+1,false,&alias_word) && !user_vm_shared_word(&vm,a+4,false,&alias_word));
+    struct user_vm_space vm = {0}, child = {0};
+    const uint64_t base = USER_MMAP_BASE, a = base, b = base + PAGE_SIZE, c = b + PAGE_SIZE;
+    const unsigned rw = UOS_READ | UOS_WRITE;
+    file[PAGE_SIZE] = 'a';
+    assert(user_vm_map(&vm, root, a, 7, rw, UOS_MAP_SHARED, 1, 1, PAGE_SIZE, true) == (int64_t)a);
+    assert(user_vm_map(&vm, root, b, 7, UOS_READ, UOS_MAP_SHARED, 1, 1, PAGE_SIZE, true) == (int64_t)b);
+    assert(user_vm_map(&vm, root, c, 7, rw, UOS_MAP_PRIVATE, 1, 1, PAGE_SIZE, true) == (int64_t)c);
+    assert(user_vm_map(&vm, root, c + PAGE_SIZE, 7, rw, UOS_MAP_SHARED, 1, 1, PAGE_SIZE, false) == UOS_EACCES);
+    assert(pins == 3 && !live);
+    struct shared_word first, alias_word;
+    assert(user_vm_shared_word(&vm, a, true, &first) && first.object == file && first.offset == PAGE_SIZE);
+    assert(
+        user_vm_shared_word(&vm, b, false, &alias_word) && alias_word.object == first.object &&
+        alias_word.offset == first.offset);
+    assert(!user_vm_shared_word(&vm, b, true, &alias_word) && !user_vm_shared_word(&vm, c, false, &alias_word));
+    assert(
+        !user_vm_shared_word(&vm, a + 1, false, &alias_word) && !user_vm_shared_word(&vm, a + 4, false, &alias_word));
     assert(!live);
-    fail_read=true;
-    assert(user_vm_fault(&vm,root,1,a,true,3)==USER_VM_FAULT_DENIED);
-    assert(pins==3 && !live && !root[ROOT_INDEX]);
-    fail_read=false;
-    assert(user_vm_fault(&vm,root,1,a,true,3)==USER_VM_FAULT_OK);
-    assert(user_vm_fault(&vm,root,1,b,false,1)==USER_VM_FAULT_OK);
-    assert(user_vm_fault(&vm,root,1,c,false,1)==USER_VM_FAULT_OK);
+    fail_read = true;
+    assert(user_vm_fault(&vm, root, 1, a, true, 3) == USER_VM_FAULT_DENIED);
+    assert(pins == 3 && !live && !root[ROOT_INDEX]);
+    fail_read = false;
+    assert(user_vm_fault(&vm, root, 1, a, true, 3) == USER_VM_FAULT_OK);
+    assert(user_vm_fault(&vm, root, 1, b, false, 1) == USER_VM_FAULT_OK);
+    assert(user_vm_fault(&vm, root, 1, c, false, 1) == USER_VM_FAULT_OK);
     assert(!user_vm_discardable(&vm));
-    struct user_translation shared,alias,private;
-    assert(user_vm_lookup(&vm,a,&shared) && user_vm_lookup(&vm,b,&alias) && user_vm_lookup(&vm,c,&private));
-    assert(shared.physical==alias.physical && shared.physical==private.physical && private.kind==USER_PAGE_RO);
-    assert(!user_vm_move_page(&vm,1,shared.physical,0));
-    assert(user_vm_fault(&vm,root,1,c,true,0)==USER_VM_FAULT_OK &&
-           user_vm_lookup(&vm,c,&private) && private.physical!=shared.physical);
-    char *page=(void *)(uintptr_t)shared.physical;
-    page[0]='s';page[7]='x';
-    fail_write=true;
-    assert(user_vm_unmap(&vm,root,1,a,PAGE_SIZE)==UOS_ERROR && pins==3 && user_vm_lookup(&vm,a,&shared));
-    fail_write=false;
-    unsigned before_sync=tlb_syncs;
-    assert(!user_vm_sync(&vm,a,7) && writes==1 && file[PAGE_SIZE]=='s');
-    assert(user_vm_discardable(&vm) && tlb_syncs==before_sync+1);
-    assert(user_vm_lookup(&vm,a,&shared) && shared.kind==USER_PAGE_RO);
-    file_length=PAGE_SIZE;
+    struct user_translation shared, alias, private;
+    assert(user_vm_lookup(&vm, a, &shared) && user_vm_lookup(&vm, b, &alias) && user_vm_lookup(&vm, c, &private));
+    assert(shared.physical == alias.physical && shared.physical == private.physical && private.kind == USER_PAGE_RO);
+    assert(!user_vm_move_page(&vm, 1, shared.physical, 0));
+    assert(
+        user_vm_fault(&vm, root, 1, c, true, 0) == USER_VM_FAULT_OK && user_vm_lookup(&vm, c, &private) &&
+        private.physical != shared.physical);
+    char *page = (void *)(uintptr_t)shared.physical;
+    page[0] = 's';
+    page[7] = 'x';
+    fail_write = true;
+    assert(user_vm_unmap(&vm, root, 1, a, PAGE_SIZE) == UOS_ERROR && pins == 3 && user_vm_lookup(&vm, a, &shared));
+    fail_write = false;
+    unsigned before_sync = tlb_syncs;
+    assert(!user_vm_sync(&vm, a, 7) && writes == 1 && file[PAGE_SIZE] == 's');
+    assert(user_vm_discardable(&vm) && tlb_syncs == before_sync + 1);
+    assert(user_vm_lookup(&vm, a, &shared) && shared.kind == USER_PAGE_RO);
+    file_length = PAGE_SIZE;
     assert(resize_mapping);
-    resize_mapping(file,file_length);
-    assert(!user_vm_lookup(&vm,a,&shared));
-    assert(!user_vm_protect(&vm,1,a,PAGE_SIZE,rw) && !user_vm_lookup(&vm,a,&shared));
-    assert(user_vm_fault(&vm,root,1,a,false,0)==USER_VM_FAULT_DENIED);
-    file_length=sizeof(file);
-    memset(file+PAGE_SIZE,0,7);
-    assert(user_vm_fault(&vm,root,1,a,false,0)==USER_VM_FAULT_OK);
-    assert(user_vm_lookup(&vm,a,&shared) && !*(const char *)(uintptr_t)shared.physical);
-    unsigned baseline=live;
-    allocation_budget=1;
-    assert(!user_vm_clone(&child,child_root,&vm) && live==baseline && pins==3 && !child_root[ROOT_INDEX]);
-    allocation_budget=-1;
-    assert(user_vm_clone(&child,child_root,&vm));
-    const struct user_vm_space *spaces[]={&vm,&child};
-    assert(user_vm_owned_pages(spaces,2)==6);
-    user_vm_cow_parent(&vm,1);
-    assert(!user_vm_move_page(&vm,1,private.physical,0));
-    assert(user_vm_fault(&child,child_root,2,c,true,0)==USER_VM_FAULT_OK &&
-           user_vm_lookup(&child,c,&alias) && alias.physical!=private.physical);
-    assert(user_vm_owned_pages(spaces,2)==7 && user_vm_owned_pages(spaces,2)==7);
-    assert(user_vm_restrict(&vm,1) && !user_vm_access(&vm,a,true));
-    assert(user_vm_protect(&vm,1,b,7,rw)==UOS_EACCES);
-    assert(!user_vm_shared_word(&vm,a,true,&alias_word));
-    assert(!user_vm_protect(&vm,1,b,7,0) && !user_vm_shared_word(&vm,b,false,&alias_word));
-    assert(!user_vm_unmap(&child,child_root,2,a,3*PAGE_SIZE) && !child_root[ROOT_INDEX]);
-    fail_write=true;
-    assert(!user_vm_unmap(&vm,root,1,a,3*PAGE_SIZE) && !root[ROOT_INDEX]);
+    resize_mapping(file, file_length);
+    assert(!user_vm_lookup(&vm, a, &shared));
+    assert(!user_vm_protect(&vm, 1, a, PAGE_SIZE, rw) && !user_vm_lookup(&vm, a, &shared));
+    assert(user_vm_fault(&vm, root, 1, a, false, 0) == USER_VM_FAULT_DENIED);
+    file_length = sizeof(file);
+    memset(file + PAGE_SIZE, 0, 7);
+    assert(user_vm_fault(&vm, root, 1, a, false, 0) == USER_VM_FAULT_OK);
+    assert(user_vm_lookup(&vm, a, &shared) && !*(const char *)(uintptr_t)shared.physical);
+    unsigned baseline = live;
+    allocation_budget = 1;
+    assert(!user_vm_clone(&child, child_root, &vm) && live == baseline && pins == 3 && !child_root[ROOT_INDEX]);
+    allocation_budget = -1;
+    assert(user_vm_clone(&child, child_root, &vm));
+    const struct user_vm_space *spaces[] = {&vm, &child};
+    assert(user_vm_owned_pages(spaces, 2) == 6);
+    user_vm_cow_parent(&vm, 1);
+    assert(!user_vm_move_page(&vm, 1, private.physical, 0));
+    assert(
+        user_vm_fault(&child, child_root, 2, c, true, 0) == USER_VM_FAULT_OK && user_vm_lookup(&child, c, &alias) &&
+        alias.physical != private.physical);
+    assert(user_vm_owned_pages(spaces, 2) == 7 && user_vm_owned_pages(spaces, 2) == 7);
+    assert(user_vm_restrict(&vm, 1) && !user_vm_access(&vm, a, true));
+    assert(user_vm_protect(&vm, 1, b, 7, rw) == UOS_EACCES);
+    assert(!user_vm_shared_word(&vm, a, true, &alias_word));
+    assert(!user_vm_protect(&vm, 1, b, 7, 0) && !user_vm_shared_word(&vm, b, false, &alias_word));
+    assert(!user_vm_unmap(&child, child_root, 2, a, 3 * PAGE_SIZE) && !child_root[ROOT_INDEX]);
+    fail_write = true;
+    assert(!user_vm_unmap(&vm, root, 1, a, 3 * PAGE_SIZE) && !root[ROOT_INDEX]);
     assert(!live && !objects && !pins);
-    assert(!user_vm_shared_word(&vm,a,false,&alias_word));
-    puts("PASS: file alias identity, private CoW across fork, failed writeback retains mapping, rights and pin cleanup.");
+    assert(!user_vm_shared_word(&vm, a, false, &alias_word));
+    puts(
+        "PASS: file alias identity, private CoW across fork, failed writeback retains mapping, rights and pin cleanup.");
 }
 
 static void batched_writeback(void)
 {
-    fail_write=false;
-    struct user_vm_space vm={0};
-    uint64_t base=USER_MMAP_BASE;
-    unsigned rw=UOS_READ|UOS_WRITE;
-    assert(user_vm_map(&vm,root,base,sizeof(file),rw,UOS_MAP_SHARED,1,1,0,true)==(int64_t)base);
-    assert(user_vm_fault(&vm,root,1,base,true,3)==USER_VM_FAULT_OK);
-    assert(user_vm_fault(&vm,root,1,base+PAGE_SIZE,true,1)==USER_VM_FAULT_OK);
-    unsigned before=tlb_syncs;
-    fail_sync=true;
-    assert(user_vm_sync(&vm,base,sizeof(file))<0 && tlb_syncs==before);
+    fail_write = false;
+    struct user_vm_space vm = {0};
+    uint64_t base = USER_MMAP_BASE;
+    unsigned rw = UOS_READ | UOS_WRITE;
+    assert(user_vm_map(&vm, root, base, sizeof(file), rw, UOS_MAP_SHARED, 1, 1, 0, true) == (int64_t)base);
+    assert(user_vm_fault(&vm, root, 1, base, true, 3) == USER_VM_FAULT_OK);
+    assert(user_vm_fault(&vm, root, 1, base + PAGE_SIZE, true, 1) == USER_VM_FAULT_OK);
+    unsigned before = tlb_syncs;
+    fail_sync = true;
+    assert(user_vm_sync(&vm, base, sizeof(file)) < 0 && tlb_syncs == before);
     struct user_translation t;
-    assert(user_vm_lookup(&vm,base,&t) && t.kind==USER_PAGE_RW);
-    assert(user_vm_lookup(&vm,base+PAGE_SIZE,&t) && t.kind==USER_PAGE_RW);
-    fail_sync=false;
-    assert(!user_vm_sync(&vm,base,sizeof(file)) && tlb_syncs==before+1);
-    assert(user_vm_lookup(&vm,base,&t) && t.kind==USER_PAGE_RO);
-    assert(user_vm_lookup(&vm,base+PAGE_SIZE,&t) && t.kind==USER_PAGE_RO);
-    assert(!user_vm_sync(&vm,base,sizeof(file)) && tlb_syncs==before+1);
-    assert(user_vm_fault(&vm,root,1,base,true,0)==USER_VM_FAULT_OK);
-    assert(user_vm_fault(&vm,root,1,base+PAGE_SIZE,true,0)==USER_VM_FAULT_OK);
-    assert(sync_mapping && sync_mapping(file,1,2,file_length)==FS_OK && tlb_syncs==before+2);
-    assert(user_vm_lookup(&vm,base,&t) && t.kind==USER_PAGE_RO);
-    assert(user_vm_lookup(&vm,base+PAGE_SIZE,&t) && t.kind==USER_PAGE_RO);
-    assert(!user_vm_unmap(&vm,root,1,base,sizeof(file)) && !live && !objects && !pins);
-    puts("PASS: multi-page writeback synchronizes translations once after durable sync; failure retains dirty permissions.");
+    assert(user_vm_lookup(&vm, base, &t) && t.kind == USER_PAGE_RW);
+    assert(user_vm_lookup(&vm, base + PAGE_SIZE, &t) && t.kind == USER_PAGE_RW);
+    fail_sync = false;
+    assert(!user_vm_sync(&vm, base, sizeof(file)) && tlb_syncs == before + 1);
+    assert(user_vm_lookup(&vm, base, &t) && t.kind == USER_PAGE_RO);
+    assert(user_vm_lookup(&vm, base + PAGE_SIZE, &t) && t.kind == USER_PAGE_RO);
+    assert(!user_vm_sync(&vm, base, sizeof(file)) && tlb_syncs == before + 1);
+    assert(user_vm_fault(&vm, root, 1, base, true, 0) == USER_VM_FAULT_OK);
+    assert(user_vm_fault(&vm, root, 1, base + PAGE_SIZE, true, 0) == USER_VM_FAULT_OK);
+    assert(sync_mapping && sync_mapping(file, 1, 2, file_length) == FS_OK && tlb_syncs == before + 2);
+    assert(user_vm_lookup(&vm, base, &t) && t.kind == USER_PAGE_RO);
+    assert(user_vm_lookup(&vm, base + PAGE_SIZE, &t) && t.kind == USER_PAGE_RO);
+    assert(!user_vm_unmap(&vm, root, 1, base, sizeof(file)) && !live && !objects && !pins);
+    puts(
+        "PASS: multi-page writeback synchronizes translations once after durable sync; failure retains dirty permissions.");
 }
 
 static void reclaim_cursor(void)
 {
-    struct user_vm_space vm={0};
-    uint64_t base=USER_MMAP_BASE,other=base+UOS_HUGE_PAGE_SIZE;
-    assert(user_vm_map(&vm,root,base,UOS_HUGE_PAGE_SIZE+PAGE_SIZE,UOS_READ|UOS_WRITE,
-                       UOS_MAP_PRIVATE|UOS_MAP_ANON,1,0,0,true)==(int64_t)base);
-    assert(user_vm_fault(&vm,root,1,base,true,3)==USER_VM_FAULT_OK);
-    assert(user_vm_fault(&vm,root,1,other,true,2)==USER_VM_FAULT_OK);
-    vm.reclaim_leaf=0;vm.reclaim_offset=1;
-    assert(!user_vm_reclaim(&vm,1,0,true) && vm.resident==2 && !saved);
-    unsigned before=invalidations;
-    user_vm_touch(&vm,1,base+USER_MMAP_SIZE);
-    assert(invalidations==before);
-    assert(user_vm_reclaim(&vm,1,base,false) && vm.resident==1 && saved);
-    assert(user_vm_restore_disk(&vm,1) && !saved);
-    assert(!user_vm_unmap(&vm,root,1,base,UOS_HUGE_PAGE_SIZE+PAGE_SIZE) && !live && !objects);
+    struct user_vm_space vm = {0};
+    uint64_t base = USER_MMAP_BASE, other = base + UOS_HUGE_PAGE_SIZE;
+    assert(
+        user_vm_map(
+            &vm, root, base, UOS_HUGE_PAGE_SIZE + PAGE_SIZE, UOS_READ | UOS_WRITE, UOS_MAP_PRIVATE | UOS_MAP_ANON, 1, 0,
+            0, true) == (int64_t)base);
+    assert(user_vm_fault(&vm, root, 1, base, true, 3) == USER_VM_FAULT_OK);
+    assert(user_vm_fault(&vm, root, 1, other, true, 2) == USER_VM_FAULT_OK);
+    vm.reclaim_leaf = 0;
+    vm.reclaim_offset = 1;
+    assert(!user_vm_reclaim(&vm, 1, 0, true) && vm.resident == 2 && !saved);
+    unsigned before = invalidations;
+    user_vm_touch(&vm, 1, base + USER_MMAP_SIZE);
+    assert(invalidations == before);
+    assert(user_vm_reclaim(&vm, 1, base, false) && vm.resident == 1 && saved);
+    assert(user_vm_restore_disk(&vm, 1) && !saved);
+    assert(!user_vm_unmap(&vm, root, 1, base, UOS_HUGE_PAGE_SIZE + PAGE_SIZE) && !live && !objects);
     puts("PASS: wrapped reclaim visits each leaf once and rejects aliased out-of-range touches.");
 }
 
 static void blocks_and_reclaim(void)
 {
-    unsigned rw=UOS_READ|UOS_WRITE,anon=UOS_MAP_ANON|UOS_MAP_PRIVATE;
-    struct user_vm_space vm={0},child={0};
-    uint64_t start=USER_MMAP_BASE;
-    assert(user_vm_map(&vm,root,start,PAGE_SIZE,rw,anon,1,0,0,false)==(int64_t)start);
-    uint64_t base=start+UOS_HUGE_PAGE_SIZE;
-    assert(user_vm_map(&vm,root,0,UOS_HUGE_PAGE_SIZE,rw,anon|UOS_MAP_HUGETLB,1,0,0,false)==(int64_t)base);
-    assert(user_vm_fault(&vm,root,1,base,true,512)==USER_VM_FAULT_DENIED);
-    allocation_budget=512;
-    assert(user_vm_fault(&vm,root,1,base,true,513)==USER_VM_FAULT_NO_PAGES && !live);
-    allocation_budget=-1;
-    assert(user_vm_fault(&vm,root,1,base,true,513)==USER_VM_FAULT_OK && vm.resident==512 && vm.table_pages==1);
+    unsigned rw = UOS_READ | UOS_WRITE, anon = UOS_MAP_ANON | UOS_MAP_PRIVATE;
+    struct user_vm_space vm = {0}, child = {0};
+    uint64_t start = USER_MMAP_BASE;
+    assert(user_vm_map(&vm, root, start, PAGE_SIZE, rw, anon, 1, 0, 0, false) == (int64_t)start);
+    uint64_t base = start + UOS_HUGE_PAGE_SIZE;
+    assert(user_vm_map(&vm, root, 0, UOS_HUGE_PAGE_SIZE, rw, anon | UOS_MAP_HUGETLB, 1, 0, 0, false) == (int64_t)base);
+    assert(user_vm_fault(&vm, root, 1, base, true, 512) == USER_VM_FAULT_DENIED);
+    allocation_budget = 512;
+    assert(user_vm_fault(&vm, root, 1, base, true, 513) == USER_VM_FAULT_NO_PAGES && !live);
+    allocation_budget = -1;
+    assert(
+        user_vm_fault(&vm, root, 1, base, true, 513) == USER_VM_FAULT_OK && vm.resident == 512 && vm.table_pages == 1);
     struct user_translation t;
-    assert(user_vm_lookup(&vm,base+UOS_HUGE_PAGE_SIZE-1,&t) && (t.descriptor&3)==1 &&
-           t.physical%UOS_HUGE_PAGE_SIZE==UOS_HUGE_PAGE_SIZE-1);
-    *(unsigned char *)(uintptr_t)t.physical=91;
-    assert(user_vm_protect(&vm,1,base+PAGE_SIZE,PAGE_SIZE,0)==UOS_ERROR);
-    assert(!user_vm_protect(&vm,1,base,UOS_HUGE_PAGE_SIZE,0) && !user_vm_lookup(&vm,base,&t));
-    assert(!user_vm_protect(&vm,1,base,UOS_HUGE_PAGE_SIZE,rw));
-    assert(user_vm_clone(&child,child_root,&vm));
-    assert(user_vm_lookup(&child,base+UOS_HUGE_PAGE_SIZE-1,&t) && *(unsigned char *)(uintptr_t)t.physical==91);
-    assert(user_vm_unmap(&vm,root,1,base+PAGE_SIZE,PAGE_SIZE)==UOS_ERROR);
-    assert(!user_vm_unmap(&child,child_root,2,base,UOS_HUGE_PAGE_SIZE) && user_vm_destroy(&child,false));
-    assert(!user_vm_unmap(&vm,root,1,base,UOS_HUGE_PAGE_SIZE) && !live);
+    assert(
+        user_vm_lookup(&vm, base + UOS_HUGE_PAGE_SIZE - 1, &t) && (t.descriptor & 3) == 1 &&
+        t.physical % UOS_HUGE_PAGE_SIZE == UOS_HUGE_PAGE_SIZE - 1);
+    *(unsigned char *)(uintptr_t)t.physical = 91;
+    assert(user_vm_protect(&vm, 1, base + PAGE_SIZE, PAGE_SIZE, 0) == UOS_ERROR);
+    assert(!user_vm_protect(&vm, 1, base, UOS_HUGE_PAGE_SIZE, 0) && !user_vm_lookup(&vm, base, &t));
+    assert(!user_vm_protect(&vm, 1, base, UOS_HUGE_PAGE_SIZE, rw));
+    assert(user_vm_clone(&child, child_root, &vm));
+    assert(user_vm_lookup(&child, base + UOS_HUGE_PAGE_SIZE - 1, &t) && *(unsigned char *)(uintptr_t)t.physical == 91);
+    assert(user_vm_unmap(&vm, root, 1, base + PAGE_SIZE, PAGE_SIZE) == UOS_ERROR);
+    assert(!user_vm_unmap(&child, child_root, 2, base, UOS_HUGE_PAGE_SIZE) && user_vm_destroy(&child, false));
+    assert(!user_vm_unmap(&vm, root, 1, base, UOS_HUGE_PAGE_SIZE) && !live);
 
-    assert(user_vm_fault(&vm,root,1,start,true,3)==USER_VM_FAULT_OK && user_vm_lookup(&vm,start,&t));
-    *(unsigned char *)(uintptr_t)t.physical=24;
-    assert(!user_vm_reclaim(&vm,1,0,true));
-    user_vm_touch(&vm,1,start);
-    assert(!user_vm_reclaim(&vm,1,0,false) && !user_vm_reclaim(&vm,1,0,true));
-    assert(user_vm_reclaim(&vm,1,0,false) && !vm.resident && vm.swapped==1 && !user_vm_lookup(&vm,start,&t));
-    assert(user_vm_clone(&child,child_root,&vm));
-    swap_io_error=true;
-    assert(user_vm_fault(&child,child_root,2,start,true,0)==USER_VM_FAULT_DENIED && child.swapped==1 && saved);
-    swap_io_error=false;
-    assert(user_vm_fault(&child,child_root,2,start,true,0)==USER_VM_FAULT_OK && saved);
-    assert(user_vm_lookup(&child,start,&t) && *(unsigned char *)(uintptr_t)t.physical==24);
-    *(unsigned char *)(uintptr_t)t.physical=33;
-    assert(user_vm_restore_disk(&vm,1) && !saved);
-    assert(user_vm_lookup(&vm,start,&t) && *(unsigned char *)(uintptr_t)t.physical==24);
-    assert(!user_vm_unmap(&vm,root,1,start,PAGE_SIZE));
-    assert(!user_vm_unmap(&child,child_root,2,start,PAGE_SIZE));
+    assert(user_vm_fault(&vm, root, 1, start, true, 3) == USER_VM_FAULT_OK && user_vm_lookup(&vm, start, &t));
+    *(unsigned char *)(uintptr_t)t.physical = 24;
+    assert(!user_vm_reclaim(&vm, 1, 0, true));
+    user_vm_touch(&vm, 1, start);
+    assert(!user_vm_reclaim(&vm, 1, 0, false) && !user_vm_reclaim(&vm, 1, 0, true));
+    assert(user_vm_reclaim(&vm, 1, 0, false) && !vm.resident && vm.swapped == 1 && !user_vm_lookup(&vm, start, &t));
+    assert(user_vm_clone(&child, child_root, &vm));
+    swap_io_error = true;
+    assert(user_vm_fault(&child, child_root, 2, start, true, 0) == USER_VM_FAULT_DENIED && child.swapped == 1 && saved);
+    swap_io_error = false;
+    assert(user_vm_fault(&child, child_root, 2, start, true, 0) == USER_VM_FAULT_OK && saved);
+    assert(user_vm_lookup(&child, start, &t) && *(unsigned char *)(uintptr_t)t.physical == 24);
+    *(unsigned char *)(uintptr_t)t.physical = 33;
+    assert(user_vm_restore_disk(&vm, 1) && !saved);
+    assert(user_vm_lookup(&vm, start, &t) && *(unsigned char *)(uintptr_t)t.physical == 24);
+    assert(!user_vm_unmap(&vm, root, 1, start, PAGE_SIZE));
+    assert(!user_vm_unmap(&child, child_root, 2, start, PAGE_SIZE));
     assert(!live && !objects && !root[ROOT_INDEX] && !child_root[ROOT_INDEX]);
     puts("PASS: huge block alignment, fault rollback, protection, fork, eviction, failed page-in and disk drain.");
 }
 
 static void immutable_image_pages(void)
 {
-    struct user_vm_space execute={0},mapping={0};
-    uint64_t address=USER_MMAP_BASE;
-    struct app_segment segment={.vaddr=address,.filesz=PAGE_SIZE,.memsz=PAGE_SIZE,.flags=APP_PF_R|APP_PF_X};
-    immutable_file=true;
-    assert(user_vm_load_segment(&execute,root,&segment,file,true));
-    assert(user_vm_map(&mapping,child_root,address,PAGE_SIZE,UOS_READ|UOS_WRITE,UOS_MAP_PRIVATE,1,1,0,false)==
-           (int64_t)address);
-    assert(user_vm_fault(&execute,root,1,address,false,3)==USER_VM_FAULT_OK);
-    assert(user_vm_fault(&mapping,child_root,2,address,false,3)==USER_VM_FAULT_OK);
-    struct user_translation code,data;
+    struct user_vm_space execute = {0}, mapping = {0};
+    uint64_t address = USER_MMAP_BASE;
+    struct app_segment segment = {
+        .vaddr = address, .filesz = PAGE_SIZE, .memsz = PAGE_SIZE, .flags = APP_PF_R | APP_PF_X};
+    immutable_file = true;
+    assert(user_vm_load_segment(&execute, root, &segment, file, true));
+    assert(
+        user_vm_map(&mapping, child_root, address, PAGE_SIZE, UOS_READ | UOS_WRITE, UOS_MAP_PRIVATE, 1, 1, 0, false) ==
+        (int64_t)address);
+    assert(user_vm_fault(&execute, root, 1, address, false, 3) == USER_VM_FAULT_OK);
+    assert(user_vm_fault(&mapping, child_root, 2, address, false, 3) == USER_VM_FAULT_OK);
+    struct user_translation code, data;
     unsigned references;
-    assert(user_vm_lookup(&execute,address,&code) && user_vm_lookup(&mapping,address,&data));
-    assert(code.physical==data.physical && user_vm_image_shared(&references)==1 && references==2);
-    assert(user_vm_fault(&mapping,child_root,2,address,true,0)==USER_VM_FAULT_OK);
-    assert(user_vm_lookup(&mapping,address,&data) && data.physical!=code.physical);
-    *(unsigned char *)(uintptr_t)data.physical^=0xff;
-    assert(*(unsigned char *)(uintptr_t)code.physical==file[0]);
-    assert(!user_vm_unmap(&mapping,child_root,2,address,PAGE_SIZE));
-    assert(user_vm_destroy(&execute,false) && user_vm_destroy(&mapping,false));
+    assert(user_vm_lookup(&execute, address, &code) && user_vm_lookup(&mapping, address, &data));
+    assert(code.physical == data.physical && user_vm_image_shared(&references) == 1 && references == 2);
+    assert(user_vm_fault(&mapping, child_root, 2, address, true, 0) == USER_VM_FAULT_OK);
+    assert(user_vm_lookup(&mapping, address, &data) && data.physical != code.physical);
+    *(unsigned char *)(uintptr_t)data.physical ^= 0xff;
+    assert(*(unsigned char *)(uintptr_t)code.physical == file[0]);
+    assert(!user_vm_unmap(&mapping, child_root, 2, address, PAGE_SIZE));
+    assert(user_vm_destroy(&execute, false) && user_vm_destroy(&mapping, false));
     assert(!live && !objects && !pins);
-    root[ROOT_INDEX]=0;
-    immutable_file=false;
+    root[ROOT_INDEX] = 0;
+    immutable_file = false;
     puts("PASS: executable and immutable file mapping share one resident page with private-write isolation.");
 }
 
 int main(void)
 {
-    uintptr_t base=((uintptr_t)arena+UOS_HUGE_PAGE_SIZE-1)&~(UOS_HUGE_PAGE_SIZE-1);
-    ram=(void *)base;
-    sparse();files();batched_writeback();reclaim_cursor();immutable_image_pages();blocks_and_reclaim();return 0;
+    uintptr_t base = ((uintptr_t)arena + UOS_HUGE_PAGE_SIZE - 1) & ~(UOS_HUGE_PAGE_SIZE - 1);
+    ram = (void *)base;
+    sparse();
+    files();
+    batched_writeback();
+    reclaim_cursor();
+    immutable_image_pages();
+    blocks_and_reclaim();
+    return 0;
 }

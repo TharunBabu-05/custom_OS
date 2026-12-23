@@ -1,9 +1,11 @@
 # OurOS roadmap for tasks 261–310
 
+> Historical record, moved to `docs/history/` on 2026-12-23. It describes work as it stood at the time. For the current state, see [os-status.md](../os-status.md) and the [documentation index](../README.md).
+
 **Status** · Proposed, December 19, 2026  
 **Goal** · Develop the 1.0 preview into a reliable, installable daily-use system with a qualified Pi 5 hardware profile, stronger storage and runtime guarantees, useful desktop applications, and a supported developer ecosystem.
 
-This plan follows [tasks 211–260](next-50-tasks-211-260.md). The preview candidate has physical UART evidence for authenticated setup, backup and restore, maintenance, restricted services, audit, crash recovery, signed A/B commit and watchdog rollback. The [preview handoff](preview-handoff.md) records the remaining release gates. The latest workflow fixes still need hosted verification on the exact revision. Hardware-dependent acceptance can be completed when the required peripherals and spare media are available.
+This plan follows [tasks 211–260](next-50-tasks-211-260.md). The preview candidate has physical UART evidence for authenticated setup, backup and restore, maintenance, restricted services, audit, crash recovery, signed A/B commit and watchdog rollback. The [preview handoff](../preview-handoff.md) records the remaining release gates. The latest workflow fixes still need hosted verification on the exact revision. Hardware-dependent acceptance can be completed when the required peripherals and spare media are available.
 
 ## Batch 53 · CI reliability and performance regression prevention
 
@@ -64,7 +66,7 @@ Set `$image` to a built verification disk and retain both reports. The kernel an
 | 269 | Reset and re-identify NVMe queues on an unmounted controller, retaining original namespace/serial/capacity identity; marker-gated spare roundtrip. | Physical NVMe endpoint, controller recovery, mounted-volume and interrupted-write acceptance. |
 | 270 | CTA stereo PCM capability reporting, bounded 192-frame stereo 48 kHz/16-bit IEC 60958 formatter with volume, channel order, status and parity checks. | HDMI MAI/DMA playback, PCM scheduling, underrun counts and physical audible output. |
 
-The physical procedure is in [P2 platform acceptance](p2-platform-acceptance.md).
+The physical procedure is in [P2 platform acceptance](../p2-platform-acceptance.md).
 The monitor diagnostics report their actual capability and do not qualify a
 hardware feature solely from emulator or host results.
 
@@ -99,7 +101,7 @@ identification, unchanged storage inventory and byte-identical boot media.
 | 274 | `UBACKUP retain` exports an indexed snapshot and `send-resume` reuses verified receiver chunks. Release the retention path with `unsnapshot`. |
 | 275 | `backup-v7.py --recovery-key` seals offline images and publishes restored images after archive authentication and filesystem validation. |
 
-See [OurFS v7](ourfs-v7.md) and [backup and restore](data-backup-restore.md)
+See [OurFS v7](../ourfs-v7.md) and [backup and restore](../data-backup-restore.md)
 for commands and format limits.
 
 ## Batch 56 · Kernel scalability and programming interfaces
@@ -117,8 +119,8 @@ for commands and format limits.
 The AArch64 reference runtime provides worker-local descriptor and RAMFS
 metadata reads, generation-safe wait cancellation, masked and nested
 asynchronous signals with alternate stacks, a shared boot-file read cache,
-and debug lock-dependency tracking. See [VM and SMP](core-vm-smp.md),
-[File handles](file-handles.md), and [Application environment](application-environment.md)
+and debug lock-dependency tracking. See [VM and SMP](../core-vm-smp.md),
+[File handles](../file-handles.md), and [Application environment](../application-environment.md)
 for the supported operations and verification commands.
 
 ## Batch 57 · Desktop interaction and everyday applications
@@ -139,7 +141,7 @@ for the supported operations and verification commands.
 - 284. Files and the OurGUI launcher open text, PNG and BMP in a cancellable viewer. QEMU rendered multilingual text and PNG/BMP samples, rejected a truncated PNG and closed the viewer while the compositor remained active.
 - 285. Software searches catalog and installed packages, shows dependency and provenance details, and uses the existing signed package engine to apply confirmed changes. Focused QEMU runs installed a signed package and its dependencies through the GUI, verified the installed files, and removed the selected package after confirmation.
 
-See [OurGUI usage](hdmi-framebuffer.md) for controls. Hosted CI, comparative frame timings across resolutions, cancellation during a large decode, rollback after a failed GUI update, and physical Pi 5 desktop acceptance remain open for this batch.
+See [OurGUI usage](../hdmi-framebuffer.md) for controls. Hosted CI, comparative frame timings across resolutions, cancellation during a large decode, rollback after a failed GUI update, and physical Pi 5 desktop acceptance remain open for this batch.
 
 ## Batch 58 · SDK and application ecosystem
 
@@ -199,7 +201,7 @@ Hosted CI and physical qualification remain open for this revision.
 - 299. Entropy and key-store counters expose lifecycle totals without key material. Native RNG200 tests exercised seeded samples, timeouts, repetition and 584 injected I/O failures. QEMU tests exercise key generation, use, revocation, fault cleanup, and refused generation with absent or repeating entropy.
 - 300. A seeded corpus exercises 4,800 package metadata, tar archive and DNS mutations under GCC and Clang address/undefined-behavior sanitizers. The harness retains the failing input for replay and CI uploads it with sanitizer diagnostics. QEMU tests cover privilege checks and data integrity after interrupted security updates.
 
-See [security administration](security-administration.md) for commands, policy limits and replay instructions. Hosted CI qualification remains open.
+See [security administration](../security-administration.md) for commands, policy limits and replay instructions. Hosted CI qualification remains open.
 
 ## Batch 61 · Cross-architecture and virtualization
 
@@ -223,7 +225,7 @@ Local verification on 2026-12-20 passed both extracted release acceptance runs (
 
 Local release reports are under `build/phase301-305-release-final/`; inventory UART logs are under `build/phase305-inventory-final3/`. Both release manifests record the same tested source-input SHA-256 (`a0bc49650961a298ed737014e9a8c022f32ff52505338cdb44e9fde129f677ee`) with a modified working tree based on `a3878f0`.
 
-See [runtime and inventory operations](architecture-parity-and-guest-inventory.md), [RV64](riscv64.md) and [x86_64](x86_64.md) for the supported profiles. Hosted CI, physical hardware qualification and migration between independent physical hosts remain open.
+See [runtime and inventory operations](../architecture-parity-and-guest-inventory.md), [RV64](../riscv64.md) and [x86_64](../x86_64.md) for the supported profiles. Hosted CI, physical hardware qualification and migration between independent physical hosts remain open.
 
 ## Batch 62 · Installation, physical release and daily-use qualification
 
@@ -247,7 +249,7 @@ Local verification on 2026-12-20 passed all four packaged release acceptance run
 
 Artifacts and acceptance reports are under `build/phase306-310-candidate/`, the consolidated handoff under `build/phase306-310-handoff/`, and the local replay and blocked promotion reports under `build/phase306-310-local-replay.json` and `build/phase306-310-promotion/`. The local trial fixture and daily-use kit are under `build/phase307-version-trial-fixture/` and `build/phase309-daily-kit/`.
 
-See [Pi 5 guided installation and acceptance](pi5-installation-and-acceptance.md) for commands and evidence requirements. Hardware was unavailable for this implementation batch. A clean committed build, hosted CI, reproducibility, physical acceptance and independent-host/operator qualification remain required before promotion.
+See [Pi 5 guided installation and acceptance](../pi5-installation-and-acceptance.md) for commands and evidence requirements. Hardware was unavailable for this implementation batch. A clean committed build, hosted CI, reproducibility, physical acceptance and independent-host/operator qualification remain required before promotion.
 
 ## Delivery order and verification
 
@@ -264,4 +266,4 @@ checks locally, then require a successful hosted workflow for the exact commit.
 Record performance against a matching profile and keep the established
 reference ceilings visible. Hardware-dependent tasks remain awaiting physical
 acceptance until measured evidence exists. Carry forward the outstanding
-qualification requirements in the [preview handoff](preview-handoff.md).
+qualification requirements in the [preview handoff](../preview-handoff.md).

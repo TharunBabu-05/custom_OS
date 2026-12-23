@@ -3,16 +3,28 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
-enum { CONSOLE_NO_INPUT=-1, CONSOLE_RX_ERROR=-2 };
-enum { CONSOLE_KEY_UP=128,CONSOLE_KEY_DOWN,CONSOLE_KEY_RIGHT,CONSOLE_KEY_LEFT,
-    CONSOLE_KEY_HOME,CONSOLE_KEY_END,CONSOLE_KEY_DELETE,CONSOLE_KEY_PAGE_UP,CONSOLE_KEY_PAGE_DOWN,
-    CONSOLE_KEY_VT1,CONSOLE_KEY_VT2,CONSOLE_KEY_VT3,CONSOLE_KEY_VT4 };
+enum { CONSOLE_NO_INPUT = -1, CONSOLE_RX_ERROR = -2 };
+enum {
+    CONSOLE_KEY_UP = 128,
+    CONSOLE_KEY_DOWN,
+    CONSOLE_KEY_RIGHT,
+    CONSOLE_KEY_LEFT,
+    CONSOLE_KEY_HOME,
+    CONSOLE_KEY_END,
+    CONSOLE_KEY_DELETE,
+    CONSOLE_KEY_PAGE_UP,
+    CONSOLE_KEY_PAGE_DOWN,
+    CONSOLE_KEY_VT1,
+    CONSOLE_KEY_VT2,
+    CONSOLE_KEY_VT3,
+    CONSOLE_KEY_VT4
+};
 struct uart_rx_status {
-    uint64_t bytes,framing,parity,breaks,overruns;
-    uint64_t interrupts,queue_overflows;
-    uint64_t worker_interrupts,discarded;
+    uint64_t bytes, framing, parity, breaks, overruns;
+    uint64_t interrupts, queue_overflows;
+    uint64_t worker_interrupts, discarded;
     unsigned queued;
-    bool fifo,interrupt_mode;
+    bool fifo, interrupt_mode;
 };
 bool uart_init(uintptr_t base, uint32_t clock, uint32_t baud);
 bool uart_attach_firmware(uintptr_t base);
@@ -30,9 +42,9 @@ int console_getc(void);
 /* Printable ASCII, max 128 bytes. No echo; empty/invalid/overflow input is
  * rejected and wiped. Backspace/Delete edit, Ctrl+U clears, Ctrl+C cancels
  * on Enter. Consume the whole line so rejected input cannot enter monitor. */
-bool console_read_secret(unsigned char *,size_t capacity,size_t *actual);
+bool console_read_secret(unsigned char *, size_t capacity, size_t *actual);
 void console_putc(char c);
-void console_terminal_putc(char c,bool postprocess);
+void console_terminal_putc(char c, bool postprocess);
 void console_write(const char *text);
 void console_hex(uint64_t value);
 void console_u64(uint64_t value);

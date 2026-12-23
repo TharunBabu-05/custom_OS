@@ -1,23 +1,31 @@
 #include "user.h"
 #include "uos_mutex.h"
 
-enum { PAGE=4096, RW=UOS_READ|UOS_WRITE, ANON=UOS_MAP_PRIVATE|UOS_MAP_ANON };
-static volatile uint32_t global=7;
+enum { PAGE = 4096, RW = UOS_READ | UOS_WRITE, ANON = UOS_MAP_PRIVATE | UOS_MAP_ANON };
+static volatile uint32_t global = 7;
 struct worker {
-    uint64_t pid,tid,stack,heap;
-    uint32_t ready,command;
+    uint64_t pid, tid, stack, heap;
+    uint32_t ready, command;
 };
 
 static int failure(unsigned line)
 {
     char digits[12];
-    unsigned end=sizeof(digits)-1;
-    digits[end]=0;
-    do { digits[--end]=(char)('0'+line%10);line/=10; } while (line);
-    uos_puts("FAIL: THRCHK line ");uos_puts(digits+end);uos_puts("\n");
+    unsigned end = sizeof(digits) - 1;
+    digits[end] = 0;
+    do {
+        digits[--end] = (char)('0' + line % 10);
+        line /= 10;
+    } while (line);
+    uos_puts("FAIL: THRCHK line ");
+    uos_puts(digits + end);
+    uos_puts("\n");
     return 1;
 }
-#define CHECK(test) do { if (!(test)) { return failure(__LINE__); } } while (0)
+#define CHECK(test) \
+    do { \
+        if (!(test)) { return failure(__LINE__); } \
+    } while (0)
 
 static uintptr_t thread_pointer(void)
 {
@@ -28,31 +36,33 @@ static uintptr_t thread_pointer(void)
 
 static bool wait_change(volatile uint32_t *word)
 {
-    while (!__atomic_load_n(word,__ATOMIC_ACQUIRE)) {
-        int64_t result=uos_word_wait(word,0,3000);
-        if (result && result!=UOS_EAGAIN) { return false; }
+    while (!__atomic_load_n(word, __ATOMIC_ACQUIRE)) {
+        int64_t result = uos_word_wait(word, 0, 3000);
+        if (result && result != UOS_EAGAIN) { return false; }
     }
     return true;
 }
 
 static int worker(void *arg)
 {
-    struct worker *data=arg;
-    volatile uint64_t local=0x31415926;
-    if (thread_pointer()!=(uintptr_t)data || uos_getpid()!=(int64_t)data->pid ||
-        uos_open("/boot/HELLO.ELF",UOS_READ)!=UOS_EACCES) { return 90; }
-    data->tid=(uint64_t)uos_gettid();
-    data->stack=(uintptr_t)&local;
-    uint64_t fp=data->tid+100;
-    __asm__ volatile("fmov d8,%0" :: "r"(fp) : "v8");
-    __atomic_store_n(&data->ready,1,__ATOMIC_RELEASE);
-    if (uos_word_wake(&data->ready,1)<0 || !wait_change(&data->command) || uos_sleep_ms(20)) { return 91; }
+    struct worker *data = arg;
+    volatile uint64_t local = 0x31415926;
+    if (thread_pointer() != (uintptr_t)data || uos_getpid() != (int64_t)data->pid ||
+        uos_open("/boot/HELLO.ELF", UOS_READ) != UOS_EACCES) {
+        return 90;
+    }
+    data->tid = (uint64_t)uos_gettid();
+    data->stack = (uintptr_t)&local;
+    uint64_t fp = data->tid + 100;
+    __asm__ volatile("fmov d8,%0" ::"r"(fp) : "v8");
+    __atomic_store_n(&data->ready, 1, __ATOMIC_RELEASE);
+    if (uos_word_wake(&data->ready, 1) < 0 || !wait_change(&data->command) || uos_sleep_ms(20)) { return 91; }
     uint64_t restored;
     __asm__ volatile("fmov %0,d8" : "=r"(restored));
-    if (restored!=fp || thread_pointer()!=(uintptr_t)data || local!=0x31415926 || global!=29) { return 92; }
-    volatile uint64_t *heap=(void *)(uintptr_t)data->heap;
-    if (*heap!=global) { return 93; }
-    *heap=61;
+    if (restored != fp || thread_pointer() != (uintptr_t)data || local != 0x31415926 || global != 29) { return 92; }
+    volatile uint64_t *heap = (void *)(uintptr_t)data->heap;
+    if (*heap != global) { return 93; }
+    *heap = 61;
     return 17;
 }
 
@@ -61,198 +71,205 @@ static int guard(void *arg)
     (void)arg;
     uintptr_t sp;
     __asm__ volatile("mov %0,sp" : "=r"(sp));
-    uintptr_t top=(sp+PAGE-1)&~(uintptr_t)(PAGE-1);
-    volatile uint32_t *page=(void *)(top-(UOS_THREAD_STACK_PAGES+1)*PAGE);
+    uintptr_t top = (sp + PAGE - 1) & ~(uintptr_t)(PAGE - 1);
+    volatile uint32_t *page = (void *)(top - (UOS_THREAD_STACK_PAGES + 1) * PAGE);
     return (int)*page;
 }
 
-static int revoked(void *arg)
-{
-    return uos_word_wait(arg,0,3000)==UOS_EFAULT ? 23 : 94;
-}
-struct files { unsigned file,timer,opened; };
+static int revoked(void *arg) { return uos_word_wait(arg, 0, 3000) == UOS_EFAULT ? 23 : 94; }
+struct files {
+    unsigned file, timer, opened;
+};
 static int descriptor_worker(void *argument)
 {
-    struct files *files=argument;
-    struct uos_poll_fd event={.fd=(int32_t)files->timer,.events=UOS_EVENT_READ,.flags=UOS_POLL_EDGE};
-    uint64_t expiries=0;
+    struct files *files = argument;
+    struct uos_poll_fd event = {.fd = (int32_t)files->timer, .events = UOS_EVENT_READ, .flags = UOS_POLL_EDGE};
+    uint64_t expiries = 0;
     char byte;
-    if (uos_poll(&event,1,4000)!=1 || event.revents!=UOS_EVENT_READ ||
-        uos_nfd_read(files->timer,&expiries,sizeof(expiries))!=(int64_t)sizeof(expiries) ||
-        expiries!=1 || uos_nfd_close(files->timer) ||
-        uos_nfd_read(files->file,&byte,1)!=1 || byte!='A') { return 95; }
-    int64_t fd=uos_nfd_open("/boot/HELLO.ELF",UOS_READ);
-    if (fd<0) { return 96; }
-    files->opened=(unsigned)fd;
+    if (uos_poll(&event, 1, 4000) != 1 || event.revents != UOS_EVENT_READ ||
+        uos_nfd_read(files->timer, &expiries, sizeof(expiries)) != (int64_t)sizeof(expiries) || expiries != 1 ||
+        uos_nfd_close(files->timer) || uos_nfd_read(files->file, &byte, 1) != 1 || byte != 'A') {
+        return 95;
+    }
+    int64_t fd = uos_nfd_open("/boot/HELLO.ELF", UOS_READ);
+    if (fd < 0) { return 96; }
+    files->opened = (unsigned)fd;
     return 19;
 }
 
 static int descriptors(void)
 {
-    static const char path[]="/tmp/clone-table";
-    int64_t file=uos_nfd_open(path,RW|UOS_CREATE|UOS_EXCL);
-    CHECK(file>=0 && uos_nfd_write((unsigned)file,"AB",2)==2 &&
-          !uos_nfd_seek((unsigned)file,0,UOS_SEEK_SET));
-    int64_t timer=uos_nfd_timer_open();
-    CHECK(timer>=0 && !uos_nfd_timer_arm_us((unsigned)timer,50000,0));
-    struct files files={.file=(unsigned)file,.timer=(unsigned)timer};
-    CHECK(uos_call(UOS_SYS_CLONE,(uintptr_t)descriptor_worker,(uintptr_t)&files,0,
-                   (uintptr_t)uos_thread_return,UOS_CLONE_VM,0)==UOS_ERROR);
-    int64_t tid=uos_clone(descriptor_worker,&files,0);
-    CHECK(tid>0 && uos_thread_join((uint64_t)tid)==19);
+    static const char path[] = "/tmp/clone-table";
+    int64_t file = uos_nfd_open(path, RW | UOS_CREATE | UOS_EXCL);
+    CHECK(file >= 0 && uos_nfd_write((unsigned)file, "AB", 2) == 2 && !uos_nfd_seek((unsigned)file, 0, UOS_SEEK_SET));
+    int64_t timer = uos_nfd_timer_open();
+    CHECK(timer >= 0 && !uos_nfd_timer_arm_us((unsigned)timer, 50000, 0));
+    struct files files = {.file = (unsigned)file, .timer = (unsigned)timer};
+    CHECK(
+        uos_call(
+            UOS_SYS_CLONE, (uintptr_t)descriptor_worker, (uintptr_t)&files, 0, (uintptr_t)uos_thread_return,
+            UOS_CLONE_VM, 0) == UOS_ERROR);
+    int64_t tid = uos_clone(descriptor_worker, &files, 0);
+    CHECK(tid > 0 && uos_thread_join((uint64_t)tid) == 19);
     char byte;
-    CHECK(uos_nfd_read(files.file,&byte,1)==1 && byte=='B');
+    CHECK(uos_nfd_read(files.file, &byte, 1) == 1 && byte == 'B');
     /* Closing the timer made its slot available for the worker's file. */
-    CHECK(files.opened==files.timer && uos_nfd_read(files.opened,&byte,1)==1 && byte==0x7f);
-    CHECK(!uos_nfd_close(files.opened) && !uos_nfd_close(files.file) && !uos_remove(path,0));
+    CHECK(files.opened == files.timer && uos_nfd_read(files.opened, &byte, 1) == 1 && byte == 0x7f);
+    CHECK(!uos_nfd_close(files.opened) && !uos_nfd_close(files.file) && !uos_remove(path, 0));
     uos_puts("PASS: clone shares descriptor allocation, close, file offsets and readiness.\n");
     return 0;
 }
 
 struct ring_replacement {
     struct uos_ioring *ring;
-    unsigned from,to;
+    unsigned from, to;
 };
 static int ring_replacer(void *arg)
 {
-    struct ring_replacement *change=arg;
+    struct ring_replacement *change = arg;
     if (uos_sleep_ms(50)) { return 1; }
-    change->ring->submission[0].tag=99;
-    return uos_nfd_dup2(change->from,change->to,0)==change->to ? 0 : 1;
+    change->ring->submission[0].tag = 99;
+    return uos_nfd_dup2(change->from, change->to, 0) == change->to ? 0 : 1;
 }
 
 static int ring_lifetime(void)
 {
-    int first[2],second[2];char byte=0;
+    int first[2], second[2];
+    char byte = 0;
     struct uos_ioring ring;
-    CHECK(!uos_pipe(first,0) && !uos_pipe(second,0));
-    CHECK(uos_nfd_write((unsigned)second[1],"n",1)==1);
-    CHECK(uos_ioring_setup(&ring)==UOS_IORING_ENTRIES);
-    ring.submission[0]=(struct uos_io_submission){
-        .operation=UOS_IO_RECV,.handle=(unsigned)first[0],.address=(uintptr_t)&byte,.bytes=1,.tag=19};
-    ring.sq_tail=1;
-    struct ring_replacement change={&ring,(unsigned)second[0],(unsigned)first[0]};
-    int64_t tid=uos_clone(ring_replacer,&change,0);
-    CHECK(tid>0 && uos_ioring_wait(&ring,1,3000)==1);
-    CHECK(!uos_thread_join((uint64_t)tid) && byte==0 && ring.sq_head==1 && ring.cq_tail==1 &&
-          ring.completion[0].tag==19 && ring.completion[0].result==UOS_EBADF);
-    CHECK(uos_nfd_read((unsigned)first[0],&byte,1)==1 && byte=='n');
-    CHECK(uos_ioring_setup(&ring)==UOS_IORING_ENTRIES);
-    ring.submission[0]=(struct uos_io_submission){
-        .operation=UOS_IO_RECV,.handle=(unsigned)first[0],.address=(uintptr_t)&byte,.bytes=1,.tag=77};
-    ring.sq_tail=1;
-    CHECK(uos_ioring_wait(&ring,1,10)==UOS_ETIMEDOUT && ring.sq_head==1 && ring.cq_tail==1 &&
-          ring.completion[0].result==UOS_ETIMEDOUT && ring.completion[0].tag==77);
-    CHECK(!uos_nfd_close((unsigned)first[0]) && !uos_nfd_close((unsigned)first[1]) &&
-          !uos_nfd_close((unsigned)second[0]) && !uos_nfd_close((unsigned)second[1]));
+    CHECK(!uos_pipe(first, 0) && !uos_pipe(second, 0));
+    CHECK(uos_nfd_write((unsigned)second[1], "n", 1) == 1);
+    CHECK(uos_ioring_setup(&ring) == UOS_IORING_ENTRIES);
+    ring.submission[0] = (struct uos_io_submission){
+        .operation = UOS_IO_RECV, .handle = (unsigned)first[0], .address = (uintptr_t)&byte, .bytes = 1, .tag = 19};
+    ring.sq_tail = 1;
+    struct ring_replacement change = {&ring, (unsigned)second[0], (unsigned)first[0]};
+    int64_t tid = uos_clone(ring_replacer, &change, 0);
+    CHECK(tid > 0 && uos_ioring_wait(&ring, 1, 3000) == 1);
+    CHECK(
+        !uos_thread_join((uint64_t)tid) && byte == 0 && ring.sq_head == 1 && ring.cq_tail == 1 &&
+        ring.completion[0].tag == 19 && ring.completion[0].result == UOS_EBADF);
+    CHECK(uos_nfd_read((unsigned)first[0], &byte, 1) == 1 && byte == 'n');
+    CHECK(uos_ioring_setup(&ring) == UOS_IORING_ENTRIES);
+    ring.submission[0] = (struct uos_io_submission){
+        .operation = UOS_IO_RECV, .handle = (unsigned)first[0], .address = (uintptr_t)&byte, .bytes = 1, .tag = 77};
+    ring.sq_tail = 1;
+    CHECK(
+        uos_ioring_wait(&ring, 1, 10) == UOS_ETIMEDOUT && ring.sq_head == 1 && ring.cq_tail == 1 &&
+        ring.completion[0].result == UOS_ETIMEDOUT && ring.completion[0].tag == 77);
+    CHECK(
+        !uos_nfd_close((unsigned)first[0]) && !uos_nfd_close((unsigned)first[1]) &&
+        !uos_nfd_close((unsigned)second[0]) && !uos_nfd_close((unsigned)second[1]));
     uos_puts("PASS: blocked ring descriptor reuse, immutable SQEs and one timeout completion.\n");
     return 0;
 }
 
 static bool blocked(uint64_t tid)
 {
-    for (unsigned attempt=0;attempt<200;++attempt) {
-        uint64_t cursor=0;
+    for (unsigned attempt = 0; attempt < 200; ++attempt) {
+        uint64_t cursor = 0;
         do {
             struct uos_process_page page;
-            if (uos_processes_page(&page,cursor)) { return false; }
-            for (unsigned i=0;i<page.count;++i) {
-                const struct uos_process_entry *row=&page.entries[i].process;
-                if (row->pid==tid && row->state==UOS_PROCESS_WORD_WAIT) {
-                    return (row->flags&UOS_PROCESS_THREAD)!=0;
+            if (uos_processes_page(&page, cursor)) { return false; }
+            for (unsigned i = 0; i < page.count; ++i) {
+                const struct uos_process_entry *row = &page.entries[i].process;
+                if (row->pid == tid && row->state == UOS_PROCESS_WORD_WAIT) {
+                    return (row->flags & UOS_PROCESS_THREAD) != 0;
                 }
             }
-            cursor=page.next_cursor;
+            cursor = page.next_cursor;
         } while (cursor);
         if (uos_sleep_ms(5)) { return false; }
     }
     return false;
 }
-struct mutex_data { struct uos_mutex lock;uint32_t count; };
+struct mutex_data {
+    struct uos_mutex lock;
+    uint32_t count;
+};
 static int acquire(void *argument)
 {
-    struct mutex_data *data=argument;
+    struct mutex_data *data = argument;
     if (uos_mutex_lock(&data->lock)) { return 97; }
-    uint32_t next=data->count+1;
+    uint32_t next = data->count + 1;
     if (uos_sleep_ms(10)) { return 98; }
-    data->count=next;
+    data->count = next;
     return uos_mutex_unlock(&data->lock) ? 99 : 0;
 }
 
 static int mutexes(void)
 {
-    int64_t address=uos_alloc_pages(1);
-    CHECK(address>0);
-    struct mutex_data *data=(void *)(uintptr_t)address;
+    int64_t address = uos_alloc_pages(1);
+    CHECK(address > 0);
+    struct mutex_data *data = (void *)(uintptr_t)address;
     CHECK(!uos_mutex_lock(&data->lock));
-    int64_t first=uos_clone(acquire,data,0),second=uos_clone(acquire,data,0);
-    CHECK(first>0 && second>0 && blocked((uint64_t)first) && blocked((uint64_t)second));
+    int64_t first = uos_clone(acquire, data, 0), second = uos_clone(acquire, data, 0);
+    CHECK(first > 0 && second > 0 && blocked((uint64_t)first) && blocked((uint64_t)second));
     CHECK(!data->count);
-    data->count=40;
+    data->count = 40;
     CHECK(!uos_mutex_unlock(&data->lock));
-    CHECK(!uos_thread_join((uint64_t)first) && !uos_thread_join((uint64_t)second) && data->count==42);
-    int64_t last=uos_clone(revoked,&data->lock.word,0);
-    CHECK(last>0 && blocked((uint64_t)last));
-    CHECK(!uos_free_pages(data) && uos_thread_join((uint64_t)last)==23);
+    CHECK(!uos_thread_join((uint64_t)first) && !uos_thread_join((uint64_t)second) && data->count == 42);
+    int64_t last = uos_clone(revoked, &data->lock.word, 0);
+    CHECK(last > 0 && blocked((uint64_t)last));
+    CHECK(!uos_free_pages(data) && uos_thread_join((uint64_t)last) == 23);
     uos_puts("PASS: contended mutex sleeps and wakes, excludes peers, and handles heap release.\n");
     return 0;
 }
 
-
 int app_main(void)
 {
-    CHECK(thread_pointer()==0 && uos_gettid()==uos_getpid());
+    CHECK(thread_pointer() == 0 && uos_gettid() == uos_getpid());
     char mode[16];
-    if (uos_argc()>1 && uos_arg(1,mode,sizeof(mode))>0) {
-        if (mode[0]=='d') { return descriptors(); }
-        if (mode[0]=='r') { return ring_lifetime(); }
-        if (mode[0]=='m') { return mutexes(); }
+    if (uos_argc() > 1 && uos_arg(1, mode, sizeof(mode)) > 0) {
+        if (mode[0] == 'd') { return descriptors(); }
+        if (mode[0] == 'r') { return ring_lifetime(); }
+        if (mode[0] == 'm') { return mutexes(); }
     }
-    int64_t map=uos_mmap(0,PAGE,RW,ANON,0,0);
-    CHECK(map>0);
-    struct worker *data=(void *)(uintptr_t)map;
-    if (uos_argc()>1) {
-        int64_t orphan=uos_thread_create(revoked,&data->command,0);
-        CHECK(orphan>0 && blocked((uint64_t)orphan));
+    int64_t map = uos_mmap(0, PAGE, RW, ANON, 0, 0);
+    CHECK(map > 0);
+    struct worker *data = (void *)(uintptr_t)map;
+    if (uos_argc() > 1) {
+        int64_t orphan = uos_thread_create(revoked, &data->command, 0);
+        CHECK(orphan > 0 && blocked((uint64_t)orphan));
         uos_puts("PASS: owner exited with a blocked thread.\n");
         return 0;
     }
-    CHECK(uos_thread_create(0,0,0)==UOS_EFAULT);
-    CHECK(uos_thread_join((uint64_t)uos_gettid())==UOS_ECHILD);
-    CHECK(uos_word_wait(&data->command,0,0)==UOS_EFAULT);
-    data[0].pid=data[1].pid=(uint64_t)uos_getpid();
-    int64_t first=uos_thread_create(worker,&data[0],(uintptr_t)&data[0]);
-    int64_t second=uos_thread_create(worker,&data[1],(uintptr_t)&data[1]);
-    CHECK(first>0 && second>0 && first!=second);
+    CHECK(uos_thread_create(0, 0, 0) == UOS_EFAULT);
+    CHECK(uos_thread_join((uint64_t)uos_gettid()) == UOS_ECHILD);
+    CHECK(uos_word_wait(&data->command, 0, 0) == UOS_EFAULT);
+    data[0].pid = data[1].pid = (uint64_t)uos_getpid();
+    int64_t first = uos_thread_create(worker, &data[0], (uintptr_t)&data[0]);
+    int64_t second = uos_thread_create(worker, &data[1], (uintptr_t)&data[1]);
+    CHECK(first > 0 && second > 0 && first != second);
     CHECK(wait_change(&data[0].ready) && wait_change(&data[1].ready));
-    CHECK(data[0].tid==(uint64_t)first && data[1].tid==(uint64_t)second);
-    CHECK((data[0].stack/PAGE)!=(data[1].stack/PAGE) && thread_pointer()==0);
-    CHECK(uos_munmap((void *)(uintptr_t)(data[0].stack&~(uint64_t)(PAGE-1)),PAGE)==UOS_EBUSY);
-    CHECK(uos_wait((uint64_t)first)==UOS_ERROR && uos_fork()==UOS_EBUSY);
-    struct app_args empty={0};
-    CHECK(uos_exec(&empty)==UOS_EBUSY);
-    int64_t third=uos_thread_create(guard,0,0);
-    CHECK(third>0 && uos_thread_create(guard,0,0)==UOS_ENOSPC);
-    CHECK(uos_thread_join((uint64_t)third)==125 && uos_thread_join((uint64_t)third)==UOS_ECHILD);
+    CHECK(data[0].tid == (uint64_t)first && data[1].tid == (uint64_t)second);
+    CHECK((data[0].stack / PAGE) != (data[1].stack / PAGE) && thread_pointer() == 0);
+    CHECK(uos_munmap((void *)(uintptr_t)(data[0].stack & ~(uint64_t)(PAGE - 1)), PAGE) == UOS_EBUSY);
+    CHECK(uos_wait((uint64_t)first) == UOS_ERROR && uos_fork() == UOS_EBUSY);
+    struct app_args empty = {0};
+    CHECK(uos_exec(&empty) == UOS_EBUSY);
+    int64_t third = uos_thread_create(guard, 0, 0);
+    CHECK(third > 0 && uos_thread_create(guard, 0, 0) == UOS_ENOSPC);
+    CHECK(uos_thread_join((uint64_t)third) == 125 && uos_thread_join((uint64_t)third) == UOS_ECHILD);
 
-    int64_t heap=uos_alloc_pages(1);
-    CHECK(heap>0);
-    volatile uint64_t *heap_words=(void *)(uintptr_t)heap;
-    global=29;
-    heap_words[0]=heap_words[1]=29;
-    for (unsigned i=0;i<2;++i) {
-        data[i].heap=(uint64_t)heap+i*sizeof(*heap_words);
-        __atomic_store_n(&data[i].command,1,__ATOMIC_RELEASE);
-        CHECK(uos_word_wake(&data[i].command,1)>=0);
+    int64_t heap = uos_alloc_pages(1);
+    CHECK(heap > 0);
+    volatile uint64_t *heap_words = (void *)(uintptr_t)heap;
+    global = 29;
+    heap_words[0] = heap_words[1] = 29;
+    for (unsigned i = 0; i < 2; ++i) {
+        data[i].heap = (uint64_t)heap + i * sizeof(*heap_words);
+        __atomic_store_n(&data[i].command, 1, __ATOMIC_RELEASE);
+        CHECK(uos_word_wake(&data[i].command, 1) >= 0);
     }
-    CHECK(uos_thread_join((uint64_t)first)==17 && uos_thread_join((uint64_t)second)==17);
-    CHECK(heap_words[0]==61 && heap_words[1]==61 && !uos_free_pages((void *)(uintptr_t)heap));
-    CHECK(uos_thread_join((uint64_t)first)==UOS_ECHILD);
-    data->ready=0;
-    int64_t last=uos_thread_create(revoked,&data->ready,0);
-    CHECK(last>0 && blocked((uint64_t)last));
-    CHECK(!uos_munmap(data,PAGE) && uos_thread_join((uint64_t)last)==23);
-    CHECK(uos_word_wake((void *)(uintptr_t)map,1)==UOS_EFAULT);
+    CHECK(uos_thread_join((uint64_t)first) == 17 && uos_thread_join((uint64_t)second) == 17);
+    CHECK(heap_words[0] == 61 && heap_words[1] == 61 && !uos_free_pages((void *)(uintptr_t)heap));
+    CHECK(uos_thread_join((uint64_t)first) == UOS_ECHILD);
+    data->ready = 0;
+    int64_t last = uos_thread_create(revoked, &data->ready, 0);
+    CHECK(last > 0 && blocked((uint64_t)last));
+    CHECK(!uos_munmap(data, PAGE) && uos_thread_join((uint64_t)last) == 23);
+    CHECK(uos_word_wake((void *)(uintptr_t)map, 1) == UOS_EFAULT);
     uos_puts("PASS: shared threads, guarded stacks, per-thread registers, join and mapping revocation.\n");
     return 0;
 }

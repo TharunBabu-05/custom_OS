@@ -185,6 +185,7 @@ def feature_table(root, records):
         "Maturity describes the scope in each row. A QEMU result covers the emulator setup shown. "
         "Hardware check gives the build commit of the newest physical capture and how many files that "
         "feature depends on have changed since; a changed count means today's code has not been run on hardware. "
+        "A C file whose only changes are layout (formatting, with the same C tokens) is not counted. "
         "[Status source](docs/feature-status.yml) · [Pi 5 capture matrix](proofs/README.md#capture-verification-matrix)",
         "",
     ]
@@ -239,6 +240,84 @@ def git_bytes(root, *args):
     return subprocess.check_output(["git", "-C", str(root), *args], stderr=subprocess.DEVNULL)
 
 
+C_TOKEN = re.compile(r"""
+    (?P<comment>//[^\n]*|/\*.*?\*/)
+  | (?P<newline>\n)
+  | (?P<space>[ \t\f\v\r]+)
+  | (?P<literal>(?:u8|[uUL])?"(?:\\.|[^"\\\n])*"|(?:u8|[uUL])?'(?:\\.|[^'\\\n])*')
+  | (?P<number>\.?\d(?:[eEpP][+-]|[\w.'])*)
+  | (?P<word>[A-Za-z_]\w*)
+  | (?P<punct>%:%:|\.\.\.|<<=|>>=|->|\+\+|--|<<|>>|<=|>=|==|!=|&&|\|\||[*/%+\-&^|]=|\#\#|<:|:>|<%|%>|%:|.)
+""", re.S | re.X)
+
+
+def c_tokens(data):
+    """C tokens of a source file without its layout.
+
+    Whitespace between tokens, line splices and whitespace inside comments are
+    dropped; a newline is kept only where it ends a preprocessor directive.
+    Literals and comment text are kept, so equal token lists mean the edit
+    changed layout only (for example a clang-format run), never the code."""
+    text = data.decode("utf-8", "surrogateescape").replace("\r\n", "\n").replace("\\\n", "")
+    tokens, line_start, directive = [], True, False
+    for match in C_TOKEN.finditer(text):
+        kind, value = match.lastgroup, match.group()
+        if kind == "space":
+            continue
+        if kind == "newline":
+            if directive:
+                tokens.append("\n")
+            line_start, directive = True, False
+            continue
+        if kind == "comment":
+            # A comment is whitespace to the preprocessor: it does not end the line start.
+            tokens.append(re.sub(r"\s+", "", value))
+            continue
+        if line_start and value in ("#", "%:"):
+            directive = True
+        tokens.append(value)
+        line_start = False
+    return tokens
+
+
+class LayoutOnly:
+    """Decide whether a covered file changed since a commit only in layout."""
+
+    def __init__(self, root):
+        self.root, self.cache, self.current, self.reader = root, {}, {}, None
+
+    def blob(self, commit, path):
+        if self.reader is None:
+            self.reader = subprocess.Popen(["git", "-C", str(self.root), "cat-file", "--batch"],
+                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.reader.stdin.write(f"{commit}:{path}\n".encode("utf-8"))
+        self.reader.stdin.flush()
+        header = self.reader.stdout.readline().split()
+        if len(header) != 3 or header[1] != b"blob":
+            return None
+        data = self.reader.stdout.read(int(header[2]))
+        self.reader.stdout.read(1)
+        return data
+
+    def __call__(self, commit, path):
+        if not path.endswith((".c", ".h")):
+            return False
+        key = (commit, path)
+        if key not in self.cache:
+            source = self.root / path
+            if path not in self.current:
+                self.current[path] = c_tokens(source.read_bytes()) if source.is_file() else None
+            old = self.blob(commit, path)
+            self.cache[key] = old is not None and self.current[path] is not None and c_tokens(old) == self.current[path]
+        return self.cache[key]
+
+    def close(self):
+        if self.reader is not None:
+            self.reader.stdin.close()
+            self.reader.wait()
+            self.reader = None
+
+
 def coverage(root, records, *, history=True):
     policy = read_json(root / "docs/proof-coverage-policy.json")
     features = read_json(root / "docs/feature-status.yml")
@@ -246,41 +325,54 @@ def coverage(root, records, *, history=True):
         raise ValueError("Proof coverage policy must scope every feature")
     captures = {"proofs/" + name: (record, commits) for name, record, _, commits in records}
     rows = {}
-    for feature in features:
-        name = feature["feature"]
-        paths = policy[name]
-        if not isinstance(paths, list) or not paths or not all(text_field(path) and (root/path).exists() and
-                    (root/path).resolve().is_relative_to(root) for path in paths):
-            raise ValueError(f"{name}: invalid proof coverage paths")
-        files = git_bytes(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", *paths)
-        digest = hashlib.sha256()
-        for path in sorted(set(files.split(b"\0")) - {b""}):
-            source = root / path.decode("utf-8")
-            if source.is_file():
-                digest.update(path+b"\0"+hashlib.sha256(source.read_bytes().replace(b"\r\n", b"\n")).digest())
-        references = [ref["path"].split("#", 1)[0] for ref in feature["proofs"]]
-        physical = [(path, *captures[path]) for path in references if path in captures]
-        row = {"maturity": feature["maturity"], "source_sha256": digest.hexdigest(),
-               "physical_captures": len(physical), "documentation_links": len(references)-len(physical)}
-        if history:
-            row.update(last_capture=None, capture_commit=None, status="no-physical-capture", changed_files=None)
-            if physical:
-                path, record, commits = max(physical, key=lambda item: (item[1]["date"], item[0]))
-                revision = record["commit"] or (next(iter(commits)) if len(commits)==1 else None)
-                row.update(last_capture=path, capture_date=record["date"], capture_commit=revision, status="unrecorded-commit")
-                if revision:
-                    try:
-                        commit = git_bytes(root, "rev-parse", "--verify", revision.removesuffix("-dirty")+"^{commit}").decode().strip()
-                    except subprocess.CalledProcessError:
-                        row["status"] = "commit-unavailable"
-                    else:
-                        changes = git_bytes(root, "diff", "--name-only", "-z", commit, "--", *paths).split(b"\0")
-                        row["changed_files"] = len([item for item in changes if item])
-                        row["status"] = ("dirty-capture" if revision.endswith("-dirty") else
-                                         "stale" if row["changed_files"] else "current")
-        rows[name] = row
+    layout_only = LayoutOnly(root)
+    try:
+        for feature in features:
+            rows[feature["feature"]] = coverage_row(root, policy, feature, captures, history, layout_only)
+    finally:
+        layout_only.close()
     return {"schema": 1, "features": rows}
 
+
+def coverage_row(root, policy, feature, captures, history, layout_only):
+    name = feature["feature"]
+    paths = policy[name]
+    if not isinstance(paths, list) or not paths or not all(text_field(path) and (root/path).exists() and
+                (root/path).resolve().is_relative_to(root) for path in paths):
+        raise ValueError(f"{name}: invalid proof coverage paths")
+    files = git_bytes(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", *paths)
+    digest = hashlib.sha256()
+    for path in sorted(set(files.split(b"\0")) - {b""}):
+        source = root / path.decode("utf-8")
+        if source.is_file():
+            digest.update(path+b"\0"+hashlib.sha256(source.read_bytes().replace(b"\r\n", b"\n")).digest())
+    references = [ref["path"].split("#", 1)[0] for ref in feature["proofs"]]
+    physical = [(path, *captures[path]) for path in references if path in captures]
+    row = {"maturity": feature["maturity"], "source_sha256": digest.hexdigest(),
+           "physical_captures": len(physical), "documentation_links": len(references)-len(physical)}
+    if not history:
+        return row
+    row.update(last_capture=None, capture_commit=None, status="no-physical-capture", changed_files=None)
+    if not physical:
+        return row
+    path, record, commits = max(physical, key=lambda item: (item[1]["date"], item[0]))
+    revision = record["commit"] or (next(iter(commits)) if len(commits)==1 else None)
+    row.update(last_capture=path, capture_date=record["date"], capture_commit=revision, status="unrecorded-commit")
+    if not revision:
+        return row
+    try:
+        commit = git_bytes(root, "rev-parse", "--verify", revision.removesuffix("-dirty")+"^{commit}").decode().strip()
+    except subprocess.CalledProcessError:
+        row["status"] = "commit-unavailable"
+        return row
+    changes = [item.decode("utf-8") for item in
+               git_bytes(root, "diff", "--name-only", "-z", commit, "--", *paths).split(b"\0") if item]
+    # A C file whose tokens are unchanged (a formatting run, re-indented
+    # comments) has the same code as the captured build, so it is not counted.
+    row["changed_files"] = sum(not layout_only(commit, item) for item in changes)
+    row["status"] = ("dirty-capture" if revision.endswith("-dirty") else
+                     "stale" if row["changed_files"] else "current")
+    return row
 
 def verify_coverage(root, records, update=False, fingerprints_only=False):
     policy = root / "docs/proof-coverage-policy.json"
