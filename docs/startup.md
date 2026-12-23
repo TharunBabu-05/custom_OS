@@ -9,7 +9,7 @@ table or `exit` for the kernel monitor.
 
 ## Original two-file update for the SanDisk installation
 
-For future releases, use the [Windows boot updater](boot-updates-tharun_verified.md).
+For future releases, use the [Windows boot updater](boot-updates.md).
 
 1. Power off the Pi and connect the drive to Windows. Open the FAT volume
    containing `CONFIG.TXT`, `OUROS.IMG` and `SHELL.ELF`. Save the current

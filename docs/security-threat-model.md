@@ -92,4 +92,4 @@ no speculation mitigations.
   firmware; see [installation profiles](installation-profiles.md).
 - Integrity protection for `/data` against offline modification.
 
-Related: [Security administration](security-administration.md) · [Trust and UTC](trust-time.md) · [Signed boot updates](boot-updates-tharun_verified.md)
+Related: [Security administration](security-administration.md) · [Trust and UTC](trust-time.md) · [Signed boot updates](boot-updates.md)

@@ -127,7 +127,7 @@ Expect `binary-match`, a difference at byte 4 with `mismatch=1`,
 and offset `00000001` with bytes `6c 70 68` and ASCII `lph`.
 
 Use `build/rpi5-header/OurOS-Pi5-header-binary-tools-boot-update.zip`
-with the [boot updater](boot-updates-tharun_verified.md). Against the
+with the [boot updater](boot-updates.md). Against the
 directory tools update, the preview should add `CMP.ELF` and `HEXDUMP.ELF`.
 Both QEMU profiles passed binary comparisons and hex ranges across
 read boundaries, pipe input, output redirection, and cleanup. The Pi
@@ -165,7 +165,7 @@ limits and caps a traversal at 4,096 entries. Run measurements while
 the directory tree is stable, since enumeration uses the live namespace.
 
 Use `build/rpi5-header/OurOS-Pi5-header-directory-tools-boot-update.zip`
-with the [boot updater](boot-updates-tharun_verified.md). Against the
+with the [boot updater](boot-updates.md). Against the
 shell-history update, the preview should add `DU.ELF` and `FIND.ELF`.
 Both QEMU profiles passed recursive searches, wildcard filters,
 pipeline output, size reporting on the boot and data mounts, and
@@ -204,7 +204,7 @@ history
 The final command should print `History is empty.`
 
 Use `build/rpi5-header/OurOS-Pi5-header-shell-history-boot-update.zip`
-with the [boot updater](boot-updates-tharun_verified.md). Against the verified
+with the [boot updater](boot-updates.md). Against the verified
 shell-streams package, the preview should show `Replace SHELL.ELF`.
 Both QEMU profiles passed replay, eviction, clearing, and a fresh
 session. Each shell released the private history page on exit.
@@ -424,7 +424,7 @@ regression passed. The 9,774-byte shell runs from `/boot`. Installing a copy und
 `/data` requires a v4 volume with a 16 KiB file limit. Earlier installed
 shells remain usable. QEMU booted the current shell with v2 and v3 volumes,
 refused an oversized install and ran a smaller app installed under `/data`.
-[Windows boot update](boot-updates-tharun_verified.md)
+[Windows boot update](boot-updates.md)
 
 Windows applied the initial Phase 4 build to the SanDisk on 2026-11-22. The updater
 verified the four new files and kept a hash-checked rollback copy under

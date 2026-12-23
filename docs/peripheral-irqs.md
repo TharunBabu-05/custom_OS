@@ -205,7 +205,7 @@ delivery still need hardware verification.
 
 Apply the boot package to the existing header-UART installation with the
 Windows updater. From a fresh serial shell, run these commands one at a time.
-[Windows update and rollback](boot-updates-tharun_verified.md)
+[Windows update and rollback](boot-updates.md)
 
 ```text
 exit

@@ -274,7 +274,7 @@ Added a Windows package builder and a boot-volume updater with a preview,
 SHA256 readback and rollback from verified PC backups. The package pairs the
 Pi header kernel with its user programs. The hardware capture verifies
 automatic shell startup, exit and the v4 capacity checks.
-[Update workflow](../boot-updates-tharun_verified.md) · [Pi capture](../../proofs/pi5-startup-v4chk-2026-11-21.txt)
+[Update workflow](../boot-updates.md) · [Pi capture](../../proofs/pi5-startup-v4chk-2026-11-21.txt)
 
 ## 2026-11-21 — Automatic serial-shell startup
 

@@ -51,7 +51,7 @@ bootloader version can affect whether the pending flag survives startup.
 Apply the boot update to the existing header-UART installation. With the
 automatic shell open, hash the fixture already saved during Phase 0, then
 exit to the monitor, check both banks, and reboot.
-[Windows update and rollback](boot-updates-tharun_verified.md)
+[Windows update and rollback](boot-updates.md)
 
 ```text
 sha256 /data/phase0/large.bin

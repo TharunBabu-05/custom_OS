@@ -42,7 +42,7 @@ Forward-looking plans; check os-status.md for what is done.
 Boot path, board bring-up and physical acceptance procedures.
 
 - [Board identity and boot integration plan](boards.md)
-- [Update a Pi 5 header boot volume from Windows](boot-updates-tharun_verified.md)
+- [Update a Pi 5 header boot volume from Windows](boot-updates.md)
 - [Driver binding, PCIe, DMA and USB](driver-bus-infrastructure.md)
 - [EFI verification and physical reference ports](firmware-reference-ports.md)
 - [First emulated AArch64 kernel](first-kernel.md)

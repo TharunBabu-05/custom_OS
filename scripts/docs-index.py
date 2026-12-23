@@ -29,7 +29,7 @@ CATEGORIES = [
     ("Raspberry Pi 5 boot, hardware and acceptance", "Boot path, board bring-up and physical acceptance procedures.",
      ["rpi5-*", "pi5-*", "p2-*", "boards.md", "first-kernel.md", "platform-*", "firmware-reference-ports.md",
       "new-hardware-classes.md", "driver-bus-infrastructure.md", "peripheral-irqs.md", "usb*.md",
-      "hdmi-framebuffer.md", "boot-updates-*", "installation-profiles.md", "safe-reboot.md", "preview-handoff.md"]),
+      "hdmi-framebuffer.md", "boot-updates.md", "installation-profiles.md", "safe-reboot.md", "preview-handoff.md"]),
     ("Other architectures", "RISC-V, x86-64 and the QEMU platform.",
      ["riscv64.md", "x86_64.md", "qemu-platform.md", "os-and-cpu-architectures.md",
       "architecture-parity-and-guest-inventory.md", "isolation-runtime.md"]),

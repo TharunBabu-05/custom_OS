@@ -51,7 +51,7 @@ Apply the Phase 6 boot-file package to the existing `OUROSBOOT` volume.
 Set `$boot` to its Windows drive letter. The first command previews the
 changes. The second applies them and saves a rollback copy. The preview
 against the Phase 5 image selected only `OUROS.IMG`.
-[Windows boot update](boot-updates-tharun_verified.md)
+[Windows boot update](boot-updates.md)
 
 ```powershell
 $boot = 'D:\'

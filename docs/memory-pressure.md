@@ -53,7 +53,7 @@ failure and `child exit=0`. The test allocates up to 16 pages, preserves
 data in the pages it keeps, and checks zeroed reuse after releasing them.
 Physical exhaustion and page-table failures are injected in the native
 fixtures. The Pi test uses only the private arena.
-[Boot update workflow](boot-updates-tharun_verified.md)
+[Boot update workflow](boot-updates.md)
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-memory.ps1

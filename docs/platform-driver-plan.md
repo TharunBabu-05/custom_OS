@@ -111,7 +111,7 @@ including the 32 KiB file copy, reboot readback and fallback after
 corruption of the newest generation.
 
 Apply the Phase 12 ZIP to the existing FAT boot volume with the
-[boot updater](boot-updates-tharun_verified.md). With `D:\` as the boot
+[boot updater](boot-updates.md). With `D:\` as the boot
 volume, preview the update and then apply it. The scratch copy of the
 binary tools release verified one replacement, `OUROS.IMG`.
 

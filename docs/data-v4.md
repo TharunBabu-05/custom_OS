@@ -16,7 +16,7 @@ installed `BIGAPP.ELF` also ran after a physical power cycle, and the saved
 
 ## Existing installation or new capacity
 
-Use the [Windows boot updater](boot-updates-tharun_verified.md) to apply current kernel and
+Use the [Windows boot updater](boot-updates.md) to apply current kernel and
 application builds on the supported header boot volume.
 
 For an existing Pi 5 header-console installation, the

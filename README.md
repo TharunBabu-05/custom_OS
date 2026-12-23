@@ -142,7 +142,7 @@ the `.img` and flash it to a USB drive.
 [Release manifest](image_files/OurOS-Pi5-header-AB-network-recovery.manifest.json) · [Physical capture](proofs/pi5-network-recovery-2026-12-14.txt)
 Flashing replaces the selected drive’s contents. Compatible boot-file
 updates preserve `/data`. The standard updater still needs expanded bundle
-support for the full current set of apps and symbol files. [Disk image guide](docs/disk-image.md) · [Boot update and rollback](docs/boot-updates-tharun_verified.md)
+support for the full current set of apps and symbol files. [Disk image guide](docs/disk-image.md) · [Boot update and rollback](docs/boot-updates.md)
 
 Connect a **3.3 V UART adapter** to the Pi header. Connect adapter RXD to
 physical pin **8**, adapter TXD to pin **10**, and ground to pin **6**.

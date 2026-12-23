@@ -3,7 +3,7 @@
 On the Pi 5 header build, update the boot files with the Windows updater.
 The preview for a drive already running the automatic-startup build should
 show `Replace OUROS.IMG`. Boot the Pi and type `exit` from the shell to reach
-the monitor. [Boot update guide](boot-updates-tharun_verified.md)
+the monitor. [Boot update guide](boot-updates.md)
 
 ```text
 datacheck

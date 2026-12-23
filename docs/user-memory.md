@@ -53,7 +53,7 @@ The current kernel supports resizing a live page allocation in place. To
 test the page syscall and allocator together, run `run /boot/HEAPCHK.ELF resize` in
 the serial shell. Expect the PASS message and `child exit=0`. The update
 pairs the kernel with the rebuilt allocator applications. The Pi run passed
-with child exit 0. [Pi capture](../proofs/pi5-heap-resize-2026-11-21.txt) · [Boot update guide](boot-updates-tharun_verified.md)
+with child exit 0. [Pi capture](../proofs/pi5-heap-resize-2026-11-21.txt) · [Boot update guide](boot-updates.md)
 
 The Pi's [latest profile capture](../proofs/pi5-session-profile-2026-11-15.txt)
 verifies expansion, profile save and automatic loading in a new shell session
