@@ -122,6 +122,22 @@ class EvidenceIndexTest(unittest.TestCase):
         self.assertIn("None (QEMU or host only)", readme)
         self.verify(self.root)
 
+    def test_stale_works_rows_need_recheck(self):
+        def maturity(status):
+            entry = {"status": status, "capture_date": "2026-12-12", "capture_commit": "abcdef1234567",
+                     "changed_files": 0 if status == "current" else 2}
+            (self.root / "docs/proof-coverage.json").write_text(
+                json.dumps({"schema": 1, "features": {"works": entry, "partial": entry}}), encoding="utf-8")
+            self.verify(self.root, update=True)
+            rows = [line.split("|") for line in self.readme.read_text(encoding="utf-8").splitlines()
+                    if line.startswith("| works |") or line.startswith("| partial |")]
+            return {row[1].strip(): row[2].strip() for row in rows}
+
+        for status in ("stale", "dirty-capture", "unrecorded-commit", "commit-unavailable"):
+            self.assertEqual(maturity(status), {"works": "**works** (needs re-check)", "partial": "**partial**"})
+        self.assertEqual(maturity("current"), {"works": "**works**", "partial": "**partial**"})
+        self.assertEqual(maturity("no-physical-capture"), {"works": "**works**", "partial": "**partial**"})
+
     def test_hardware_column_without_coverage_file(self):
         self.verify(self.root, update=True)
         self.assertIn("| Not tracked |", self.readme.read_text(encoding="utf-8"))

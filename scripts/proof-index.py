@@ -171,6 +171,14 @@ def hardware_check(row):
     raise ValueError(f"unknown proof coverage status {status!r}")
 
 
+RECHECK = {"stale", "dirty-capture", "unrecorded-commit", "commit-unavailable"}
+
+
+def needs_recheck(row):
+    """True when a physical result exists but today's code is not shown to be the code that ran."""
+    return bool(row) and row.get("status") in RECHECK
+
+
 def feature_table(root, records):
     source = root / "docs/feature-status.yml"
     # This file uses the JSON subset of YAML so the check needs only Python.
@@ -190,6 +198,9 @@ def feature_table(root, records):
         "",
     ]
     rows += [f"- **{level}**. {description}" for level, description in LEVELS.items()]
+    rows += ["- **works** (needs re-check). The result held on hardware, but covered files changed since, or the "
+             "capture's build commit is uncommitted, unrecorded or missing. It is expected to hold until a new "
+             "capture confirms it."]
     rows += ["", "| Feature | Maturity | Verified scope or current gap | Evidence | Hardware check |",
              "| --- | --- | --- | --- | --- |"]
     for entry in entries:
@@ -219,7 +230,10 @@ def feature_table(root, records):
                 if anchor not in {re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-") for heading in headings}:
                     raise ValueError(f"{feature}: missing evidence heading {ref['path']}")
             links.append(f"[{cell(ref['label'])}]({quote(ref['path'], safe='/#')})")
-        rows.append(f"| {cell(feature)} | **{level}** | {cell(scope)} | {' · '.join(links)} | "
+        maturity = f"**{level}**"
+        if level == "works" and needs_recheck(hardware.get(feature)):
+            maturity += " (needs re-check)"
+        rows.append(f"| {cell(feature)} | {maturity} | {cell(scope)} | {' · '.join(links)} | "
                     f"{hardware_check(hardware.get(feature))} |")
     if not names:
         raise ValueError(f"{source.name}: expected at least one feature row")
