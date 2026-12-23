@@ -111,11 +111,15 @@ Add new kernel files there. `python scripts/check-sources.py` fails when a
 kernel, driver, filesystem, network or library source is not used by any build
 or test. `check-doc-sync.ps1` runs both checks.
 
-## Retire tracked release archives
+## Tracked release archives
 
-The 191 historical ZIPs in `image_files/` stay tracked until each one is
-uploaded to the `legacy-archives-v1` GitHub release and its SHA-256 is checked
-there ([ADR 0005](adr/0005-release-archives.md)). To retire them:
+The 191 historical ZIPs in `image_files/` stay tracked on purpose
+([ADR 0005](adr/0005-release-archives.md)). `boards/legacy-zip-allowlist.txt`
+freezes that set and `check-repo-bloat.py` fails on any new `.zip` or `.img`,
+so new images go to GitHub Releases through `scripts/publish-release.py`.
+
+If the archives ever need to leave the tree, upload them to the
+`legacy-archives-v1` release and retire the ones whose SHA-256 matches:
 
 ```powershell
 gh release create legacy-archives-v1 --title "Legacy image archives" image_files/*.zip

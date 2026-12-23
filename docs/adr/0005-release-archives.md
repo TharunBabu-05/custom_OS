@@ -20,6 +20,15 @@ Retire legacy tracked ZIPs recorded in `boards/archive-retirement.json` only aft
 - **Rewriting Git history with `git filter-repo`:** rejected because it breaks existing commit hashes referenced by signed manifests, proofs and external clones.
 - **Git LFS:** rejected in favor of immutable, checksum-bound GitHub Release assets verifiable with standard HTTP and `SHA256SUMS.txt`.
 
+## Update, 2026-12-23
+
+The 191 legacy ZIPs stay tracked. They are the images that matched the
+hardware captures, they hold about 466 MB, and the repository is well under
+GitHub's 1 GB guideline. Retiring them would shrink only new checkouts,
+because history keeps them, and the repository has no forks to coordinate
+with. The allowlist still freezes the set, so no archive can be
+added. The `--retire` tooling stays available if the size ever matters.
+
 ## Consequences
 
 - `tests/repo_bloat_test.py` guards tracked files, `.gitignore` rules, NUL-delimited status scanning and retirement verification.
