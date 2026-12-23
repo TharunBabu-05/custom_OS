@@ -493,6 +493,25 @@ static void locking_and_watch(void)
     assert(kfile_close(503,inherited)==FS_OK && !kfile_lock_begin(502,second,&whole_range));
     assert(kfile_close(502,second)==FS_OK);
 
+    /* Fill more than 32 wait slots to verify the 64-bit deadlock visited mask. */
+    enum { WAITERS=40 };
+    uint64_t wh[WAITERS];
+    for (unsigned i=0;i<WAITERS;++i) {
+        assert(kfile_open(600+i,"/","/tmp/base.txt",KFILE_READ,&wh[i])==FS_OK);
+        struct uos_file_lock own={.first=i,.length=1,.mode=UOS_LOCK_EXCLUSIVE};
+        assert(!kfile_lock_begin(600+i,wh[i],&own));
+    }
+    for (unsigned i=0;i+1<WAITERS;++i) {
+        struct uos_file_lock next={.first=i+1,.length=1,.mode=UOS_LOCK_EXCLUSIVE,.timeout_ms=20};
+        assert(kfile_lock_begin(600+i,wh[i],&next)==UOS_EAGAIN);
+    }
+    struct uos_file_lock close_cycle={.first=0,.length=1,.mode=UOS_LOCK_EXCLUSIVE,.timeout_ms=20};
+    assert(kfile_lock_begin(600+WAITERS-1,wh[WAITERS-1],&close_cycle)==UOS_EDEADLK);
+    for (unsigned i=0;i<WAITERS;++i) {
+        kfile_lock_cancel(600+i);
+        assert(kfile_close(600+i,wh[i])==FS_OK);
+    }
+
     struct fs_watch *watch;
     assert(vfs_watch_open("/","/tmp/base.txt",UOS_FS_MODIFY,&watch)==FS_OK);
     unsigned char bytes[]="watch";

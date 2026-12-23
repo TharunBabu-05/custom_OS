@@ -203,6 +203,24 @@ bool x86_copy_to_user(struct addr_space *mm,uint64_t user_va,const void *src,siz
     return ok;
 }
 
+bool x86_check_user_range(struct addr_space *mm,uint64_t user_va,size_t bytes,bool write)
+{
+    if (!mm || !bytes || user_va<USER_BASE || user_va-USER_BASE>=USER_SLOTS*PAGE ||
+        bytes>USER_SLOTS*PAGE-(user_va-USER_BASE)) { return false; }
+    struct x86_lock_guard vg=x86_lock(&x86_vm_lock);
+    uint64_t start=user_va-USER_BASE;
+    uint64_t first_slot=start/PAGE,last_slot=(start+bytes-1)/PAGE;
+    bool ok=true;
+    for (uint64_t slot=first_slot;slot<=last_slot;++slot) {
+        uint64_t entry=mm->pt[slot];
+        if ((entry&(PRESENT|USER))!=(PRESENT|USER) || (write && !(entry&(WRITABLE|COW)))) {
+            ok=false;break;
+        }
+    }
+    x86_unlock(vg);
+    return ok;
+}
+
 bool x86_check_user_code(struct addr_space *mm,uint64_t rip)
 {
     if (!mm || rip<USER_BASE || rip-USER_BASE>=USER_SLOTS*PAGE) { return false; }
@@ -830,7 +848,8 @@ static void namespace_close_locked(struct process *root)
         peer->cancel_pending=true;
         if (peer->state==PROC_RUNNING) { x86_resched_cpu(peer->last_cpu); }
         else if (peer->state==PROC_BLOCKED && peer->wait_kind==WAIT_PI) {
-            peer->wait_kind=WAIT_NONE;peer->state=PROC_RUNNABLE;
+            peer->wait_kind=WAIT_NONE;peer->wait_pid=0;
+            peer->frame.rax=(uint64_t)UOS_EINTR;peer->state=PROC_RUNNABLE;
         }
         x86_wakeup_idle_cpu_locked(peer->affinity);
     }

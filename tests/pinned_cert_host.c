@@ -17,6 +17,11 @@ int main(void)
     assert(trust_parse_digest("7a2c46997c1c27ba1fb3fae02cc88759655c345eb3391e3220b1966a36cca467",digest));
     assert(pinned_cert_verify(cert_demo,sizeof(cert_demo),"demo.ouros.test",&cert)==CERT_OK);
     assert(!memcmp(cert.digest,digest,32) && cert.not_before==1577836800 && cert.not_after==2493072000ULL);
+    assert(pinned_cert_verify_at(cert_demo,sizeof(cert_demo),"demo.ouros.test",cert.not_before,&cert)==CERT_OK);
+    assert(pinned_cert_verify_at(cert_demo,sizeof(cert_demo),"demo.ouros.test",cert.not_after,&cert)==CERT_OK);
+    assert(pinned_cert_verify_at(cert_demo,sizeof(cert_demo),"demo.ouros.test",UTC_FIRST_SET-1,&cert)==CERT_FORMAT);
+    assert(pinned_cert_verify_at(cert_demo,sizeof(cert_demo),"demo.ouros.test",cert.not_before-1,&cert)==CERT_FORMAT);
+    assert(pinned_cert_verify_at(cert_demo,sizeof(cert_demo),"demo.ouros.test",cert.not_after+1,&cert)==CERT_FORMAT);
     assert(pinned_cert_verify(cert_demo,sizeof(cert_demo),"DEMO.OuROS.TeST",&cert)==CERT_OK);
     assert(pinned_cert_verify(cert_demo,sizeof(cert_demo),"wrong.ouros.test",&cert)==CERT_NAME);
     assert(pinned_cert_verify(cert_demo,sizeof(cert_demo),"*.ouros.test",&cert)==CERT_NAME);

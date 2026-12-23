@@ -47,6 +47,7 @@ enum block_result nvme_core_submit(struct nvme_controller *nv,unsigned id,unsign
     sq[11]=b;
     sq[12]=c;
     q->tail=(q->tail+1u)%NVME_QUEUE_DEPTH;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
     wr(nv,0x1000u+2u*id*nv->step,q->tail);
 
     volatile uint32_t *cq=q->completion+4u*q->head;

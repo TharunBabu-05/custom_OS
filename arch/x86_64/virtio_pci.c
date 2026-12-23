@@ -35,6 +35,7 @@ static struct ethernet_ipv4 ipv4;
 static unsigned char mac[6];
 static unsigned char rx_bufs[NET_RX_SLOTS][NET_HEADER+NET_FRAME];
 static unsigned char tx_bufs[NET_TX_SLOTS][NET_HEADER+NET_FRAME];
+static bool rx_busy[NET_RX_SLOTS];
 static bool tx_busy[NET_TX_SLOTS];
 static unsigned tx_inflight;
 
@@ -204,6 +205,7 @@ void x86_virtio_net_stop(void)
     if (!net_io && !net_ready && !intel) { return; }
     net_ready=false;
     tx_inflight=0;
+    memset(rx_busy,0,sizeof(rx_busy));
     memset(tx_busy,0,sizeof(tx_busy));
     udp_link_down();
     tcp_link_down();
@@ -299,10 +301,12 @@ const char *x86_network_start(void)
     for (unsigned i=0;i<sizeof(mac);++i) { mac[i]=inb(net_io+CONFIG+i); }
     if (!net_stack_start()) { x86_virtio_net_stop();return NULL; }
     tx_inflight=0;
+    memset(rx_busy,0,sizeof(rx_busy));
     memset(tx_busy,0,sizeof(tx_busy));
     outb(net_io+STATUS,7);
     for (unsigned i=0;i<NET_RX_SLOTS;++i) {
         receive.descriptors[i]=(struct descriptor){(uintptr_t)rx_bufs[i],sizeof(rx_bufs[i]),DESC_WRITE,0};
+        rx_busy[i]=true;
         receive.available[2+receive.head%receive.size]=(uint16_t)i;
         ++receive.head;
     }
@@ -339,16 +343,20 @@ static void net_poll_virtio(uint64_t now_ms)
     for (unsigned step=0;step<NET_RX_SLOTS && net_ready;++step) {
         if (!take(&receive,&item)) { break; }
         uint32_t id=item.descriptor;
-        if (id>=NET_RX_SLOTS || item.length>sizeof(rx_bufs[0])) {
+        if (id>=NET_RX_SLOTS || !rx_busy[id] || item.length>sizeof(rx_bufs[0])) {
             x86_virtio_net_stop();
             return;
         }
+        rx_busy[id]=false;
         /* The negotiated legacy feature set has no receive checksum or
          * segmentation offload. Reject unexpected offload metadata. */
         if (item.length>=NET_HEADER+14 && !rx_bufs[id][0] && !rx_bufs[id][1]) {
             net_receive(rx_bufs[id]+NET_HEADER,item.length-NET_HEADER,now_ms);
         }
-        submit_desc(&receive,net_io,0,(uint16_t)id);
+        if (net_ready) {
+            rx_busy[id]=true;
+            submit_desc(&receive,net_io,0,(uint16_t)id);
+        }
     }
 }
 

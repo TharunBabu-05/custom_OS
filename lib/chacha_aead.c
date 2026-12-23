@@ -65,7 +65,8 @@ static void mac(const uint8_t key[32],const uint8_t nonce[12],const void *aad,si
     multiply(&p,length);
     const uint32_t mask=0x3ffffff;
     for (unsigned i=1;i<4;++i) { p.h[i+1]+=p.h[i]>>26;p.h[i]&=mask; }
-    p.h[0]+=(p.h[4]>>26)*5;p.h[4]&=mask;p.h[1]+=p.h[0]>>26;p.h[0]&=mask;
+    p.h[0]+=(p.h[4]>>26)*5;p.h[4]&=mask;
+    for (unsigned i=0;i<4;++i) { p.h[i+1]+=p.h[i]>>26;p.h[i]&=mask; }
     uint32_t g[5]={p.h[0]+5};
     for (unsigned i=0;i<4;++i) { g[i+1]=p.h[i+1]+(g[i]>>26);g[i]&=mask; }
     g[4]-=1u<<26;

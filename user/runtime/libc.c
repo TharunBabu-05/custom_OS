@@ -93,11 +93,11 @@ static struct uos_pi_mutex *lock_runtime(struct uos_pi_mutex *mutex)
     } while (result==UOS_ETIMEDOUT);
     if (result==UOS_EOWNERDEAD) {
         /* A departed allocator or stdio owner may have left partial state. */
-        mutex->word=1;
+        __atomic_store_n(&mutex->word,1,__ATOMIC_RELEASE);
         result=0;
     }
     if (result) { return NULL; }
-    if (!mutex->word) { return mutex; }
+    if (!__atomic_load_n(&mutex->word,__ATOMIC_ACQUIRE)) { return mutex; }
     (void)uos_pi_mutex_unlock(mutex);
     return NULL;
 }

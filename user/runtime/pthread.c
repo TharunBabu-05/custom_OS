@@ -107,7 +107,13 @@ int pthread_rwlock_init(pthread_rwlock_t *lock,const pthread_rwlockattr_t *attri
     return 0;
 }
 int pthread_rwlock_destroy(pthread_rwlock_t *lock)
-{ return lock->writer || lock->readers || lock->waiting_writers ? EBUSY : 0; }
+{
+    int error=pthread_mutex_lock(&lock->lock);
+    if (error) { return error; }
+    bool busy=lock->writer || lock->readers || lock->waiting_writers;
+    int unlock_error=pthread_mutex_unlock(&lock->lock);
+    return busy ? EBUSY : unlock_error;
+}
 static int rwlock_take(pthread_rwlock_t *lock,bool write)
 {
     int error=pthread_mutex_lock(&lock->lock);
@@ -115,7 +121,7 @@ static int rwlock_take(pthread_rwlock_t *lock,bool write)
     pthread_t self=pthread_self();
     if (lock->writer==self) { (void)pthread_mutex_unlock(&lock->lock);return EDEADLK; }
     if (write) { ++lock->waiting_writers; }
-    while (lock->writer || (write && lock->readers)) {
+    while (lock->writer || (write ? lock->readers : lock->waiting_writers)) {
         error=pthread_cond_wait(&lock->changed,&lock->lock);
         if (error) { break; }
     }

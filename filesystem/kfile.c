@@ -231,18 +231,19 @@ void kfile_lock_cancel(uint64_t owner)
     if (wait) { *wait=(struct lock_wait){0}; }
 }
 
-static bool lock_cycle(const struct file_lock *request,uint64_t origin,unsigned *visited);
-static bool lock_reaches(uint64_t actor,uint64_t origin,unsigned *visited)
+_Static_assert(LOCK_WAIT_LIMIT<=64,"lock wait visited mask");
+static bool lock_cycle(const struct file_lock *request,uint64_t origin,uint64_t *visited);
+static bool lock_reaches(uint64_t actor,uint64_t origin,uint64_t *visited)
 {
     if (actor==origin) { return true; }
     const struct lock_wait *wait=lock_wait_slot(actor);
     if (!wait) { return false; }
-    unsigned bit=1u<<(unsigned)(wait-lock_waits);
+    uint64_t bit=UINT64_C(1)<<(unsigned)(wait-lock_waits);
     if (*visited&bit) { return false; }
     *visited|=bit;
     return lock_cycle(&wait->request,origin,visited);
 }
-static bool lock_cycle(const struct file_lock *request,uint64_t origin,unsigned *visited)
+static bool lock_cycle(const struct file_lock *request,uint64_t origin,uint64_t *visited)
 {
     for (unsigned i=0;i<LOCK_LIMIT;++i) {
         const struct file_lock *held=&locks[i];
@@ -307,7 +308,7 @@ int64_t kfile_lock_begin(uint64_t owner,uint64_t token,const struct uos_file_loc
         args->length ? args->first+args->length : UINT64_MAX,args->mode};
     if (!lock_blocked(&request)) { return lock_apply(&request); }
     if (!args->timeout_ms) { return UOS_EAGAIN; }
-    unsigned visited=0;
+    uint64_t visited=0;
     if (lock_cycle(&request,owner,&visited)) { return UOS_EDEADLK; }
     for (unsigned i=0;i<LOCK_WAIT_LIMIT;++i) {
         if (!lock_waits[i].token) { lock_waits[i]=(struct lock_wait){request,token};return UOS_EAGAIN; }
@@ -319,7 +320,7 @@ int64_t kfile_lock_retry(uint64_t owner)
     struct lock_wait *wait=lock_wait_slot(owner);
     if (!wait || !lookup(owner,wait->token)) { return UOS_EBADF; }
     if (lock_blocked(&wait->request)) {
-        unsigned visited=0;
+        uint64_t visited=0;
         return lock_cycle(&wait->request,owner,&visited) ? UOS_EDEADLK : UOS_EAGAIN;
     }
     return lock_apply(&wait->request);

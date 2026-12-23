@@ -467,9 +467,7 @@ static int64_t pi_futex_call(struct process *p,struct x86_frame *frame,bool wake
 {
     uint64_t address=frame->rdi,value=frame->rsi,timeout=frame->rdx;
     if (value!=UOS_FUTEX_PI) { return UOS_ERROR; }
-    if (address%sizeof(uint32_t)) { return UOS_EFAULT; }
-    uint32_t tmp=0;
-    if (!x86_copy_to_user(p->mm,address,&tmp,sizeof(tmp))) { return UOS_EFAULT; }
+    if (address%sizeof(uint32_t) || !x86_check_user_range(p->mm,address,sizeof(uint32_t),true)) { return UOS_EFAULT; }
     struct cpu_local *cpu=x86_this_cpu();
     struct x86_lock_guard sg=x86_lock(&x86_sched_lock);
     int found=-1,free_slot=-1;

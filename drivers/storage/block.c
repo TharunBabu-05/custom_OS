@@ -257,7 +257,7 @@ enum block_result block_stage_write(const struct block_device *device,uint64_t l
 
 void block_discard_staged(const struct block_device *device)
 {
-    if (stage.device==device) {
+    if (device && stage.device==device) {
         stage.count=0;stage.device=NULL;
         if (device->io_stats) { device->io_stats->dirty_pages=0; }
     }

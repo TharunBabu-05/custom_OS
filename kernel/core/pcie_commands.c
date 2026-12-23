@@ -81,7 +81,7 @@ struct pi5_bar_op { unsigned offset; uint32_t value; bool write; };
 static void bar_op(uintptr_t window,void *context)
 {
     struct pi5_bar_op *op=context;
-    if (op->write) { *(volatile uint32_t *)(window+op->offset)=op->value; __asm__ volatile("dsb sy" ::: "memory"); }
+    if (op->write) { __asm__ volatile("dsb sy" ::: "memory"); *(volatile uint32_t *)(window+op->offset)=op->value; __asm__ volatile("dsb sy" ::: "memory"); }
     else { op->value=*(volatile uint32_t *)(window+op->offset); __asm__ volatile("dmb sy" ::: "memory"); }
 }
 

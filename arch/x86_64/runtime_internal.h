@@ -165,6 +165,7 @@ bool x86_copy_user_locked(struct addr_space *mm,uint64_t user_va,void *kernel_bu
                              bool *need_shootdown);
 bool x86_copy_from_user(struct addr_space *mm,void *dst,uint64_t user_va,size_t bytes);
 bool x86_copy_to_user(struct addr_space *mm,uint64_t user_va,const void *src,size_t bytes);
+bool x86_check_user_range(struct addr_space *mm,uint64_t user_va,size_t bytes,bool write);
 bool x86_check_user_code(struct addr_space *mm,uint64_t rip);
 uint64_t x86_map_user_page_locked(struct addr_space *mm,unsigned slot,uint64_t flags);
 int64_t x86_vm_map(struct addr_space *mm,uint64_t req_va,uint64_t bytes,uint64_t prot,uint64_t flags,

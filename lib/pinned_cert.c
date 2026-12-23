@@ -164,12 +164,22 @@ enum cert_result pinned_cert_verify(const void *data,size_t n,const char *name,s
         !take(&tbs,0x30,&validity) || !time_value(&validity,&result.not_before) || !time_value(&validity,&result.not_after) ||
         validity.n || result.not_before>result.not_after || !take(&tbs,0x30,&subject) || !exact(subject,issuer.p,issuer.n) ||
         !take(&tbs,0x30,&spki) || !take(&spki,0x30,&alg) || !exact(alg,ec_alg,sizeof(ec_alg)) ||
-        !single(spki,3,&key) || key.n!=66 || key.p[0]!=0 || key.p[1]!=4 ||
+        !single(spki,3,&key) || key.n!=66 || key.p[0]!=0 || key.p[1]!=4 || !p256_point_valid(key.p+2) ||
         !single(tbs,0xa3,&field) || !extensions(field,expected,&matches)) { return CERT_FORMAT; }
     if (!matches) { return CERT_NAME; }
     unsigned char hash[32];digest(signed_bytes,signed_size,hash);
     if (!ecdsa_p256_verify(key.p+2,hash,r,s)) { return CERT_SIGNATURE; }
     digest(data,n,result.digest);for (unsigned i=0;i<64;++i) { result.key[i]=key.p[2+i]; }
+    *out=result;return CERT_OK;
+}
+
+enum cert_result pinned_cert_verify_at(const void *data,size_t n,const char *name,uint64_t now,struct pinned_cert *out)
+{
+    if (!out || now<UTC_FIRST_SET) { return CERT_FORMAT; }
+    struct pinned_cert result;
+    enum cert_result status=pinned_cert_verify(data,n,name,&result);
+    if (status!=CERT_OK) { return status; }
+    if (now<result.not_before || now>result.not_after) { return CERT_FORMAT; }
     *out=result;return CERT_OK;
 }
 
