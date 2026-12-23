@@ -16,7 +16,44 @@ TARGETS = {
     "ssh": ["lib/ssh2.c", *CRYPTO],
     "dns": ["network/dns.c"],
     "firewall": ["network/firewall.c"],
+    # Order matters from here on as well: the index is FUZZ_KIND in tests/parser_fuzz.c.
+    "usb": ["drivers/usb/usb_descriptors.c"],
+    "http": ["lib/http1.c"],
+    "dhcp": ["network/dhcp.c"],
+    "tcp": ["network/tcp.c", "network/udp.c", "lib/crypto.c", "lib/sha256.c"],
+    "fat32": ["filesystem/fat32.c", "drivers/storage/block.c", "drivers/storage/partition.c"],
+    "ourfs_v7": ["filesystem/ourfs_v7.c", "drivers/storage/block.c", "lib/sha256.c", "lib/compress.c"],
 }
+
+
+def frames(*packets):
+    """Length-prefixed frames, the input format of the dhcp and tcp targets."""
+    return b"".join(len(p).to_bytes(2, "big") + p for p in packets)
+
+
+def ipv4(protocol, source, target, payload):
+    header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(payload), 1, 0, 64, protocol, 0,
+                         bytes(source), bytes(target))
+    return header + payload
+
+
+def ethernet(payload, target=b"\x02\0\0\0\0\x01", source=b"\x02\0\0\0\0\x02"):
+    return target + source + b"\x08\0" + payload
+
+
+def dhcp_reply(kind):
+    options = bytes([53, 1, kind, 54, 4, 192, 0, 2, 254, 51, 4, 0, 0, 0x0e, 0x10, 1, 4, 255, 255, 255, 0,
+                     3, 4, 192, 0, 2, 254, 6, 4, 192, 0, 2, 53, 255])
+    bootp = struct.pack("!BBBBIHH4s4s4s4s16s64s128s", 2, 1, 6, 0, 0, 0, 0, bytes(4),
+                        bytes([192, 0, 2, 100]), bytes([192, 0, 2, 254]), bytes(4), bytes(16), bytes(64), bytes(128))
+    body = (bootp + b"\x63\x82\x53\x63" + options).ljust(300, b"\0")
+    udp = struct.pack("!HHHH", 67, 68, 8 + len(body), 0) + body
+    return ethernet(ipv4(17, [192, 0, 2, 254], [255, 255, 255, 255], udp), target=b"\xff" * 6)
+
+
+def tcp_segment(flags, seq, ack, data=b"", options=b""):
+    header = struct.pack("!HHIIBBHHH", 40000, 80, seq, ack, (5 + len(options) // 4) << 4, flags, 1024, 0, 0)
+    return ethernet(ipv4(6, [192, 0, 2, 2], [192, 0, 2, 1], header + options + data))
 
 
 def seeds(name):
@@ -43,9 +80,37 @@ def seeds(name):
         body += b"\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4\xc0\0\x02\x01"
         yield "answer", len(body).to_bytes(2, "big") + body
         yield "compression-cycle", len(body).to_bytes(2, "big") + body.replace(b"\xc0\x0c", b"\xc0\x1e")
-    else:
+    elif name == "firewall":
         yield "ipv4", bytes(12)+b"\x08\0\x45\0\0\x1c\0\1\0\0\x40\x11\0\0"+bytes(16)
         yield "ipv6", bytes(12)+b"\x86\xdd\x60\0\0\0\0\x08\x2c\x40"+bytes(32)+b"\x11\0\0\x01\0\0\0\1"
+    elif name == "usb":
+        yield "device", bytes([18, 1, 0, 2, 0, 0, 0, 64, 0x34, 0x12, 0x78, 0x56, 0, 1, 0, 0, 0, 1])
+        yield "storage-config", bytes([9, 2, 32, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 2, 8, 6, 0x50, 0,
+                                       7, 5, 2, 2, 0, 2, 0, 7, 5, 0x81, 2, 0, 2, 0])
+        yield "hub", bytes([9, 0x29, 4, 0, 0, 50, 0, 0, 0xff])
+        yield "keyboard-report", bytes.fromhex(
+            "05010906a101050719e029e71500250175019508810295017508810195057501050819012905910295017503910195067508"
+            "150025650507190029658100c0")
+        yield "mouse-report", bytes.fromhex(
+            "05010902a1010901a100050919012903150025019503750181029501750581010501093009311581257f750895028106c0c0")
+    elif name == "http":
+        yield "length", b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nETag: \"v1\"\r\n\r\nhello"
+        yield "chunked", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"
+        yield "redirect", b"HTTP/1.1 301 Moved\r\nLocation: https://other.test:8443/next?x=1\r\nContent-Length: 0\r\n\r\n"
+        yield "range", b"HTTP/1.1 206 Partial\r\nContent-Range: bytes 4-7/20\r\nContent-Length: 4\r\n\r\nwxyz"
+        yield "request", b"GET /index.html HTTP/1.1\r\nHost: fixture.test\r\nConnection: close\r\n\r\n"
+    elif name == "dhcp":
+        yield "offer-ack", frames(dhcp_reply(2), dhcp_reply(5))
+        yield "nak", frames(dhcp_reply(2), dhcp_reply(6))
+    elif name == "tcp":
+        mss = b"\x02\x04\x05\xb4\x01\x03\x03\x07"
+        yield "syn", frames(tcp_segment(0x02, 1000, 0, options=mss))
+        yield "syn-data-fin", frames(tcp_segment(0x02, 1000, 0, options=mss), tcp_segment(0x18, 1001, 1, b"hello"),
+                                     tcp_segment(0x11, 1006, 1), tcp_segment(0x04, 1007, 0))
+    else:
+        # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
+        yield "clean", bytes(7 * 512)
+        yield "boot-sector", bytes(512 + 11) + b"\x01" + bytes(6 * 512 - 12)
 
 
 def main():

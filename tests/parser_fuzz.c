@@ -8,8 +8,174 @@
 #include "firewall.h"
 #include "ssh2.h"
 #include "tls13_client.h"
+#if FUZZ_KIND == 5
+#include "xhci_test.h"
+#elif FUZZ_KIND == 6
+#include "http1.h"
+#elif FUZZ_KIND == 7
+#include "dhcp.h"
+#elif FUZZ_KIND == 8
+#include "tcp.h"
+#include "net_wire.h"
+#elif FUZZ_KIND == 9 || FUZZ_KIND == 10
+#include "block.h"
+#include "fat32.h"
+#include "ourfs_v7.h"
+#include <stdlib.h>
+#endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 7 || FUZZ_KIND == 8
+/* The input is a list of frames, each prefixed by a big-endian 16-bit length,
+ * so one input can drive a protocol through several states. */
+static bool next_frame(const uint8_t **data, size_t *size, uint8_t *frame, size_t capacity, size_t *bytes)
+{
+    if (*size < 2) { return false; }
+    size_t n = (size_t)(*data)[0] << 8 | (*data)[1];
+    *data += 2;
+    *size -= 2;
+    if (n > *size) { n = *size; }
+    if (n > capacity) { n = capacity; }
+    memcpy(frame, *data, n);
+    *data += n;
+    *size -= n;
+    *bytes = n;
+    return true;
+}
+/* Rewrite the IPv4 header checksum so mutations reach the transport parser. */
+static void fix_ipv4(uint8_t *frame, size_t bytes)
+{
+    if (bytes < 34 || frame[12] != 8 || frame[13] != 0 || (frame[14] >> 4) != 4) { return; }
+    uint8_t *v = frame + 14;
+    v[10] = v[11] = 0;
+    uint32_t sum = 0;
+    for (unsigned i = 0; i < 20; i += 2) { sum += (uint32_t)v[i] << 8 | v[i + 1]; }
+    while (sum >> 16) { sum = (sum & 0xffff) + (sum >> 16); }
+    v[10] = (uint8_t)(~sum >> 8);
+    v[11] = (uint8_t)~sum;
+}
+#endif
+
+#if FUZZ_KIND == 9 || FUZZ_KIND == 10
+/* A valid volume is built once. Each input is XORed onto the volume's
+ * metadata sectors in order, 512 bytes per sector, so an all-zero input is
+ * the clean volume and mutations corrupt the structures the mount, lookup,
+ * read and check paths parse. */
+enum { SECTOR = 512, FAT_SECTORS = 70000, V7_SECTORS = 4096, TARGETS = 8 };
+static unsigned char *media;
+static uint64_t media_sectors;
+static uint64_t targets[TARGETS];
+static unsigned target_count;
+static enum block_result media_read(void *context, uint64_t lba, unsigned char *sector)
+{
+    (void)context;
+    if (lba >= media_sectors) { return BLOCK_RANGE; }
+    memcpy(sector, media + lba * SECTOR, SECTOR);
+    return BLOCK_OK;
+}
+static enum block_result media_write(void *context, uint64_t lba, const unsigned char *sector)
+{
+    (void)context;
+    if (lba >= media_sectors) { return BLOCK_RANGE; }
+    memcpy(media + lba * SECTOR, sector, SECTOR);
+    return BLOCK_OK;
+}
+static enum block_result media_flush(void *context)
+{
+    (void)context;
+    return BLOCK_OK;
+}
+static struct block_device writable_media(uint64_t count)
+{
+    media_sectors = count;
+    media = calloc((size_t)count, SECTOR);
+    assert(media);
+    return (struct block_device){
+        .sectors = count, .capacity_known = true, .read = media_read, .write = media_write, .flush = media_flush};
+}
+static unsigned char saved[TARGETS][SECTOR];
+static void apply(const uint8_t *data, size_t size)
+{
+    for (unsigned t = 0; t < target_count; ++t) {
+        unsigned char *sector = media + targets[t] * SECTOR;
+        memcpy(saved[t], sector, SECTOR);
+        for (size_t i = 0; i < SECTOR && t * SECTOR + i < size; ++i) { sector[i] ^= data[t * SECTOR + i]; }
+    }
+}
+#if FUZZ_KIND == 9
+/* The FAT32 mount is read-only, so restoring the patched sectors is enough.
+ * OurFS v7 may replay its journal and restores the whole volume instead. */
+static void restore(void)
+{
+    for (unsigned t = 0; t < target_count; ++t) { memcpy(media + targets[t] * SECTOR, saved[t], SECTOR); }
+}
+#endif
+uint64_t timer_ticks(void);
+uint64_t timer_frequency(void);
+void fs_get_identity(unsigned *uid, unsigned *gid);
+uint64_t timer_ticks(void) { return 0; }
+uint64_t timer_frequency(void) { return 1000; }
+void fs_get_identity(unsigned *uid, unsigned *gid) { *uid = *gid = 0; }
+#endif
+
+#if FUZZ_KIND == 6
+struct http_input {
+    const uint8_t *data;
+    size_t size;
+};
+static int64_t http_read(void *context, void *out, size_t capacity)
+{
+    struct http_input *in = context;
+    /* Short reads split headers across buffer refills. */
+    size_t n = in->size < capacity ? in->size : capacity;
+    if (n > 61) { n = 61; }
+    memcpy(out, in->data, n);
+    in->data += n;
+    in->size -= n;
+    return (int64_t)n;
+}
+static bool http_write(void *context, const void *data, size_t size)
+{
+    (void)context;
+    (void)data;
+    (void)size;
+    return true;
+}
+static bool http_sink(void *context, const void *data, size_t size)
+{
+    (void)data;
+    *(size_t *)context += size;
+    return true;
+}
+#elif FUZZ_KIND == 8
+/* The next sequence number the stack will send. An input ACK number of 1 is
+ * a placeholder for it, so inputs can complete the handshake even though the
+ * stack's ISN is unpredictable; any other value is used as given. */
+static uint32_t tcp_next;
+static enum block_result tcp_discard(void *context, const struct tcp_packet *packet)
+{
+    (void)context;
+    uint32_t advance = (uint32_t)packet->bytes + ((packet->flags & 0x02) != 0) + ((packet->flags & 0x01) != 0);
+    tcp_next = packet->seq + advance;
+    return BLOCK_OK;
+}
+#elif FUZZ_KIND == 9
+static bool fat_entry(const struct fat32_entry *entry, void *context)
+{
+    assert(strlen(entry->name) <= FAT32_NAME_MAX);
+    ++*(unsigned *)context;
+    return true;
+}
+#elif FUZZ_KIND == 10
+static void v7_entry(const char *name, bool directory, size_t bytes, void *context)
+{
+    (void)directory;
+    (void)bytes;
+    assert(name);
+    ++*(unsigned *)context;
+}
+#endif
 
 #if FUZZ_KIND == 1 || FUZZ_KIND == 2
 struct input {
@@ -124,6 +290,192 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     const uint8_t *frame = data;
     size_t bytes = size;
     (void)firewall_ingress(1, &frame, &bytes, 2);
+#elif FUZZ_KIND == 5
+    struct usb_device_info info = {0};
+    (void)usb_parse_device(data, size, &info);
+    info = (struct usb_device_info){0};
+    (void)usb_parse_configuration(data, size, &info);
+    struct usb2_hub hub;
+    memset(&hub, 0, sizeof(hub));
+    (void)usb_parse_hub(data, size, &hub);
+    struct usb_mouse_layout mouse;
+    memset(&mouse, 0, sizeof(mouse));
+    (void)usb_parse_mouse_report(data, size, &mouse);
+    struct usb_keyboard_layout keyboard;
+    memset(&keyboard, 0, sizeof(keyboard));
+    (void)usb_parse_keyboard_report(data, size, &keyboard);
+#elif FUZZ_KIND == 6
+    for (unsigned request = 0; request < 2; ++request) {
+        struct http_input in = {data, size};
+        struct http1_io io = {.context = &in, .read = http_read, .write = http_write};
+        struct http1_message message;
+        memset(&message, 0, sizeof(message));
+        if (http1_headers(&io, &message, request) == 1) {
+            assert(
+                memchr(message.path, 0, sizeof(message.path)) && memchr(message.location, 0, sizeof(message.location)));
+            char host[254], target[HTTP1_PATH_MAX];
+            unsigned port;
+            (void)http1_redirect(&message, "fixture.test", 443, host, &port, target);
+            size_t received = 0;
+            if (http1_body(&io, &message, http_sink, &received) && message.has_length && !message.chunked) {
+                assert(received == message.length);
+            }
+        }
+    }
+#elif FUZZ_KIND == 7
+    static const unsigned char mac[6] = {2, 0, 0, 0, 0, 0x10};
+    static const unsigned char entropy[10] = {0x12, 0x34, 0x56, 0x78, 1, 2, 3, 4, 5, 6};
+    struct dhcp_client client;
+    assert(dhcp_client_init(&client, mac, entropy) == BLOCK_OK);
+    uint8_t frame[1514];
+    size_t bytes;
+    while (next_frame(&data, &size, frame, sizeof(frame), &bytes)) {
+        /* Address the frame and transaction to this client, so mutations
+         * reach the options parser instead of the identity checks. */
+        if (bytes >= 6) { memcpy(frame, mac, 6); }
+        if (bytes >= 42 + 34) {
+            uint8_t *b = frame + 42;
+            b[4] = (uint8_t)(client.xid >> 24);
+            b[5] = (uint8_t)(client.xid >> 16);
+            b[6] = (uint8_t)(client.xid >> 8);
+            b[7] = (uint8_t)client.xid;
+            memcpy(b + 28, mac, 6);
+            frame[40] = frame[41] = 0; /* No UDP checksum. */
+        }
+        fix_ipv4(frame, bytes);
+        dhcp_receive(&client, frame, bytes);
+    }
+#elif FUZZ_KIND == 8
+    static const unsigned char mac[6] = {2, 0, 0, 0, 0, 1}, ip[4] = {192, 0, 2, 1}, mask[4] = {255, 255, 255, 0},
+                               secret[32] = {7};
+    assert(tcp_link_up(mac, ip, mask, secret));
+    assert(tcp_listen(1, 80) > 0);
+    uint8_t frame[TCP_FRAME_MAX];
+    size_t bytes;
+    uint64_t now = 1;
+    while (next_frame(&data, &size, frame, sizeof(frame), &bytes)) {
+        if (bytes >= 6) { memcpy(frame, mac, 6); }
+        fix_ipv4(frame, bytes);
+        if (bytes >= 54 && frame[12] == 8 && frame[13] == 0 && frame[23] == 6 && (frame[14] & 15) == 5) {
+            size_t total = (size_t)frame[16] << 8 | frame[17];
+            if (total >= 40 && total <= bytes - 14) {
+                uint8_t *v = frame + 14, *u = v + 20;
+                if (net_be32(u + 8) == 1) {
+                    u[8] = (uint8_t)(tcp_next >> 24);
+                    u[9] = (uint8_t)(tcp_next >> 16);
+                    u[10] = (uint8_t)(tcp_next >> 8);
+                    u[11] = (uint8_t)tcp_next;
+                }
+                u[16] = u[17] = 0;
+                unsigned sum = net_transport_checksum(v, u, total - 20, 6);
+                u[16] = (uint8_t)(sum >> 8);
+                u[17] = (uint8_t)sum;
+            }
+        }
+        tcp_receive(frame, bytes);
+        (void)tcp_service(tcp_discard, NULL, now++);
+    }
+    tcp_close_owner(1, now);
+    tcp_link_down();
+#elif FUZZ_KIND == 9
+    static bool ready;
+    if (!ready) {
+        struct block_device disk = writable_media(FAT_SECTORS);
+        unsigned char *mbr = media + 446;
+        mbr[4] = 12;
+        mbr[8] = 1;
+        uint32_t length = FAT_SECTORS - 1;
+        memcpy(mbr + 12, &length, 4);
+        media[510] = 0x55;
+        media[511] = 0xaa;
+        assert(fat32_format(&disk, 1, length, "OUROSBOOT  ") == FS_OK);
+        struct fat32_volume clean;
+        assert(fat32_mount(&clean, &disk) == FS_OK && fat32_enable_writes(&clean) == FS_OK);
+        assert(fat32_mkdir(&clean, "/tree") == FS_OK);
+        assert(fat32_replace(&clean, "/tree/sample.bin", 3, 0, "yes", 3, false) == FS_OK);
+        struct fat32_entry dir;
+        assert(fat32_lookup(&clean, "/tree", &dir) == FS_OK);
+        const uint64_t chosen[] = {
+            0,
+            1,
+            clean.fsinfo,
+            clean.fat_lba,
+            clean.fat_lba + clean.fat_sectors,
+            clean.data_lba,
+            clean.data_lba + (uint64_t)(dir.cluster - 2) * clean.spc};
+        for (unsigned i = 0; i < sizeof(chosen) / sizeof(chosen[0]); ++i) { targets[target_count++] = chosen[i]; }
+        ready = true;
+    }
+    apply(data, size);
+    /* Read-only, as the boot partition is mounted. */
+    const struct block_device device = {.sectors = media_sectors, .capacity_known = true, .read = media_read};
+    struct fat32_volume volume;
+    if (fat32_mount(&volume, &device) == FS_OK) {
+        unsigned entries = 0;
+        (void)fat32_list(&volume, "/", fat_entry, &entries);
+        (void)fat32_list(&volume, "/tree", fat_entry, &entries);
+        struct fat32_entry file;
+        if (fat32_lookup(&volume, "/tree/sample.bin", &file) == FS_OK && !file.directory) {
+            unsigned char chunk[128];
+            size_t count = 0;
+            if (fat32_read(&volume, &file, 0, chunk, sizeof(chunk), &count) == FS_OK) {
+                assert(count <= sizeof(chunk));
+            }
+        }
+        size_t needed = fat32_check_workspace(&volume);
+        void *check = needed && needed <= 64u << 20 ? malloc(needed) : NULL;
+        if (check) {
+            (void)fat32_check(&volume, check, needed, false);
+            free(check);
+        }
+    }
+    restore();
+#elif FUZZ_KIND == 10
+    static bool ready;
+    static unsigned char *pristine;
+    static struct block_device disk;
+    if (!ready) {
+        disk = writable_media(V7_SECTORS);
+        assert(
+            ourfs_v7_format(&disk, 0, V7_SECTORS, 32, OURFS_V7_CHECKED | OURFS_V7_PATH_COW | OURFS_V7_LARGE_INDEX) ==
+            FS_OK);
+        struct ourfs_v7_volume volume;
+        assert(ourfs_v7_volume_open(&volume, &disk, 0) == FS_OK);
+        static struct ourfs_v7_mutation work;
+        static unsigned char file[9 * 4096];
+        memset(file, 0xaa, sizeof(file));
+        assert(ourfs_v7_mkdir(&volume, &work, "/tree") == FS_OK);
+        assert(ourfs_v7_replace(&volume, &work, "/tree/file", sizeof(file), 0, file, sizeof(file), false) == FS_OK);
+        uint64_t extent;
+        memcpy(&extent, media + (volume.inodes + 2) * 4096 + 24, sizeof(extent));
+        const uint64_t chosen[] = {
+            0, 1, volume.inodes * 8, (volume.inodes + 1) * 8, (volume.inodes + 2) * 8, volume.bitmap * 8, extent * 8};
+        for (unsigned i = 0; i < sizeof(chosen) / sizeof(chosen[0]); ++i) { targets[target_count++] = chosen[i]; }
+        pristine = malloc(V7_SECTORS * SECTOR);
+        assert(pristine);
+        memcpy(pristine, media, V7_SECTORS * SECTOR);
+        ready = true;
+    }
+    apply(data, size);
+    /* Writable: opening a volume may replay its journal. */
+    struct ourfs_v7_volume volume;
+    if (ourfs_v7_volume_open(&volume, &disk, 0) == FS_OK) {
+        size_t capacity = ourfs_v7_workspace(&volume);
+        void *workspace = capacity && capacity <= 64u << 20 ? malloc(capacity) : NULL;
+        if (workspace) {
+            (void)ourfs_v7_validate(&volume, workspace, capacity);
+            free(workspace);
+        }
+        unsigned entries = 0;
+        (void)ourfs_v7_list(&volume, "/", v7_entry, &entries);
+        (void)ourfs_v7_list(&volume, "/tree", v7_entry, &entries);
+        unsigned char block[4096];
+        size_t count = 0;
+        if (ourfs_v7_read(&volume, "/tree/file", 4000, block, sizeof(block), &count) == FS_OK) {
+            assert(count <= sizeof(block));
+        }
+    }
+    memcpy(media, pristine, V7_SECTORS * SECTOR);
 #endif
     return 0;
 }
