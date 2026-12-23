@@ -81,7 +81,7 @@ static enum block_result iovar(
         if (m.mode == 3) { memset(output, 'x', capacity); }
         if (m.mode == 4) { ((unsigned char *)output)[0] = 27; }
     } else if (!strcmp(name, "cur_etheraddr")) {
-        const unsigned char mac[] = {0x2c, 0xcf, 0x67, 0xf4, 0x99, 0x75};
+        const unsigned char mac[] = {0x00, 0x00, 0x5e, 0x00, 0x53, 0x01};
         assert(capacity == 6);
         memcpy(output, mac, 6);
         *actual = 6;

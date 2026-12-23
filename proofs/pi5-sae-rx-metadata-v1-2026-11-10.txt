@@ -115,7 +115,7 @@ Version queries snapshot; preparation/scan have separate status. No association/
 > wificaps
 Wi-Fi capabilities: ok phase=5 discovery=verified
 Firmware cap: ap sta wme 802.11d 802.11h rm cqa cac dualband ampdu ampdu_tx ampdu_rx amsdurx radio_pwrsave btamp p2p proptxstatus mchan p2po anqpo vht-prop-rates dfrts txpwrcache stbc-tx stbc-rx-1ss epno pfnx wnm bsstrans mfp sae_ext fbt
-Firmware MAC: 2c:cf:67:f4:99:75
+Firmware MAC: 00:00:5e:00:53:01
 SAE advertised=no external_SAE advertised=yes
 PMF iovar replied=yes current_value=1 firmware_status=0x0000000000000000
 Firmware supplicant iovar unsupported current_value=0 firmware_status=0x00000000ffffffe9
@@ -136,21 +136,21 @@ Wi-Fi passive scan: ok phase=8 scan=complete
 escan_version=1 scan_ver_reply=0x0000000000000000 sync_id=0x0000000000004f53 firmware_status=0x0000000000000000 event_status=0 reason=0
 networks=5 events=12 duplicates=6 malformed=0 ignored=1 overflow=0 polls=379
 Interface DOWN acknowledged. Event mask restored and verified.
-1e:36:23:6e:71:5a channel=40 band=5GHz RSSI=-90dBm security=RSN+PSK PMF=not-advertised SSID=<hidden>
-22:36:23:6e:71:5a channel=40 band=5GHz RSSI=-87dBm security=RSN+PSK PMF=not-advertised SSID=<hidden>
-ae:ee:95:4a:62:4f channel=11 band=2GHz RSSI=-23dBm security=RSN+SAE PMF=required SSID="Jack's"
-b6:28:0a:63:44:fa channel=1 band=2GHz RSSI=-53dBm security=OPEN PMF=not-advertised SSID="OnePlus 15R 8B32"
-0e:36:23:6e:71:59 channel=11 band=2GHz RSSI=-85dBm security=RSN+PSK PMF=not-advertised SSID="Airtel_bala_9559"
+02:00:5e:00:53:0d channel=40 band=5GHz RSSI=-90dBm security=RSN+PSK PMF=not-advertised SSID=<hidden>
+02:00:5e:00:53:0e channel=40 band=5GHz RSSI=-87dBm security=RSN+PSK PMF=not-advertised SSID=<hidden>
+02:00:5e:00:53:07 channel=11 band=2GHz RSSI=-23dBm security=RSN+SAE PMF=required SSID="Jack's"
+02:00:5e:00:53:0b channel=1 band=2GHz RSSI=-53dBm security=OPEN PMF=not-advertised SSID="OnePlus 15R 8B32"
+02:00:5e:00:53:03 channel=11 band=2GHz RSSI=-85dBm security=RSN+PSK PMF=not-advertised SSID="Airtel_bala_9559"
 Network advertisements only; not associated. WPA3 authentication and IP are unavailable.
 > wifitarget Jack's
 WPA3 target check: advertisement matches SAE/CCMP-128/BIP-CMAC-128 with PMF
-SSID="Jack's" BSSID=ae:ee:95:4a:62:4f channel=11 band=2GHz
+SSID="Jack's" BSSID=02:00:5e:00:53:07 channel=11 band=2GHz
 RSN group=0x00000000000fac04 pairwise_CCMP128=1 SAE_AKM8=1 management=0x00000000000fac06
 AP PMF=required; station policy=required.
 RSNXE=0x0000000000000020 SAE H2E advertised.
 Cached advertisements only. No password accepted or packets sent; not authenticated or connected.
 > wifisaeprobe Jack's
-One-shot SAE commit probe for "Jack's" BSSID=ae:ee:95:4a:62:4f. No confirm, auth success, keys or IP will be sent.
+One-shot SAE commit probe for "Jack's" BSSID=02:00:5e:00:53:07. No confirm, auth success, keys or IP will be sent.
 RNG200: ok phase=5 base=0x000000107d208000 configuration=inherited
 control=0x0000000000007fff status=0x0000000000020005 warmup_bits=209056301 discarded_words=16 consumed_words=80 conditioned_blocks=4
 PASS: hardware source supplied two distinct 64-byte conditioned samples; sample bytes erased.
@@ -179,7 +179,7 @@ Commit/reply observation only. Password correctness, SAE confirms, key installat
 Wi-Fi state: manual firmware/control bring-up; wifiscan is opt-in; connect/IP unavailable.
 Firmware DT Wi-Fi node: /axi/mmc@1100000/wifi@1
 DT compatible: brcm,bcm4329-fmac
-Firmware-described MAC: 2c:cf:67:f4:99:75
+Firmware-described MAC: 00:00:5e:00:53:01
 Pi 5 platform plan: BCM43455-class FullMAC over separate SDIO host 0x1001100000.
 DT compatible brcm,bcm4329-fmac is a family binding, not a measured chip ID.
 Requested network security: WPA3-Personal (SAE + protected management frames).
@@ -237,7 +237,7 @@ Firmware version: wl0: Aug 29 2023 01:47:08 version 7.45.265 (28bca26 CY) FWID 0
 Version queries snapshot; preparation/scan have separate status. No association/WPA3/IP.
 Wi-Fi capabilities: ok phase=5 discovery=verified
 Firmware cap: ap sta wme 802.11d 802.11h rm cqa cac dualband ampdu ampdu_tx ampdu_rx amsdurx radio_pwrsave btamp p2p proptxstatus mchan p2po anqpo vht-prop-rates dfrts txpwrcache stbc-tx stbc-rx-1ss epno pfnx wnm bsstrans mfp sae_ext fbt
-Firmware MAC: 2c:cf:67:f4:99:75
+Firmware MAC: 00:00:5e:00:53:01
 SAE advertised=no external_SAE advertised=yes
 PMF iovar replied=yes current_value=1 firmware_status=0x0000000000000000
 Firmware supplicant iovar unsupported current_value=0 firmware_status=0x00000000ffffffe9
@@ -253,11 +253,11 @@ Wi-Fi passive scan: ok phase=8 scan=complete
 escan_version=1 scan_ver_reply=0x0000000000000000 sync_id=0x0000000000004f53 firmware_status=0x0000000000000000 event_status=0 reason=0
 networks=5 events=12 duplicates=6 malformed=0 ignored=1 overflow=0 polls=379
 Interface DOWN acknowledged. Event mask restored and verified.
-1e:36:23:6e:71:5a channel=40 band=5GHz RSSI=-90dBm security=RSN+PSK PMF=not-advertised SSID=<hidden>
-22:36:23:6e:71:5a channel=40 band=5GHz RSSI=-87dBm security=RSN+PSK PMF=not-advertised SSID=<hidden>
-ae:ee:95:4a:62:4f channel=11 band=2GHz RSSI=-23dBm security=RSN+SAE PMF=required SSID="Jack's"
-b6:28:0a:63:44:fa channel=1 band=2GHz RSSI=-53dBm security=OPEN PMF=not-advertised SSID="OnePlus 15R 8B32"
-0e:36:23:6e:71:59 channel=11 band=2GHz RSSI=-85dBm security=RSN+PSK PMF=not-advertised SSID="Airtel_bala_9559"
+02:00:5e:00:53:0d channel=40 band=5GHz RSSI=-90dBm security=RSN+PSK PMF=not-advertised SSID=<hidden>
+02:00:5e:00:53:0e channel=40 band=5GHz RSSI=-87dBm security=RSN+PSK PMF=not-advertised SSID=<hidden>
+02:00:5e:00:53:07 channel=11 band=2GHz RSSI=-23dBm security=RSN+SAE PMF=required SSID="Jack's"
+02:00:5e:00:53:0b channel=1 band=2GHz RSSI=-53dBm security=OPEN PMF=not-advertised SSID="OnePlus 15R 8B32"
+02:00:5e:00:53:03 channel=11 band=2GHz RSSI=-85dBm security=RSN+PSK PMF=not-advertised SSID="Airtel_bala_9559"
 Network advertisements only; not associated. WPA3 authentication and IP are unavailable.
 SAE commit probe: sector outside device bounds phase=3 join_phase=8
 request_seen=yes commit_TX_attempted=yes SET_ack=yes TX_status=0 offchannel=not-seen
@@ -274,3 +274,4 @@ PASS: four distinct pages written/read/freed; counters restored.
 > uptime
 uptime_seconds=395
 >
+[Redacted 2026-12-23: device MAC addresses in this capture were replaced with RFC 7042 documentation addresses (00:00:5e:00:53:xx, or 02:00:5e:00:53:xx where the original was locally administered). Nothing else changed.]

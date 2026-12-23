@@ -9,7 +9,7 @@ numeric-session revision, before that capture; they are retained as phase histor
 The [new Pi transcript](../proofs/pi5-gateway-three-replies-2026-11-11.txt)
 passes DHCP, address checks, announcements, gateway ARP and **all three gateway
 echo replies**, with observed latencies of 26, 23 and 24 ms. The phone screenshot
-shows the same OurOS MAC (`2c:cf:67:f4:99:75`) and leased IP (`10.21.217.100`).
+shows the same OurOS MAC (`00:00:5e:00:53:01`) and leased IP (`10.21.217.100`).
 The disconnect was deliberate: `wifiping` finishes its bounded test by removing
 the address, deauthorizing the peer and bringing Wi-Fi DOWN. The log confirms
 normal cleanup. It was not a failed gateway ping. The station's aggregate TX

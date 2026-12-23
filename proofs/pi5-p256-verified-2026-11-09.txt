@@ -161,7 +161,7 @@ Version queries snapshot; preparation/scan have separate status. No association/
 > wificaps
 Wi-Fi capabilities: ok phase=5 discovery=verified
 Firmware cap: ap sta wme 802.11d 802.11h rm cqa cac dualband ampdu ampdu_tx ampdu_rx amsdurx radio_pwrsave btamp p2p proptxstatus mchan p2po anqpo vht-prop-rates dfrts txpwrcache stbc-tx stbc-rx-1ss epno pfnx wnm bsstrans mfp sae_ext fbt
-Firmware MAC: 2c:cf:67:f4:99:75
+Firmware MAC: 00:00:5e:00:53:01
 SAE advertised=no external_SAE advertised=yes
 PMF iovar replied=yes current_value=1 firmware_status=0x0000000000000000
 Firmware supplicant iovar unsupported current_value=0 firmware_status=0x00000000ffffffe9
@@ -182,16 +182,16 @@ Wi-Fi passive scan: ok phase=8 scan=complete
 escan_version=1 scan_ver_reply=0x0000000000000000 sync_id=0x0000000000004f53 firmware_status=0x0000000000000000 event_status=0 reason=0
 networks=6 events=14 duplicates=7 malformed=0 ignored=1 overflow=0 polls=377
 Interface DOWN acknowledged. Event mask restored and verified.
-84:9c:a4:57:70:e0 channel=48 band=5GHz RSSI=-91dBm security=RSN+PSK PMF=not-advertised SSID="JioAirfiberA6"
-32:7c:10:ea:f7:9e channel=1 band=2GHz RSSI=-85dBm security=OPEN PMF=not-advertised SSID="vivo V70 FE"
-e6:49:0c:b1:bc:23 channel=6 band=2GHz RSSI=-40dBm security=RSN+SAE PMF=required SSID="Jack's"
-e2:36:e4:b4:0d:69 channel=6 band=2GHz RSSI=-82dBm security=RSN+PSK PMF=not-advertised SSID="realme 7i"
-be:55:db:ae:a9:fe channel=11 band=2GHz RSSI=-86dBm security=RSN+PSK PMF=not-advertised SSID="Navin AirFiber"
-0e:36:23:6e:71:59 channel=11 band=2GHz RSSI=-84dBm security=RSN+PSK PMF=not-advertised SSID="Airtel_bala_9559"
+00:00:5e:00:53:1c channel=48 band=5GHz RSSI=-91dBm security=RSN+PSK PMF=not-advertised SSID="JioAirfiberA6"
+02:00:5e:00:53:12 channel=1 band=2GHz RSSI=-85dBm security=OPEN PMF=not-advertised SSID="vivo V70 FE"
+02:00:5e:00:53:04 channel=6 band=2GHz RSSI=-40dBm security=RSN+SAE PMF=required SSID="Jack's"
+02:00:5e:00:53:0c channel=6 band=2GHz RSSI=-82dBm security=RSN+PSK PMF=not-advertised SSID="realme 7i"
+02:00:5e:00:53:02 channel=11 band=2GHz RSSI=-86dBm security=RSN+PSK PMF=not-advertised SSID="Navin AirFiber"
+02:00:5e:00:53:03 channel=11 band=2GHz RSSI=-84dBm security=RSN+PSK PMF=not-advertised SSID="Airtel_bala_9559"
 Network advertisements only; not associated. WPA3 authentication and IP are unavailable.
 > wifitarget Jack's
 WPA3 target check: advertisement matches SAE/CCMP-128/BIP-CMAC-128 with PMF
-SSID="Jack's" BSSID=e6:49:0c:b1:bc:23 channel=6 band=2GHz
+SSID="Jack's" BSSID=02:00:5e:00:53:04 channel=6 band=2GHz
 RSN group=0x00000000000fac04 pairwise_CCMP128=1 SAE_AKM8=1 management=0x00000000000fac06
 AP PMF=required; station policy=required.
 RSNXE=0x0000000000000020 SAE H2E advertised.
@@ -203,3 +203,4 @@ PASS: four distinct pages written/read/freed; counters restored.
 > uptime
 uptime_seconds=587
 >
+[Redacted 2026-12-23: device MAC addresses in this capture were replaced with RFC 7042 documentation addresses (00:00:5e:00:53:xx, or 02:00:5e:00:53:xx where the original was locally administered). Nothing else changed.]

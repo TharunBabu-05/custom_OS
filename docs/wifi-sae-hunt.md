@@ -8,7 +8,7 @@ Continue with [the aggregate receive correction](wifi-sdpcm-glom.md).
 The rest of this page describes the preceding H&P implementation/test phase.
 
 The [latest Pi log](../proofs/pi5-sae-no-h2e-advertisement-2026-11-10.txt)
-finds Jack's at BSSID `76:2d:65:57:03:c9`, channel 6, -43 dBm. It advertises
+finds Jack's at BSSID `02:00:5e:00:53:14`, channel 6, -43 dBm. It advertises
 both PSK and SAE, PMF capability and **no RSNXE**. Earlier captures advertised
 SAE with required PMF and H2E. The current settings therefore differ from the
 ones used for the successful H2E confirm test. The current BSSID/channel always

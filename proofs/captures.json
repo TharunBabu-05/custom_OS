@@ -38,7 +38,7 @@
     "scope": "Association IE format stop",
     "pass": 4,
     "fail": 0,
-    "sha256": "70c9f804b21d0441ff808f3c90c66c8d623100e5e2b86d690d505f79c0ebb591",
+    "sha256": "d7e59b57a15b0f3a6ddabdbba2eac78a916ed6e3487805e66f01122f01e6870f",
     "anomalies": [
       "Association stopped before the requested IEs could be committed."
     ]
@@ -50,7 +50,7 @@
     "scope": "Auth mask blocked",
     "pass": 8,
     "fail": 0,
-    "sha256": "19418043d0f8600d413a11e3453d45a9cdadd14d581bdf4e24dea456506c6aa1",
+    "sha256": "d5ab5914f33fcb29800b3b498d02a194b1c4b41f4e7a777401c7e479da2c0c0c",
     "anomalies": [
       "Firmware event mask readback blocked authentication progress."
     ]
@@ -62,7 +62,7 @@
     "scope": "Auth mask header",
     "pass": 3,
     "fail": 0,
-    "sha256": "8b4f161aa3e79b1177b70dc2bd8e45ca1fb0091d7ef067c03f92f0e96ad4463e",
+    "sha256": "92468dfd643dc1f2708edeb0896a58da378f0874fc6d8be54f62b0473af5bee3",
     "anomalies": []
   },
   "pi5-auth-normalization-2026-11-09.txt": {
@@ -72,7 +72,7 @@
     "scope": "Auth normalization",
     "pass": 3,
     "fail": 0,
-    "sha256": "012e996410a68488b838abdf314ecb17817ab238bac6975f9def164b1f06d2d2",
+    "sha256": "34422c995826b46c80b2cf430f5d7c9b546b057660de464e444fd47b4a0d9868",
     "anomalies": []
   },
   "pi5-auth-policy-mismatch-2026-11-09.txt": {
@@ -82,7 +82,7 @@
     "scope": "Auth policy mismatch",
     "pass": 3,
     "fail": 0,
-    "sha256": "65535a8334f6d4c09a2d6f23dc0f95ac182abc80fce4f05fad91728686b70e8a",
+    "sha256": "82ee14aabc9b3fa38044dcdd6738dc445fe002a462269d798d1ef0c304a5f7e1",
     "anomalies": [
       "Firmware authentication policy readback disagreed with the requested settings."
     ]
@@ -136,7 +136,7 @@
     "scope": "Chip id and USB descriptors",
     "pass": 3,
     "fail": 0,
-    "sha256": "c9c243bf5bb6611cf02abe572d5a17a40de29f9a047d6a8c0ab88e0f6c9e7db2",
+    "sha256": "dba25281e16adc25d07c53d99443237d177fe75038330be117505e1552d6d8af",
     "anomalies": []
   },
   "pi5-cold-wifi-and-dma-preflight-2026-11-09.txt": {
@@ -146,7 +146,7 @@
     "scope": "Cold wifi and DMA preflight",
     "pass": 0,
     "fail": 0,
-    "sha256": "dccb1c6dc76ae187607ed1904614ebffbed0aef3221cb49b7d01514c2b0e2b0c",
+    "sha256": "1ae29cf1fce5f996ba4b9ae1dabcb507980c909b83c70f08e277a66c91a9d974",
     "anomalies": []
   },
   "pi5-cooperative-tasks-usb-2026-11-12.txt": {
@@ -274,7 +274,7 @@
     "scope": "DHCP ACK port verified",
     "pass": 6,
     "fail": 0,
-    "sha256": "58e8f223e3a187931e24ffa624215daf763b82f35c46c43b380573e27e86ffcc",
+    "sha256": "95e3ddce65934d191cd38edfa9d35d50e42abb845fbcab7d24ed6d84849f6561",
     "anomalies": []
   },
   "pi5-dhcp-discover-no-rx-2026-11-11.txt": {
@@ -284,7 +284,7 @@
     "scope": "DHCP discover no RX",
     "pass": 6,
     "fail": 0,
-    "sha256": "6fd6669f366244de75a175fb954ce530a681fddabd29d2b8bdf395af289331a1",
+    "sha256": "56e4520d4ebb451e08e17aad4b2d4f3b3a0d420fbb884d63cd79bd9599429f55",
     "anomalies": [
       "Discover was transmitted with no reply captured."
     ]
@@ -316,7 +316,7 @@
     "scope": "DNS hostname ping clean disconnect",
     "pass": 7,
     "fail": 0,
-    "sha256": "2b5afa5e26b21a60d467dfbd134f0f2e19087d318bac9b431bcdb64d46262595",
+    "sha256": "54a4aedf1e24d8f374fb86534007ce52c7d9609c0d6e296feba04d59c7f89b92",
     "anomalies": []
   },
   "pi5-eapol-m3-mic-unwrap-verified-2026-11-10.txt": {
@@ -326,7 +326,7 @@
     "scope": "EAPOL M3 mic unwrap verified",
     "pass": 4,
     "fail": 0,
-    "sha256": "50d28dd8fd6385ab00d9f38266a14be7ccdf9c5efa407bb614e71fe1615cf4a2",
+    "sha256": "9928435e20ffe08bd4689ebb40578a16f99c81c1fabaa6c2fbfcc6f618d0e472",
     "anomalies": []
   },
   "pi5-el0-applications-2026-11-13.txt": {
@@ -356,7 +356,7 @@
     "scope": "EROM size field rejection",
     "pass": 3,
     "fail": 0,
-    "sha256": "817683edd51307b1ed856774dc1f4c3c2db6e8854a19ba15c2de5699a6b41dc7",
+    "sha256": "fac2e958e81083022bdbc3d11c42aba3cf918f5ea5a025ae62454077a3b60c43",
     "anomalies": [
       "EROM parsing stopped at a rejected size field."
     ]
@@ -532,7 +532,7 @@
     "scope": "External SAE request verified",
     "pass": 3,
     "fail": 0,
-    "sha256": "21a3f9608ca7afbf19a343ed21baafc444925a0094587598dc2c704ba5f0bfd8",
+    "sha256": "3cc2b055e1271798fae0c63458eac156cb6365cb69c6e5f8924f415955ecea9b",
     "anomalies": []
   },
   "pi5-file-handles-pass-2026-11-24.txt": {
@@ -624,7 +624,7 @@
     "scope": "Firmware startup verified",
     "pass": 3,
     "fail": 0,
-    "sha256": "00cf55c51cbdd9994c62e22bc93477761a0612c1513795669ef412c0e703518a",
+    "sha256": "fe9f92ec5601a1b864644a93420b4203c0db2d524a795a17e98b2c8c52f8b1e3",
     "anomalies": []
   },
   "pi5-firmware-upload-verified-2026-11-09.txt": {
@@ -634,7 +634,7 @@
     "scope": "Firmware upload verified",
     "pass": 3,
     "fail": 0,
-    "sha256": "77842f5e0992c1e163dc6803116d4308d46687f517575e5fe8d9dc45e9f1e33d",
+    "sha256": "9382566d888e9e21e166b94c6192bbdde9d48713fc76666209098ab3d81b7a7e",
     "anomalies": []
   },
   "pi5-first-upload-r5-out-of-range-2026-11-09.txt": {
@@ -666,7 +666,7 @@
     "scope": "Gateway three replies",
     "pass": 7,
     "fail": 0,
-    "sha256": "af9f31fe946405fa257952f437ef2e7e630ec2888691aa462e7d8f45b12b11db",
+    "sha256": "9f5a4f7c077655066850255245b10ddbb6ca1293728993c873f18b12a19203b4",
     "anomalies": []
   },
   "pi5-gem-tx-ring-2026-11-27.txt": {
@@ -686,7 +686,7 @@
     "scope": "Glom M1 request IE stop",
     "pass": 4,
     "fail": 0,
-    "sha256": "b92dc57bbe7422589350d7d46e28e5b4694e614d7ea93bfe32a9b40162f05cf0",
+    "sha256": "96df7982086bfb991396673442bd76d65652073a3a4470643e2ea765808e229b",
     "anomalies": [
       "The run reached EAPOL M1 and stopped while handling request IEs."
     ]
@@ -698,7 +698,7 @@
     "scope": "H2E verified",
     "pass": 7,
     "fail": 0,
-    "sha256": "bc48af6e12e8c783074e0656fe0b187906a74f6500251951a0cc8a05f315030e",
+    "sha256": "7f1f99abc7e4f24aee0e38542ef9befd337419ca5fec59e16cc7a281623622fd",
     "anomalies": []
   },
   "pi5-hardware-acceptance-2026-12-05.txt": {
@@ -770,7 +770,7 @@
     "scope": "Key data offline M4 verified",
     "pass": 5,
     "fail": 0,
-    "sha256": "9fbc9b26df67f78980b3f0f9edc3b6566564b6307686a9d8c6dbf1a932e41475",
+    "sha256": "0db87503ae666d1ed294098b5c6fd91d8ac02d4582bca652da891a4b5741485a",
     "anomalies": []
   },
   "pi5-key-install-m3-retry-stop-2026-11-11.txt": {
@@ -780,7 +780,7 @@
     "scope": "Key install M3 retry stop",
     "pass": 5,
     "fail": 0,
-    "sha256": "59e067f41ad40f55b513f71a3848745afa165db828d99acb6415915c857e8c3f",
+    "sha256": "69da57557bd3fefe8f99e6372b3a498dfcac1cacd0f0c4be12aa9c834dc22e15",
     "anomalies": [
       "The M3 retry stalled during key installation."
     ]
@@ -802,7 +802,7 @@
     "scope": "Live session internet ping",
     "pass": 6,
     "fail": 0,
-    "sha256": "cb520c01538510eb49752d8079fdb30b831693c4801c48b4a8dae7f2aa13c3d3",
+    "sha256": "25a6b7b13c99a622935293cac0ee29a4db7a9525c438f596ac1fcc5883fef1c4",
     "anomalies": []
   },
   "pi5-m3-retry-m4-verified-2026-11-11.txt": {
@@ -812,7 +812,7 @@
     "scope": "M3 retry M4 verified",
     "pass": 5,
     "fail": 0,
-    "sha256": "999455853d5852881b7632b2419eae8a67e13f0ac06d6d425940b235da61810c",
+    "sha256": "6e52aafa2cf43d1b43d350efabcb43fe4dfe4fb97bc06892480d13450f347203",
     "anomalies": []
   },
   "pi5-media-pass-2026-11-24.txt": {
@@ -942,7 +942,7 @@
     "scope": "USB slot A and PAN, EL0 I/O and shared mappings, writable v7 reboot readback, Ethernet and WPA3 Wi-Fi TCP half-close, concurrent route preference, T1 renewal and cable-pull recovery, HTTP and HTTPS GET, pinned TLS 1.3 echo, and stock OpenSSH command and PTY",
     "pass": 25,
     "fail": 0,
-    "sha256": "a61440b64591ac14961c01750db875c241110cfbc3a5631e137127d5a7d3cee8",
+    "sha256": "2f6295d2e5890830ceaf35be789312f5c343fb0e0a8f63cdb77dfdd288274631",
     "anomalies": [
       "Selected operator-supplied excerpts. The mounted kernel hash and release fingerprint tie this run to the sources in fa8596f.",
       "The TCP exchanges were captured separately. The concurrent uplink follow-up shows Ethernet preference and a completed T1 renewal while Wi-Fi remained online. Physical recovery restored Ethernet preference after restarting the DHCP fixture and manually requesting a lease. The TCP echo during the outage used the Wi-Fi peer.",
@@ -980,7 +980,7 @@
     "scope": "P-256 verified",
     "pass": 7,
     "fail": 0,
-    "sha256": "ab5a0265886051a0cf957bd1ddccdf1f99ff78aeef1f23558229320cd4c24df4",
+    "sha256": "67b353055bcba8030de192c13a4d4cf53a660380daa664bc6992e3af0b23ec9b",
     "anomalies": []
   },
   "pi5-package-download-2026-11-22.txt": {
@@ -1159,7 +1159,7 @@
     "scope": "Request IEs fixed header",
     "pass": 3,
     "fail": 0,
-    "sha256": "11acf913b14d79aea1686e275561d420bd9ddc864203a9d1e299adb4b317df61",
+    "sha256": "a2aaecd94966042c18921abe0a43ffa1579c893d1fd0930cf6547581657fd20e",
     "anomalies": []
   },
   "pi5-resource-ownership-2026-11-22.txt": {
@@ -1293,7 +1293,7 @@
     "scope": "SAE commit ACK no RX",
     "pass": 4,
     "fail": 0,
-    "sha256": "f2fb7d8e6ac033ac207facb0172114cc8547cea3d1f2eb7f9a7776ebeadf7bf9",
+    "sha256": "f36fed9c1d511e7741c77e107f3193e63ad827b1e9346fa1066b6f8b09a1dfa1",
     "anomalies": [
       "The commit command was acknowledged and no peer response was captured."
     ]
@@ -1305,7 +1305,7 @@
     "scope": "SAE confirm verified",
     "pass": 4,
     "fail": 0,
-    "sha256": "6ebab6b25685c12b7b9e01537bf6065ca67173058ecf33ec6497d0434646fe94",
+    "sha256": "b92e863f3a6749e4ca476af204f5be2d210fc2686739ba6b4b1af42b61a0bd58",
     "anomalies": []
   },
   "pi5-sae-hunt-confirm-glom-stop-2026-11-10.txt": {
@@ -1315,7 +1315,7 @@
     "scope": "SAE hunt confirm glom stop",
     "pass": 4,
     "fail": 0,
-    "sha256": "191408fdfb79cf05d5fa2558d73c701b9c0edefb551f11e630825fcafbd49ae7",
+    "sha256": "8aa84b174b6c901e16ffa9669a626be5c854783f5a5593f5be850fbf69fff29e",
     "anomalies": [
       "The exchange stopped before completing the hunt and confirm sequence."
     ]
@@ -1327,7 +1327,7 @@
     "scope": "SAE no H2E advertisement",
     "pass": 2,
     "fail": 0,
-    "sha256": "b90bf217ffdfa7f375960df8daa8f79277c19eb8fec3484f1e7f3d0c5c4fa6d2",
+    "sha256": "39f66b47340bac1ef8ee77c0ef88042e87c67da7c8e086a0d2577dc37981f00b",
     "anomalies": [
       "The selected AP did not advertise SAE H2E."
     ]
@@ -1339,7 +1339,7 @@
     "scope": "SAE RX metadata v1",
     "pass": 4,
     "fail": 0,
-    "sha256": "a6375917840a0aa874152649610de5cb1a0bcbb40ea2ae700b1e0db79f717f6c",
+    "sha256": "95b6eff34591380127292b74af2056911abf7c03ef06bee6f88a616ab6b39551",
     "anomalies": []
   },
   "pi5-sae-verified-2026-11-09.txt": {
@@ -1349,7 +1349,7 @@
     "scope": "SAE verified",
     "pass": 8,
     "fail": 0,
-    "sha256": "6296de0e4146f5621ce28f3721dfadc5226bb7b63bf5937ed7c0f0883aaa41c4",
+    "sha256": "367cdce7b7d493bf46e1eadb6331420dcb02e12a436ba3abe864cdc05222a5a4",
     "anomalies": []
   },
   "pi5-safe-reboot-2026-11-22.txt": {
@@ -1567,7 +1567,7 @@
     "scope": "Station mode zero",
     "pass": 2,
     "fail": 0,
-    "sha256": "67803a7173d6a05165fbddc8fd93e5d42c8933acc97b5c88358872112012e440",
+    "sha256": "488183671a44accd013ec92e0ee9641b1039668c52b357cd458a3bceafd25883",
     "anomalies": [
       "Station mode read back as zero during bring-up."
     ]
@@ -1923,7 +1923,7 @@
     "scope": "Wifi auth foundation verified",
     "pass": 5,
     "fail": 0,
-    "sha256": "bce9f5b658d9ec4c1af9df981c283c27811939adb8f2414a56e1f3c4fb9030af",
+    "sha256": "c95c96ea4bf66256362c97a9f98eb7409560bfc6fa77a16b256a724ef2112ee5",
     "anomalies": []
   },
   "pi5-wifi-control-verified-2026-11-09.txt": {
@@ -1933,7 +1933,7 @@
     "scope": "Wifi control verified",
     "pass": 3,
     "fail": 0,
-    "sha256": "7ec281f0875242c877d39819f2871b6c50b9953c9781d6804340aa434c996923",
+    "sha256": "36430f48350d6a39112bc41c1b3ec1c68169d26c146423a0329b01efaca74bbb",
     "anomalies": []
   },
   "pi5-wifi-cores-800k-ram-2026-11-09.txt": {
@@ -1943,7 +1943,7 @@
     "scope": "Wifi cores 800k ram",
     "pass": 3,
     "fail": 0,
-    "sha256": "ae4a5ca6c0a1749d2d1df16b14a0e358ed6a58af7fb5087001bcdd8ee732a2b8",
+    "sha256": "91aca06821e15f7e008223260667a53e7ab91d103761f1b5e2ba241051421f15",
     "anomalies": []
   },
   "pi5-wifi-prepare-verified-2026-11-09.txt": {
@@ -1953,7 +1953,7 @@
     "scope": "Wifi prepare verified",
     "pass": 3,
     "fail": 0,
-    "sha256": "910ee61d3296b19711c469f832e76f9d2f74e2037e8fa68885c2cc478f7084bc",
+    "sha256": "c95ecbcb3fbaf10236e0c644ff576fa6000a58e85bac4f70c2598ce1e7291330",
     "anomalies": []
   },
   "pi5-wifi-scan-wpa3-hotspot-2026-11-09.txt": {
@@ -1963,7 +1963,7 @@
     "scope": "Wifi scan WPA3 hotspot",
     "pass": 3,
     "fail": 0,
-    "sha256": "ae9110adf3aad52cf01a983dbbedaef8590ae523a4cbcd2af1854201844cd71a",
+    "sha256": "7afe324a9166ff593a13c719f3e2c5b23ebb8fc1dd4627da6ab89e7cbcb9d088",
     "anomalies": []
   },
   "pi5-wired-cleanup-2026-11-27.txt": {
@@ -2071,7 +2071,7 @@
     "scope": "WLAN selected USB DMA pass",
     "pass": 1,
     "fail": 0,
-    "sha256": "464b4abf84a713356307d725382851b1078e72423e5c67966f98a4f2bf2498ac",
+    "sha256": "249a20e4ef9be6eee2a08436187e9110bf2283cc06108b15233a604d0c21c5a6",
     "anomalies": []
   },
   "pi5-worker-recovery-2026-11-26.txt": {
@@ -2103,7 +2103,7 @@
     "scope": "WPA3 hotspot selection and authentication preflight",
     "pass": 5,
     "fail": 0,
-    "sha256": "e02e8b29dc3ba9391b9227adbe27c660d633855f449e006a0ceca57c11515d44",
+    "sha256": "423f8439ef87ba71f7e621734c9073a2c4291c9d55c269425d5f069efe719b33",
     "anomalies": []
   },
   "pi5-writeback-heap-2026-11-28.txt": {

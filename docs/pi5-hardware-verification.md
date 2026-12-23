@@ -426,7 +426,7 @@ No scan or association request is implemented in this revision.
 
 The [latest serial capture](../proofs/pi5-wifi-prepare-verified-2026-11-09.txt)
 boots the 148412-byte kernel and repeats upload/startup/control success.
-wificaps reaches phase 5 with the actual MAC 2c:cf:67:f4:99:75. The capability
+wificaps reaches phase 5 with the actual MAC 00:00:5e:00:53:01. The capability
 list contains sae_ext and mfp, but not the firmware SAE token. mfp GET returns
 1; sup_wpa returns firmware UNSUPPORTED (-23). The transport remains ready.
 
@@ -454,7 +454,7 @@ setup. Passive escan v1 completes with five networks, eleven matching events,
 five duplicate observations, malformed=0, ignored=1 and overflow=0. Interface
 DOWN and event-mask restoration/readback pass.
 
-Jack's is now observed at BSSID e6:49:0c:b1:bc:23, channel 6, 2.4 GHz,
+Jack's is now observed at BSSID 02:00:5e:00:53:04, channel 6, 2.4 GHz,
 RSSI -28 dBm, RSN+SAE and PMF required. Other observations span channels 1,
 6, 10 and 11. The earlier absence does not establish a WPA3 scan filter;
 this capture verifies that SAE advertisements are parsed and displayed.

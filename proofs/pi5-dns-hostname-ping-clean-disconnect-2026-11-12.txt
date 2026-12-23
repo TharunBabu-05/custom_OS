@@ -140,7 +140,7 @@ Version queries snapshot; preparation/scan/association have separate status. No 
 > wificaps
 Wi-Fi capabilities: ok phase=5 discovery=verified
 Firmware cap: ap sta wme 802.11d 802.11h rm cqa cac dualband ampdu ampdu_tx ampdu_rx amsdurx radio_pwrsave btamp p2p proptxstatus mchan p2po anqpo vht-prop-rates dfrts txpwrcache stbc-tx stbc-rx-1ss epno pfnx wnm bsstrans mfp sae_ext fbt
-Firmware MAC: 2c:cf:67:f4:99:75
+Firmware MAC: 00:00:5e:00:53:01
 SAE advertised=no external_SAE advertised=yes
 PMF iovar replied=yes current_value=1 firmware_status=0x0000000000000000
 Firmware supplicant iovar unsupported current_value=0 firmware_status=0x00000000ffffffe9
@@ -161,21 +161,21 @@ Wi-Fi passive scan: ok phase=8 scan=complete
 escan_version=1 scan_ver_reply=0x0000000000000000 sync_id=0x0000000000004f53 firmware_status=0x0000000000000000 event_status=0 reason=0
 networks=4 events=9 duplicates=4 malformed=0 ignored=1 overflow=0 polls=383
 Interface DOWN acknowledged. Event mask restored and verified.
-c0:2e:5f:c9:14:7f channel=1 band=2GHz RSSI=-88dBm security=RSN+PSK PMF=not-advertised SSID="Airtel_jama_8905"
-be:55:db:ae:a9:fe channel=6 band=2GHz RSSI=-79dBm security=RSN+PSK PMF=not-advertised SSID="Navin AirFiber"
-4a:bd:ad:53:0d:c8 channel=11 band=2GHz RSSI=-12dBm security=RSN+PSK+SAE PMF=capable SSID="Jack's"
-0e:36:23:6e:71:59 channel=11 band=2GHz RSSI=-85dBm security=RSN+PSK PMF=not-advertised SSID="Airtel_bala_9559"
+00:00:5e:00:53:1a channel=1 band=2GHz RSSI=-88dBm security=RSN+PSK PMF=not-advertised SSID="Airtel_jama_8905"
+02:00:5e:00:53:02 channel=6 band=2GHz RSSI=-79dBm security=RSN+PSK PMF=not-advertised SSID="Navin AirFiber"
+02:00:5e:00:53:09 channel=11 band=2GHz RSSI=-12dBm security=RSN+PSK+SAE PMF=capable SSID="Jack's"
+02:00:5e:00:53:03 channel=11 band=2GHz RSSI=-85dBm security=RSN+PSK PMF=not-advertised SSID="Airtel_bala_9559"
 Scan advertisements only; use a separate WPA3 handshake/network test. The scan ends DOWN.
 > wifitarget Jack's
 WPA3 target check: advertisement matches SAE/CCMP-128/BIP-CMAC-128 with PMF
-SSID="Jack's" BSSID=4a:bd:ad:53:0d:c8 channel=11 band=2GHz
+SSID="Jack's" BSSID=02:00:5e:00:53:09 channel=11 band=2GHz
 RSN group=0x00000000000fac04 pairwise_CCMP128=1 SAE_AKM8=1 management=0x00000000000fac06
 AP PMF=capable; station policy=required.
 RSNXE=absent; SAE hunting-and-pecking will be selected (not WPA2).
 Cached advertisements only. No password accepted or packets sent; not authenticated or connected.
 > wificonnect Jack's
 SAE method selected from scan: hunting-and-pecking (H2E not advertised); SAE-only, required PMF; no method retry or WPA2 fallback.
-Opening foreground Wi-Fi session for "Jack's" BSSID=4a:bd:ad:53:0d:c8. Requires verified SAE/M3/M4/keys, port, DHCP and gateway checks; then the session stays open in net>.
+Opening foreground Wi-Fi session for "Jack's" BSSID=02:00:5e:00:53:09. Requires verified SAE/M3/M4/keys, port, DHCP and gateway checks; then the session stays open in net>.
 After verified M4/keys/identity: authorize peer port, verify sta_info, then DHCP test up to 45 seconds plus I/O.
 After DHCP: three address probes, announcements, gateway ARP and three ICMP echoes; up to 30 seconds plus I/O.
 Then net> stays connected until disconnect, lease expiry, one-hour limit or link/rekey error. Foreground session; no automatic renewal or reconnect.
@@ -209,7 +209,7 @@ ACK address=10.21.217.100 server=10.21.217.61 lease_seconds=3599
 mask=255.255.255.0 gateway=10.21.217.61 DNS=10.21.217.61
 Gateway probe: ok phase=6
 ARP checks: probes=3 announcements=2 conflict=not-observed temporary_IP_used=yes active_now=yes
-Gateway ARP requests=1 learned=yes MAC=4a:bd:ad:53:0d:c8 changed=no
+Gateway ARP requests=1 learned=yes MAC=02:00:5e:00:53:09 changed=no
 ICMP target 10.21.217.61 sent=3 reply_mask=0x0000000000000007
 echo sequence=1 observed_latency_ms=26 (includes polling/I/O)
 echo sequence=2 observed_latency_ms=24 (includes polling/I/O)
@@ -260,7 +260,7 @@ ACK address=10.21.217.100 server=10.21.217.61 lease_seconds=3599
 mask=255.255.255.0 gateway=10.21.217.61 DNS=10.21.217.61
 Gateway probe: ok phase=6
 ARP checks: probes=3 announcements=2 conflict=not-observed temporary_IP_used=yes active_now=yes
-Gateway ARP requests=1 learned=yes MAC=4a:bd:ad:53:0d:c8 changed=no
+Gateway ARP requests=1 learned=yes MAC=02:00:5e:00:53:09 changed=no
 ICMP target 1.1.1.1 sent=3 reply_mask=0x0000000000000007
 echo sequence=1 observed_latency_ms=398 (includes polling/I/O)
 echo sequence=2 observed_latency_ms=74 (includes polling/I/O)
@@ -337,7 +337,7 @@ ACK address=10.21.217.100 server=10.21.217.61 lease_seconds=3599
 mask=255.255.255.0 gateway=10.21.217.61 DNS=10.21.217.61
 Gateway probe: ok phase=6
 ARP checks: probes=3 announcements=2 conflict=not-observed temporary_IP_used=yes active_now=no
-Gateway ARP requests=1 learned=yes MAC=4a:bd:ad:53:0d:c8 changed=no
+Gateway ARP requests=1 learned=yes MAC=02:00:5e:00:53:09 changed=no
 ICMP target 1.1.1.1 sent=3 reply_mask=0x0000000000000007
 echo sequence=1 observed_latency_ms=398 (includes polling/I/O)
 echo sequence=2 observed_latency_ms=74 (includes polling/I/O)
@@ -350,3 +350,4 @@ DNS answer=142.251.152.119 TTL=45 CNAME_hops=0
 Session ended; address removed and cleanup follows/completed.
 DNS A/IN over UDP only; no DNSSEC/TCP/package installation, group rekey or automatic reconnect yet.
 >
+[Redacted 2026-12-23: device MAC addresses in this capture were replaced with RFC 7042 documentation addresses (00:00:5e:00:53:xx, or 02:00:5e:00:53:xx where the original was locally administered). Nothing else changed.]

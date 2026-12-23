@@ -9,7 +9,7 @@ describe the original commit-only image and its procedure.
 The [2026-11-10 Pi capture](../proofs/pi5-external-sae-request-verified-2026-11-10.txt)
 passes station initialization, the exact-target external-SAE request,
 interface DOWN and security/event-mask restoration. Jack's was on channel 11,
-BSSID 92:b1:03:f4:e3:38. The driver always selects these from the current scan.
+BSSID 02:00:5e:00:53:0a. The driver always selects these from the current scan.
 The capture also passes storage/page tests. It does not prove authentication.
 
 The next local image adds **`wifisaeprobe <SSID>`**. It accepts a hidden local

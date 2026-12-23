@@ -143,7 +143,7 @@ static void nvram_tests(const unsigned char mac[6])
     assert(brcm_nvram_pack(text, strlen(text), mac, out, sizeof(out), &n) == BLOCK_OK && !(n & 3));
     bool found = false;
     for (unsigned i = 0; i + 26 <= n - 4; ++i) {
-        if (!memcmp(out + i, "macaddr=2c:cf:67:f4:99:75", 26)) {
+        if (!memcmp(out + i, "macaddr=00:00:5e:00:53:01", 26)) {
             found = true;
             break;
         }
@@ -163,7 +163,7 @@ static void nvram_tests(const unsigned char mac[6])
 int main(void)
 {
     sha_tests();
-    const unsigned char mac[6] = {0x2c, 0xcf, 0x67, 0xf4, 0x99, 0x75};
+    const unsigned char mac[6] = {0x00, 0x00, 0x5e, 0x00, 0x53, 0x01};
     nvram_tests(mac);
     for (unsigned i = 0; i < 3; ++i) {
         char path[128];

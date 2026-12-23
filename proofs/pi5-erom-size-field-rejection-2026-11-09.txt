@@ -81,7 +81,7 @@ EROM[5]=0x0000000001000000
 Wi-Fi state: no FullMAC/firmware driver; scan/connect/IP unavailable.
 Firmware DT Wi-Fi node: /axi/mmc@1100000/wifi@1
 DT compatible: brcm,bcm4329-fmac
-Firmware-described MAC: 2c:cf:67:f4:99:75
+Firmware-described MAC: 00:00:5e:00:53:01
 Pi 5 platform plan: BCM43455-class FullMAC over separate SDIO host 0x1001100000.
 DT compatible brcm,bcm4329-fmac is a family binding, not a measured chip ID.
 Requested network security: WPA3-Personal (SAE + protected management frames).
@@ -147,3 +147,4 @@ USBSTS=0x0000000000000000 event_type=32 completion=1 pointer=0x00000000001b10c0
 USB read-only storage setup attempted; no disk writes.
 Reboot to restore firmware USB state and repeat this test.
 >
+[Redacted 2026-12-23: device MAC addresses in this capture were replaced with RFC 7042 documentation addresses (00:00:5e:00:53:xx, or 02:00:5e:00:53:xx where the original was locally administered). Nothing else changed.]

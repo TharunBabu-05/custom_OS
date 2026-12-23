@@ -14,7 +14,7 @@ describes the preceding revision and its original image/test procedure.
 The [earlier 2026-11-10 Pi capture](../proofs/pi5-station-mode-zero-2026-11-10.txt)
 reaches the new probe but reports **INFRA=0**, so the previous read-only
 station-mode guard stops before policy changes, UP or join. Storage reads pass;
-Jack's is now on channel 11, BSSID 92:b1:03:f4:e3:38, at -33 dBm. The target
+Jack's is now on channel 11, BSSID 02:00:5e:00:53:0a, at -33 dBm. The target
 comes from the current scan, so neither the channel nor BSSID is hardcoded.
 
 This revision adds normal station initialization. It reads AP and UP state

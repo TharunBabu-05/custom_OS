@@ -116,7 +116,7 @@ Version queries snapshot; preparation/scan have separate status. No association/
 > wificaps
 Wi-Fi capabilities: ok phase=5 discovery=verified
 Firmware cap: ap sta wme 802.11d 802.11h rm cqa cac dualband ampdu ampdu_tx ampdu_rx amsdurx radio_pwrsave btamp p2p proptxstatus mchan p2po anqpo vht-prop-rates dfrts txpwrcache stbc-tx stbc-rx-1ss epno pfnx wnm bsstrans mfp sae_ext fbt
-Firmware MAC: 2c:cf:67:f4:99:75
+Firmware MAC: 00:00:5e:00:53:01
 SAE advertised=no external_SAE advertised=yes
 PMF iovar replied=yes current_value=1 firmware_status=0x0000000000000000
 Firmware supplicant iovar unsupported current_value=0 firmware_status=0x00000000ffffffe9
@@ -137,20 +137,20 @@ Wi-Fi passive scan: ok phase=8 scan=complete
 escan_version=1 scan_ver_reply=0x0000000000000000 sync_id=0x0000000000004f53 firmware_status=0x0000000000000000 event_status=0 reason=0
 networks=3 events=7 duplicates=3 malformed=0 ignored=1 overflow=0 polls=386
 Interface DOWN acknowledged. Event mask restored and verified.
-2a:d3:11:b8:58:23 channel=1 band=2GHz RSSI=-89dBm security=RSN+PSK PMF=not-advertised SSID="OnePlus Nord CE 2 Lite 5G"
-76:fb:78:84:ff:83 channel=11 band=2GHz RSSI=-50dBm security=RSN+PSK+SAE PMF=capable SSID="Jack's"
-0e:36:23:6e:71:59 channel=11 band=2GHz RSSI=-86dBm security=RSN+PSK PMF=not-advertised SSID="Airtel_bala_9559"
+02:00:5e:00:53:18 channel=1 band=2GHz RSSI=-89dBm security=RSN+PSK PMF=not-advertised SSID="OnePlus Nord CE 2 Lite 5G"
+02:00:5e:00:53:06 channel=11 band=2GHz RSSI=-50dBm security=RSN+PSK+SAE PMF=capable SSID="Jack's"
+02:00:5e:00:53:03 channel=11 band=2GHz RSSI=-86dBm security=RSN+PSK PMF=not-advertised SSID="Airtel_bala_9559"
 Network advertisements only; not associated. WPA3 authentication and IP are unavailable.
 > wifitarget Jack's
 WPA3 target check: advertisement matches SAE/CCMP-128/BIP-CMAC-128 with PMF
-SSID="Jack's" BSSID=76:fb:78:84:ff:83 channel=11 band=2GHz
+SSID="Jack's" BSSID=02:00:5e:00:53:06 channel=11 band=2GHz
 RSN group=0x00000000000fac04 pairwise_CCMP128=1 SAE_AKM8=1 management=0x00000000000fac06
 AP PMF=capable; station policy=required.
 RSNXE=absent; SAE hunting-and-pecking will be selected (not WPA2).
 Cached advertisements only. No password accepted or packets sent; not authenticated or connected.
 > wifiassoc Jack's
 SAE method selected from scan: hunting-and-pecking (H2E not advertised); SAE-only, required PMF; no method retry or WPA2 fallback.
-One-shot association/EAPOL observation for "Jack's" BSSID=76:fb:78:84:ff:83. Verified SAE required, then firmware handoff/association/M1 observation and DOWN. No keys or IP.
+One-shot association/EAPOL observation for "Jack's" BSSID=02:00:5e:00:53:06. Verified SAE required, then firmware handoff/association/M1 observation and DOWN. No keys or IP.
 RNG200: ok phase=5 base=0x000000107d208000 configuration=inherited
 control=0x0000000000007fff status=0x0000000000020005 warmup_bits=183970202 discarded_words=16 consumed_words=80 conditioned_blocks=4
 PASS: hardware source supplied two distinct 64-byte conditioned samples; sample bytes erased.
@@ -196,7 +196,7 @@ Probe ended DOWN. Controlled port is not authorized: no EAPOL reply, key install
 Wi-Fi state: manual firmware/control bring-up; wifiscan is opt-in; connect/IP unavailable.
 Firmware DT Wi-Fi node: /axi/mmc@1100000/wifi@1
 DT compatible: brcm,bcm4329-fmac
-Firmware-described MAC: 2c:cf:67:f4:99:75
+Firmware-described MAC: 00:00:5e:00:53:01
 Pi 5 platform plan: BCM43455-class FullMAC over separate SDIO host 0x1001100000.
 DT compatible brcm,bcm4329-fmac is a family binding, not a measured chip ID.
 Requested network security: WPA3-Personal (SAE + protected management frames).
@@ -259,7 +259,7 @@ Firmware version: wl0: Aug 29 2023 01:47:08 version 7.45.265 (28bca26 CY) FWID 0
 Version queries snapshot; preparation/scan have separate status. No association/WPA3/IP.
 Wi-Fi capabilities: ok phase=5 discovery=verified
 Firmware cap: ap sta wme 802.11d 802.11h rm cqa cac dualband ampdu ampdu_tx ampdu_rx amsdurx radio_pwrsave btamp p2p proptxstatus mchan p2po anqpo vht-prop-rates dfrts txpwrcache stbc-tx stbc-rx-1ss epno pfnx wnm bsstrans mfp sae_ext fbt
-Firmware MAC: 2c:cf:67:f4:99:75
+Firmware MAC: 00:00:5e:00:53:01
 SAE advertised=no external_SAE advertised=yes
 PMF iovar replied=yes current_value=1 firmware_status=0x0000000000000000
 Firmware supplicant iovar unsupported current_value=0 firmware_status=0x00000000ffffffe9
@@ -275,9 +275,9 @@ Wi-Fi passive scan: ok phase=8 scan=complete
 escan_version=1 scan_ver_reply=0x0000000000000000 sync_id=0x0000000000004f53 firmware_status=0x0000000000000000 event_status=0 reason=0
 networks=3 events=7 duplicates=3 malformed=0 ignored=1 overflow=0 polls=386
 Interface DOWN acknowledged. Event mask restored and verified.
-2a:d3:11:b8:58:23 channel=1 band=2GHz RSSI=-89dBm security=RSN+PSK PMF=not-advertised SSID="OnePlus Nord CE 2 Lite 5G"
-76:fb:78:84:ff:83 channel=11 band=2GHz RSSI=-50dBm security=RSN+PSK+SAE PMF=capable SSID="Jack's"
-0e:36:23:6e:71:59 channel=11 band=2GHz RSSI=-86dBm security=RSN+PSK PMF=not-advertised SSID="Airtel_bala_9559"
+02:00:5e:00:53:18 channel=1 band=2GHz RSSI=-89dBm security=RSN+PSK PMF=not-advertised SSID="OnePlus Nord CE 2 Lite 5G"
+02:00:5e:00:53:06 channel=11 band=2GHz RSSI=-50dBm security=RSN+PSK+SAE PMF=capable SSID="Jack's"
+02:00:5e:00:53:03 channel=11 band=2GHz RSSI=-86dBm security=RSN+PSK PMF=not-advertised SSID="Airtel_bala_9559"
 Network advertisements only; not associated. WPA3 authentication and IP are unavailable.
 Association/EAPOL probe: unsupported authentication format/state phase=5
 SAE method=hunting-and-pecking (commit status 0)
@@ -319,3 +319,4 @@ PASS: four distinct pages written/read/freed; counters restored.
 > uptime
 uptime_seconds=173
 >
+[Redacted 2026-12-23: device MAC addresses in this capture were replaced with RFC 7042 documentation addresses (00:00:5e:00:53:xx, or 02:00:5e:00:53:xx where the original was locally administered). Nothing else changed.]

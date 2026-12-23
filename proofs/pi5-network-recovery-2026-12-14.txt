@@ -199,7 +199,7 @@ ACK address=172.25.97.100 server=172.25.97.11 lease_seconds=3599
 mask=255.255.255.0 gateway=172.25.97.11 DNS=172.25.97.11
 Gateway probe: ok phase=6
 ARP checks: probes=3 announcements=2 conflict=not-observed temporary_IP_used=yes active_now=yes
-Gateway ARP requests=1 learned=yes MAC=5a:7a:a1:74:51:f3 changed=no
+Gateway ARP requests=1 learned=yes MAC=02:00:5e:00:53:16 changed=no
 ICMP target 172.25.97.11 sent=3 reply_mask=0x0000000000000007
 echo sequence=1 observed_latency_ms=26 (includes polling/I/O)
 echo sequence=2 observed_latency_ms=23 (includes polling/I/O)
@@ -333,7 +333,7 @@ Ethernet state=up Mbps=100 losses=0 recoveries=0 speed_changes=0 dma=0 phy=0
 >
 > netinfo
 Reconnect state=online attempts=0 restored=0 lease_recoveries=0 peer_loss=not-observed
-Wi-Fi peer=5a:7a:a1:74:51:f3 channel=1 join_phase=8
+Wi-Fi peer=02:00:5e:00:53:16 channel=1 join_phase=8
 First M4 before TX key installation=yes (SDIO ordering only, not air ACK)
 Controlled port: ok phase=4 AUTHORIZE_SET=acknowledged readback=verified firmware_status=0x0000000000000000 deferrals=0
 SCB before valid=yes version=4 bytes=200 flags=0x000000000000e01a authenticated=yes associated=yes authorized=no
@@ -351,7 +351,7 @@ ACK address=172.25.97.100 server=172.25.97.11 lease_seconds=3599
 mask=255.255.255.0 gateway=172.25.97.11 DNS=172.25.97.11
 Gateway probe: ok phase=6
 ARP checks: probes=3 announcements=2 conflict=not-observed temporary_IP_used=yes active_now=yes
-Gateway ARP requests=1 learned=yes MAC=5a:7a:a1:74:51:f3 changed=no
+Gateway ARP requests=1 learned=yes MAC=02:00:5e:00:53:16 changed=no
 ICMP target 172.25.97.11 sent=3 reply_mask=0x0000000000000007
 echo sequence=1 observed_latency_ms=26 (includes polling/I/O)
 echo sequence=2 observed_latency_ms=48 (includes polling/I/O)
@@ -416,3 +416,4 @@ IPv4 route interface=ethernet source=192.0.2.2 next_hop=192.0.2.1 generation=8
 30.6s xid=27c6665e DISCOVER -> OFFER
 30.6s xid=27c6665e REQUEST -> ACK
 65.7s xid=c255f1a4 RENEW -> ACK
+[Redacted 2026-12-23: device MAC addresses in this capture were replaced with RFC 7042 documentation addresses (00:00:5e:00:53:xx, or 02:00:5e:00:53:xx where the original was locally administered). Nothing else changed.]

@@ -145,7 +145,7 @@ Version queries snapshot; preparation/scan have separate status. No association/
 > wificaps
 Wi-Fi capabilities: ok phase=5 discovery=verified
 Firmware cap: ap sta wme 802.11d 802.11h rm cqa cac dualband ampdu ampdu_tx ampdu_rx amsdurx radio_pwrsave btamp p2p proptxstatus mchan p2po anqpo vht-prop-rates dfrts txpwrcache stbc-tx stbc-rx-1ss epno pfnx wnm bsstrans mfp sae_ext fbt
-Firmware MAC: 2c:cf:67:f4:99:75
+Firmware MAC: 00:00:5e:00:53:01
 SAE advertised=no external_SAE advertised=yes
 PMF iovar replied=yes current_value=1 firmware_status=0x0000000000000000
 Firmware supplicant iovar unsupported current_value=0 firmware_status=0x00000000ffffffe9
@@ -166,17 +166,17 @@ Wi-Fi passive scan: ok phase=8 scan=complete
 escan_version=1 scan_ver_reply=0x0000000000000000 sync_id=0x0000000000004f53 firmware_status=0x0000000000000000 event_status=0 reason=0
 networks=5 events=11 duplicates=5 malformed=0 ignored=1 overflow=0 polls=380
 Interface DOWN acknowledged. Event mask restored and verified.
-fe:bf:77:56:a2:52 channel=1 band=2GHz RSSI=-89dBm security=RSN+PSK PMF=not-advertised SSID="AirFiber-BPShomes"
-e6:49:0c:b1:bc:23 channel=6 band=2GHz RSSI=-28dBm security=RSN+SAE PMF=required SSID="Jack's"
-c6:fa:66:5e:a2:d9 channel=6 band=2GHz RSSI=-89dBm security=RSN+PSK PMF=not-advertised SSID="AirFiber"
-4e:43:20:9e:ad:d4 channel=10 band=2GHz RSSI=-88dBm security=RSN+PSK PMF=not-advertised SSID="Heyyy<3"
-be:55:db:ae:a9:fe channel=11 band=2GHz RSSI=-85dBm security=RSN+PSK PMF=not-advertised SSID="Navin AirFiber"
+02:00:5e:00:53:10 channel=1 band=2GHz RSSI=-89dBm security=RSN+PSK PMF=not-advertised SSID="AirFiber-BPShomes"
+02:00:5e:00:53:04 channel=6 band=2GHz RSSI=-28dBm security=RSN+SAE PMF=required SSID="Jack's"
+02:00:5e:00:53:1b channel=6 band=2GHz RSSI=-89dBm security=RSN+PSK PMF=not-advertised SSID="AirFiber"
+02:00:5e:00:53:19 channel=10 band=2GHz RSSI=-88dBm security=RSN+PSK PMF=not-advertised SSID="Heyyy<3"
+02:00:5e:00:53:02 channel=11 band=2GHz RSSI=-85dBm security=RSN+PSK PMF=not-advertised SSID="Navin AirFiber"
 Network advertisements only; not associated. WPA3 authentication and IP are unavailable.
 > wifiinfo
 Wi-Fi state: manual firmware/control bring-up; wifiscan is opt-in; connect/IP unavailable.
 Firmware DT Wi-Fi node: /axi/mmc@1100000/wifi@1
 DT compatible: brcm,bcm4329-fmac
-Firmware-described MAC: 2c:cf:67:f4:99:75
+Firmware-described MAC: 00:00:5e:00:53:01
 Pi 5 platform plan: BCM43455-class FullMAC over separate SDIO host 0x1001100000.
 DT compatible brcm,bcm4329-fmac is a family binding, not a measured chip ID.
 Requested network security: WPA3-Personal (SAE + protected management frames).
@@ -230,7 +230,7 @@ Firmware version: wl0: Aug 29 2023 01:47:08 version 7.45.265 (28bca26 CY) FWID 0
 Version queries snapshot; preparation/scan have separate status. No association/WPA3/IP.
 Wi-Fi capabilities: ok phase=5 discovery=verified
 Firmware cap: ap sta wme 802.11d 802.11h rm cqa cac dualband ampdu ampdu_tx ampdu_rx amsdurx radio_pwrsave btamp p2p proptxstatus mchan p2po anqpo vht-prop-rates dfrts txpwrcache stbc-tx stbc-rx-1ss epno pfnx wnm bsstrans mfp sae_ext fbt
-Firmware MAC: 2c:cf:67:f4:99:75
+Firmware MAC: 00:00:5e:00:53:01
 SAE advertised=no external_SAE advertised=yes
 PMF iovar replied=yes current_value=1 firmware_status=0x0000000000000000
 Firmware supplicant iovar unsupported current_value=0 firmware_status=0x00000000ffffffe9
@@ -246,11 +246,11 @@ Wi-Fi passive scan: ok phase=8 scan=complete
 escan_version=1 scan_ver_reply=0x0000000000000000 sync_id=0x0000000000004f53 firmware_status=0x0000000000000000 event_status=0 reason=0
 networks=5 events=11 duplicates=5 malformed=0 ignored=1 overflow=0 polls=380
 Interface DOWN acknowledged. Event mask restored and verified.
-fe:bf:77:56:a2:52 channel=1 band=2GHz RSSI=-89dBm security=RSN+PSK PMF=not-advertised SSID="AirFiber-BPShomes"
-e6:49:0c:b1:bc:23 channel=6 band=2GHz RSSI=-28dBm security=RSN+SAE PMF=required SSID="Jack's"
-c6:fa:66:5e:a2:d9 channel=6 band=2GHz RSSI=-89dBm security=RSN+PSK PMF=not-advertised SSID="AirFiber"
-4e:43:20:9e:ad:d4 channel=10 band=2GHz RSSI=-88dBm security=RSN+PSK PMF=not-advertised SSID="Heyyy<3"
-be:55:db:ae:a9:fe channel=11 band=2GHz RSSI=-85dBm security=RSN+PSK PMF=not-advertised SSID="Navin AirFiber"
+02:00:5e:00:53:10 channel=1 band=2GHz RSSI=-89dBm security=RSN+PSK PMF=not-advertised SSID="AirFiber-BPShomes"
+02:00:5e:00:53:04 channel=6 band=2GHz RSSI=-28dBm security=RSN+SAE PMF=required SSID="Jack's"
+02:00:5e:00:53:1b channel=6 band=2GHz RSSI=-89dBm security=RSN+PSK PMF=not-advertised SSID="AirFiber"
+02:00:5e:00:53:19 channel=10 band=2GHz RSSI=-88dBm security=RSN+PSK PMF=not-advertised SSID="Heyyy<3"
+02:00:5e:00:53:02 channel=11 band=2GHz RSSI=-85dBm security=RSN+PSK PMF=not-advertised SSID="Navin AirFiber"
 Network advertisements only; not associated. WPA3 authentication and IP are unavailable.
 Next stages: verify passive scan/events, then host authentication,
 SAE/PMF authentication, IP/DHCP/DNS; no network connection yet.
@@ -261,3 +261,4 @@ PASS: four distinct pages written/read/freed; counters restored.
 > uptime
 uptime_seconds=303
 >
+[Redacted 2026-12-23: device MAC addresses in this capture were replaced with RFC 7042 documentation addresses (00:00:5e:00:53:xx, or 02:00:5e:00:53:xx where the original was locally administered). Nothing else changed.]
