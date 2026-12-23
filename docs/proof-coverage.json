@@ -25,7 +25,7 @@
     },
     "Automatic trial health gate": {
       "maturity": "works",
-      "source_sha256": "bad1029db0234fa13924a87ff4e99a90d6c08fed089618b7d2d288d068593bb1",
+      "source_sha256": "d0dccb527810821cfba5de59dc17ba430b8d400752f7a57c7da985f924b84fa7",
       "physical_captures": 1,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-automatic-trial-health-2026-12-12.txt",
@@ -56,7 +56,7 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "e287e6673f94b003a8a5b019df8d6ce5d325fa3c3cd2e320a6278486b4e59814",
+      "source_sha256": "9cedc0f71589f1dcdcefa33264fd109b3819b586a9c52a0e03c4ece233de1a80",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -67,7 +67,7 @@
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "2848c428de68cd770df66b7d2509325901ca1adc6bd6445d1cbad306fb95b136",
+      "source_sha256": "c859534f7b9b1e954914fb9da6cf488195ed6065d470dde3ff26393e9f96a1b1",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "6dee62294595943f4de5c5f7cbd586a925fa45adfdfe05a8daa4eeac59d71379",
+      "source_sha256": "df6c7b34f629d98381ae425a1524c177897528f55acaa909b8d2bc99248b339f",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,7 +89,7 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "8a82bd45941ce50ac49a6bebac72e8382f5996a705b414b1d2eac28fe8d8f439",
+      "source_sha256": "14cfab1ff32bc7c88cfadc1d4951af859713fe35b49498845da4ef8f2a8e8034",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -221,7 +221,7 @@
     },
     "QEMU desktop and audio": {
       "maturity": "works",
-      "source_sha256": "4fb869db81eff54f55c92163350cd44c935b2f016364f62c631a1ad1c9141dd4",
+      "source_sha256": "f3f2d2bac775cfdcd598cb792b0e952201b32e47e556c77121ba15efca44ae81",
       "physical_captures": 0,
       "documentation_links": 2,
       "last_capture": null,
@@ -231,7 +231,7 @@
     },
     "Pi 5 HDMI desktop and audio": {
       "maturity": "unproven",
-      "source_sha256": "0d8ec0fa2ee98be8e53309cac7ce8c53cd61bf0924453c3584bc8cf610232f5e",
+      "source_sha256": "d0d39a1c780a8699ba431e8a95b209f278d2be0b4f0f341c017b2999c5a720de",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -308,7 +308,7 @@
     },
     "Measured boot and integrity": {
       "maturity": "partial",
-      "source_sha256": "eee0ddebb96d659bfebfb30923a76ac519ba5718bf22d13d78d73e00d6a0b21a",
+      "source_sha256": "750d061ac823f7af4ebae109eea4a935ba2fcccf523f62f150f134e5029f1ff8",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-slot-b-cold-boot-2026-12-12.txt",
@@ -319,7 +319,7 @@
     },
     "Diagnostics and build verification": {
       "maturity": "works",
-      "source_sha256": "11399ad1a665b09d7d53251442079fe8db2c5426831fcc3c29b38450219ce6ed",
+      "source_sha256": "916efa800a6736b80c85f684134d90bfc8f6bdb7257204360383cbac255f876e",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

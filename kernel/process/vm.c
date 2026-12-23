@@ -829,7 +829,7 @@ const struct vm_region *proc_vm_demand_at(const struct process *p,uint64_t addre
     if (address<USER_VM_BASE) { return NULL; }
     uint64_t index=(address-USER_VM_BASE)/(USER_VM_REGION_PAGES*4096);
     if (index>=USER_VM_REGIONS) { return NULL; }
-    const struct vm_region *r=&proc_regions[index];
+    const struct vm_region *r=&proc_regions[nospec_index(index,USER_VM_REGIONS)];
     return r->demand && r->creator==p->owner && address-proc_region_address(r)<(uint64_t)r->pages*PAGE_SIZE ? r : NULL;
 }
 
@@ -1133,7 +1133,7 @@ int64_t proc_general_vm_call(struct process *p,const struct exception_frame *f)
         if (flags&UOS_MAP_NUMBERED) {
             if (flags&UOS_MAP_ANON) { return UOS_ERROR; }
             if (handle>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
-            handle=proc_descriptor_file(p,p->numbered[handle],&owner);
+            handle=proc_descriptor_file(p,p->numbered[nospec_index(handle,UOS_NUMBERED_FD_MAX)],&owner);
             if (!handle) { return UOS_EBADF; }
             flags&=~(uint64_t)UOS_MAP_NUMBERED;
         }

@@ -7,6 +7,9 @@
 - [0003 OurFS v7 journal and reflink ordering](adr/0003-ourfs-journal.md)
 - [0004 Static and dynamic ELF loading](adr/0004-elf-loading.md)
 - [0005 Release archive policy](adr/0005-release-archives.md)
+- [0006 Kernel concurrency in stages](adr/0006-kernel-concurrency.md)
+- [0007 One portable process core](adr/0007-portable-kernel.md)
+- [0008 Untrusted formats and test fixtures out of EL1](adr/0008-el1-attack-surface.md)
 
 Current status (2026-11-28): the staged milestones below are complete through
 the multicore user-space stage. The tested Pi 5 boots from USB into an EL0

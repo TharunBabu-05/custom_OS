@@ -1,4 +1,5 @@
-/* Common non-nesting EL1 exception/IRQ frame; offsets match exception.h. */
+/* Common non-nesting EL1 exception/IRQ frame; offsets match exception.h.
+ * Exceptions from EL0 clear branch history first (see speculation.c). */
 .section .text.vectors, "ax"
 .balign 2048
 .global exception_vectors
@@ -44,6 +45,22 @@ exception_vectors:
     stp x28, x29, [sp, #224]
     str x30, [sp, #240]
     str x0, [sp, #280]
+    /* Spectre-BHB: for exceptions from EL0 (slots 8-15) on affected cores,
+     * overwrite the branch history before any indirect branch with Arm's
+     * loop sequence. speculation_init() sets the count; 0 skips it.
+     * x0 and x1 are saved above and reloaded below. */
+    cmp x0, #8
+    b.lo .Lbhb_done
+    adrp x1, exception_bhb_loops
+    ldr w1, [x1, :lo12:exception_bhb_loops]
+    cbz w1, .Lbhb_done
+.Lbhb_loop:
+    b . + 4
+    subs w1, w1, #1
+    b.ne .Lbhb_loop
+    dsb nsh
+    isb
+.Lbhb_done:
     mrs x0, elr_el1
     mrs x1, spsr_el1
     stp x0, x1, [sp, #248]

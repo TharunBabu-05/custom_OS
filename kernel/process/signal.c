@@ -122,6 +122,7 @@ int64_t proc_configure_signal(struct process *p,const struct exception_frame *f)
     unsigned signal=(unsigned)f->x[0];
     uint64_t updated=f->x[1],previous=f->x[2];
     if (f->x[3]>UOS_SIG_EXTENDED || f->x[0]!=signal || !process_signal(signal)) { return UOS_ERROR; }
+    signal=(unsigned)nospec_index(signal,UOS_SIGWINCH+1);
     size_t bytes=f->x[3] ? sizeof(struct uos_sigaction_ex) : sizeof(struct uos_sigaction);
     if ((updated && !proc_user_range(p,updated,bytes,false)) ||
         (previous && !proc_user_range(p,previous,bytes,true))) { return UOS_EFAULT; }

@@ -53,6 +53,10 @@ def fixtures():
     scan = b"".join(b"\0"+b"".join(map(bytes, row)) for row in rows)
     (OUT / "QTESTIMG.BIN").write_bytes(png(64,48,8,6,scan))
     (OUT / "QTESTBMP.BIN").write_bytes(bmp(64,48,rows,True))
+    # Wallpaper fixture small enough that its raw conversion (16 + 32*16*4
+    # bytes) fits a 4 KiB RAMFS file in /tmp; same red/green halves.
+    small = [[colors[x//16] for x in range(32)] for _ in range(16)]
+    (OUT / "QTESTWAL.BIN").write_bytes(png(32,16,8,6,b"".join(b"\0"+b"".join(map(bytes, row)) for row in small)))
     return colors
 
 class Info(ctypes.Structure):

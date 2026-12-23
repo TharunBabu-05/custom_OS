@@ -56,7 +56,8 @@ static int64_t restrict_syscalls(struct process *p,uint64_t address,uint64_t byt
 
 unsigned proc_syscall_rule(const uint8_t *rules,const struct exception_frame *f)
 {
-    return rules && f->vector==8 && f->esr==UINT64_C(0x56000000) && f->x[8]<=UOS_SYS_LAST ? rules[f->x[8]] : 0;
+    return rules && f->vector==8 && f->esr==UINT64_C(0x56000000) && f->x[8]<=UOS_SYS_LAST ?
+        rules[nospec_index(f->x[8],(uint64_t)UOS_SYS_LAST+1)] : 0;
 }
 
 static void account_environment(struct process *p)

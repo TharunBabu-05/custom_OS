@@ -6,7 +6,7 @@
 #include "process.h"
 #include "vfs.h"
 #include "heap.h"
-#include "image_decode.h"
+#include "image_raw.h"
 #include "xhci_test.h"
 #include "desktop_canvas.h"
 #include "desktop_clipboard.h"
@@ -146,7 +146,7 @@ static unsigned canvas_p95(void)
     return samples ? sorted[(samples*95+99)/100-1] : 0;
 }
 static fb_cell resize_cells[COLS*ROWS];
-struct preview { uint32_t *pixels;struct image_info info; };
+struct preview { uint32_t *pixels;struct { uint32_t width,height; } info; };
 static struct preview wallpaper;
 static struct {
     bool open,listing,more,bad_path,searching,query_focus,search_error;
@@ -257,24 +257,29 @@ static void control_title(int x,int y,const char *text)
     title(x+control_shift(),y,text);
 }
 
+/* The kernel reads only the fixed raw format (image_raw.h). PNG and BMP are
+ * decoded in user space by "imgview -raw OUT FILE". */
 static bool read_image(const char *path,struct preview *view)
 {
-    uint32_t bytes;
-    if (vfs_file_size(path,&bytes)!=FS_OK || !bytes || bytes>4*1024*1024) { return false; }
-    void *input=kmalloc(bytes);
-    struct image_info info;
-    size_t count;
-    uint32_t *pixels=NULL;
-    void *work=NULL;
-    bool ok=input && vfs_read(path,0,input,bytes,&count)==FS_OK && count==bytes && image_probe(input,bytes,&info);
-    if (ok) {
-        size_t n=(size_t)info.width*info.height;
-        pixels=kmalloc(n*sizeof(*pixels));work=info.scratch ? kmalloc(info.scratch) : NULL;
-        ok=pixels && (!info.scratch || work) && image_decode(input,bytes,pixels,n,work,info.scratch);
-    }
-    (void)kfree(input);(void)kfree(work);
+    uint32_t bytes,width,height;
+    unsigned char header[IMAGE_RAW_HEADER];
+    size_t count=0;
+    if (vfs_file_size(path,&bytes)!=FS_OK || bytes<IMAGE_RAW_HEADER ||
+        vfs_read(path,0,header,sizeof(header),&count)!=FS_OK || count!=sizeof(header) ||
+        !image_raw_header(header,bytes,&width,&height)) { return false; }
+    size_t n=(size_t)width*height;
+    uint32_t *pixels=kmalloc(n*sizeof(*pixels));
+    bool ok=pixels && vfs_read(path,IMAGE_RAW_HEADER,pixels,n*sizeof(*pixels),&count)==FS_OK &&
+        count==n*sizeof(*pixels);
     if (!ok) { (void)kfree(pixels);return false; }
-    (void)kfree(view->pixels);*view=(struct preview){pixels,info};return true;
+    (void)kfree(view->pixels);*view=(struct preview){pixels,{width,height}};return true;
+}
+
+static bool encoded_image(const char *path)
+{
+    unsigned char magic[8];size_t count=0;
+    if (vfs_read(path,0,magic,sizeof(magic),&count)!=FS_OK || count<2) { return false; }
+    return (magic[0]=='B' && magic[1]=='M') || (count==8 && magic[0]==0x89 && magic[1]=='P' && magic[2]=='N' && magic[3]=='G');
 }
 
 static void picture(const struct preview *view,int x,int y,unsigned w,unsigned h)
@@ -419,7 +424,9 @@ static bool browser_open_path(const char *name)
         browser.query[0]=browser.previous_selection[0]=0;
         memcpy(browser.selected,path,text_length(path)+1);
         if (!read_image(path,&browser.image)) {
-            if (vfs_read(path,0,browser.text,sizeof(browser.text)-1,&bytes)==FS_OK) { browser.text[bytes]=0; }
+            static const char hint[]="PNG/BMP image: convert with imgview -raw OUT FILE";
+            if (encoded_image(path)) { memcpy(browser.text,hint,sizeof(hint)); }
+            else if (vfs_read(path,0,browser.text,sizeof(browser.text)-1,&bytes)==FS_OK) { browser.text[bytes]=0; }
             else { memcpy(browser.text,"Preview unavailable",20); }
         }
     }

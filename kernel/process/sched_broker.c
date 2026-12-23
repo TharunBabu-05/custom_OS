@@ -810,8 +810,8 @@ static unsigned slice_pipe_syscall(struct smp_user_slice *slice,struct exception
     default:return 0;
     }
     if (!p->pipe_stage || slot>=UOS_NUMBERED_FD_MAX ||
-        p->numbered[slot].kind!=(reading ? FD_INPUT : FD_OUTPUT)) { return 0; }
-    struct byte_pipe *ring=proc_descriptor_pipe(p,p->numbered[slot].kind);
+        p->numbered[nospec_index(slot,UOS_NUMBERED_FD_MAX)].kind!=(reading ? FD_INPUT : FD_OUTPUT)) { return 0; }
+    struct byte_pipe *ring=proc_descriptor_pipe(p,p->numbered[nospec_index(slot,UOS_NUMBERED_FD_MAX)].kind);
     if (!ring) { return 0; }
 
     unsigned char buffer[512];
@@ -858,7 +858,7 @@ static unsigned slice_socket_syscall(struct smp_user_slice *slice,struct excepti
     uint64_t address=legacy ? f->x[0] : f->x[2],bytes=legacy ? f->x[1] : f->x[3];
     if (!p || proc_poll_tables || (!legacy && (f->x[8]!=UOS_SYS_NUMBERED_FD ||
         (!reading && f->x[0]!=UOS_NFD_WRITE))) || slot>=UOS_NUMBERED_FD_MAX) { return 0; }
-    struct numbered_fd fd=p->numbered[slot];
+    struct numbered_fd fd=p->numbered[nospec_index(slot,UOS_NUMBERED_FD_MAX)];
     if (fd.kind==FD_LOCAL) {
         unsigned char data[UOS_LOCAL_MSG_MAX];
         if ((legacy && (!slice->process || (!reading && p->slot>=SERVICE_SLOT_BASE))) ||
@@ -959,9 +959,9 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice,struct exception
     bool numbered_write=call==UOS_SYS_NUMBERED_FD && f->x[0]==UOS_NFD_WRITE;
     if (numbered_write) {
         uint64_t slot=f->x[1];
-        if (slot>=UOS_NUMBERED_FD_MAX || p->numbered[slot].kind!=FD_FILE ||
-            (p->numbered[slot].flags&NUMBERED_NO_WRITE)) { return 0; }
-        token=proc_descriptor_file(p,p->numbered[slot],&owner);
+        if (slot>=UOS_NUMBERED_FD_MAX || p->numbered[nospec_index(slot,UOS_NUMBERED_FD_MAX)].kind!=FD_FILE ||
+            (p->numbered[nospec_index(slot,UOS_NUMBERED_FD_MAX)].flags&NUMBERED_NO_WRITE)) { return 0; }
+        token=proc_descriptor_file(p,p->numbered[nospec_index(slot,UOS_NUMBERED_FD_MAX)],&owner);
         address=f->x[2];bytes=f->x[3];
     }
     if (numbered_write || call==UOS_SYS_WRITE_FILE || call==UOS_SYS_PWRITE) {
@@ -981,8 +981,8 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice,struct exception
         bool no_write=false;
         if (numbered_stat) {
             uint64_t slot=f->x[1];
-            if (slot>=UOS_NUMBERED_FD_MAX || p->numbered[slot].kind!=FD_FILE || f->x[3]) { goto brokered; }
-            struct numbered_fd fd=p->numbered[slot];
+            if (slot>=UOS_NUMBERED_FD_MAX || p->numbered[nospec_index(slot,UOS_NUMBERED_FD_MAX)].kind!=FD_FILE || f->x[3]) { goto brokered; }
+            struct numbered_fd fd=p->numbered[nospec_index(slot,UOS_NUMBERED_FD_MAX)];
             token=proc_descriptor_file(p,fd,&owner);address=f->x[2];
             no_write=(fd.flags&NUMBERED_NO_WRITE)!=0;
         }
@@ -1000,7 +1000,7 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice,struct exception
         if (!legacy && f->x[0]!=UOS_NFD_READ) { return 0; }
         uint64_t slot=legacy ? 0 : f->x[1];
         if (slot>=UOS_NUMBERED_FD_MAX) { goto brokered; }
-        struct numbered_fd fd=p->numbered[slot];
+        struct numbered_fd fd=p->numbered[nospec_index(slot,UOS_NUMBERED_FD_MAX)];
         if (fd.kind!=FD_FILE && fd.kind!=FD_INPUT) { goto brokered; }
         if (proc_descriptor_pipe(p,fd.kind)) { return 0; }
         token=proc_descriptor_file(p,fd,&owner);

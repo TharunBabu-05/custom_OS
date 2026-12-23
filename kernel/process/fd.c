@@ -257,7 +257,7 @@ static unsigned stream_fd_ready(struct process *p,struct numbered_fd fd,uint64_t
 unsigned proc_numbered_ready(struct process *space,unsigned slot,uint64_t now)
 {
     if (slot>=UOS_NUMBERED_FD_MAX) { return UOS_EVENT_ERROR; }
-    struct numbered_fd fd=space->numbered[slot];
+    struct numbered_fd fd=space->numbered[nospec_index(slot,UOS_NUMBERED_FD_MAX)];
     const struct descriptor_ops *ops=&fd_ops[fd.kind];
     return ops->ready ? ops->ready(space,fd,now) : UOS_EVENT_ERROR;
 }
@@ -493,7 +493,9 @@ int64_t proc_numbered_control(struct process *p,const struct exception_frame *f)
         operation==UOS_NFD_SOCKET || operation==UOS_NFD_ACCEPT || operation==UOS_NFD_TCP_LISTEN_CONFIG) {
         return numbered_object_open(p,operation,slot,arg,flags);
     }
-    if (slot>=UOS_NUMBERED_FD_MAX || !p->numbered[slot].kind) { return UOS_EBADF; }
+    if (slot>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
+    slot=nospec_index(slot,UOS_NUMBERED_FD_MAX);
+    if (!p->numbered[slot].kind) { return UOS_EBADF; }
     struct numbered_fd fd=p->numbered[slot];
     if (operation==UOS_NFD_FSTAT) {
         uint64_t owner,handle=proc_descriptor_file(p,fd,&owner);
@@ -594,7 +596,9 @@ int64_t proc_numbered_control(struct process *p,const struct exception_frame *f)
             proc_user_copy(p,flags,&io,sizeof(io),false);
             uint64_t source_slot=io.a;
             if (io.op==HV_LOAD_SEGMENT) {
-                if (source_slot>=UOS_NUMBERED_FD_MAX || p->numbered[source_slot].kind!=FD_FILE) { return UOS_EBADF; }
+                if (source_slot>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
+                source_slot=nospec_index(source_slot,UOS_NUMBERED_FD_MAX);
+                if (p->numbered[source_slot].kind!=FD_FILE) { return UOS_EBADF; }
                 io.a=p->numbered[source_slot].token;
             }
             enum fs_result r=kfile_ioctl(proc_numbered_owner(p->owner),fd.token,(unsigned)arg,&io,sizeof(io));
@@ -891,6 +895,7 @@ int64_t proc_descriptor_transfer(struct process *p,uint64_t slot,uint64_t addres
                                    bool reading,bool legacy)
 {
     if (slot>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
+    slot=nospec_index(slot,UOS_NUMBERED_FD_MAX);
     const struct process *space=proc_address_space(p);
     struct numbered_fd fd=space->numbered[slot];
     size_t limit=fd.kind==FD_WATCH ? sizeof(struct uos_fs_event) : sizeof(p->pipe_buffer);

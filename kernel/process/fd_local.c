@@ -44,7 +44,7 @@ int64_t process_send_file(uint64_t socket,struct local_packet *reply,uint64_t ow
 static int64_t export_descriptor(struct process *p,struct descriptor_control *control,struct uos_local_right input)
 {
     if (input.fd<0 || input.fd>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
-    struct numbered_fd fd=p->numbered[input.fd];
+    struct numbered_fd fd=p->numbered[nospec_index((uint64_t)input.fd,UOS_NUMBERED_FD_MAX)];
     uint64_t owner,file=proc_descriptor_file(p,fd,&owner);
     unsigned rights=input.rights;
     if (file) {

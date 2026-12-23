@@ -52,8 +52,9 @@ static unsigned event_ready(struct process *p,const struct uos_event *event,uint
 
 bool proc_waited_fd_closed(struct process *p,uint64_t slot)
 {
-    return slot<UOS_NUMBERED_FD_MAX &&
-        p->wait_fd_generation[slot]!=proc_address_space(p)->fd_generation[slot];
+    if (slot>=UOS_NUMBERED_FD_MAX) { return false; }
+    slot=nospec_index(slot,UOS_NUMBERED_FD_MAX);
+    return p->wait_fd_generation[slot]!=proc_address_space(p)->fd_generation[slot];
 }
 
 void proc_remember_wait_fds(struct process *p)
@@ -118,6 +119,7 @@ static int64_t poll_probe(struct process *p,struct uos_poll_fd *items,unsigned c
             if (waiting && proc_waited_fd_closed(p,slot)) { ready=UOS_EVENT_HANGUP|UOS_EVENT_ERROR; }
             else if ((item->flags&UOS_POLL_EDGE) && slot<UOS_NUMBERED_FD_MAX) {
                 struct poll_table *table=space->poll_table;
+                slot=(unsigned)nospec_index(slot,UOS_NUMBERED_FD_MAX);
                 poll_observe(table,slot,now);
                 const struct poll_watch *watch=&table->watches[slot];
                 if (!item->cursor) { ready=watch->ready; }
@@ -128,7 +130,7 @@ static int64_t poll_probe(struct process *p,struct uos_poll_fd *items,unsigned c
                 }
             } else { ready=proc_numbered_ready(space,slot,now); }
             if ((item->events&UOS_EVENT_INVALID) &&
-                (slot>=UOS_NUMBERED_FD_MAX || !space->numbered[slot].kind ||
+                (slot>=UOS_NUMBERED_FD_MAX || !space->numbered[nospec_index(slot,UOS_NUMBERED_FD_MAX)].kind ||
                  (waiting && proc_waited_fd_closed(p,slot)))) {
                 ready=UOS_EVENT_INVALID;
             }

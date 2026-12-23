@@ -2,7 +2,8 @@
 param([ValidateSet('check','virt','rpi5','rpi_zero2w','handoff-test')][string]$Target = 'check',
       [ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBuildFiles,[switch]$Rebuild,
       [ValidateSet('Gcc','Clang')][string]$Compiler='Gcc',[string]$ClangDirectory,
-      [switch]$DebugMemory,[string[]]$ExecPublicKey,[string[]]$PackageTrustPin)
+      [switch]$DebugMemory,[string[]]$ExecPublicKey,[string[]]$PackageTrustPin,
+      [ValidateSet('diagnostic','release')][string]$KernelProfile='diagnostic')
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/compact-symbols.ps1"
 . "$PSScriptRoot/reproducible.ps1"
@@ -115,6 +116,10 @@ try {
             $out=$out.Replace('build/','build/debug-memory/')
             $common+='-DOUROS_DEBUG_MEMORY'
         }
+        # The diagnostic profile (default) keeps known-answer self-test
+        # commands. The release profile builds into its own directory and
+        # leaves the self-test fixtures out of the kernel.
+        if ($KernelProfile -eq 'diagnostic') { $common+='-DOUROS_SELFTESTS' } else { $out="$out-release" }
         New-Item -ItemType Directory -Force -Path $out | Out-Null
         $keyFlags=@('-DOUROS_KERNEL_EXEC_VERIFY')
         if ($ExecPublicKey) {
@@ -154,7 +159,7 @@ try {
         $sources = @($entrySource,'arch/aarch64/interrupts/vectors.S','arch/aarch64/interrupts/test_context.S','arch/aarch64/interrupts/test_irq_context.S','arch/aarch64/interrupts/irq.c','kernel/interrupts/exception.c','kernel/interrupts/tick.c','kernel/interrupts/irq_work.c','drivers/irq/gic.c','drivers/irq/gic_dt.c','drivers/irq/bcm2836_irq.c','drivers/irq/irq_probe.c','arch/aarch64/mmu/control.S','arch/aarch64/mmu/runtime.c','kernel/memory/mmu_tables.c',
             $boardSource,'drivers/uart/pl011.c','drivers/timer/arch_timer.c','arch/aarch64/context/switch.S','arch/aarch64/context/fpsimd.S','arch/aarch64/context/test_switch.S','kernel/scheduler/policy.c','kernel/scheduler/tasks.c','kernel/scheduler/smp_lock.c','kernel/scheduler/deadline_queue.c','kernel/scheduler/run_queue.c','kernel/scheduler/cpu_idle.c','kernel/scheduler/edf.c','kernel/scheduler/futex_queue.c',
             'kernel/core/console.c','kernel/core/terminal.c','kernel/core/console_input.c','kernel/core/main.c','kernel/core/platform_boot.c','kernel/core/trust_time_commands.c','kernel/core/reboot.c','kernel/scheduler/network_worker.c','arch/aarch64/boot/reset.c','drivers/reset/reset_dt.c','lib/memory.c',
-            'arch/aarch64/boot/cpu_commands.c','kernel/core/cpu_topology.c','arch/aarch64/boot/secondary.S','arch/aarch64/boot/smp.c','kernel/memory/smp_memory.c',
+            'arch/aarch64/boot/cpu_commands.c','arch/aarch64/cpu/speculation.c','kernel/core/cpu_topology.c','arch/aarch64/boot/secondary.S','arch/aarch64/boot/smp.c','kernel/memory/smp_memory.c',
             'kernel/memory/map.c','kernel/memory/fdt_memory.c','kernel/memory/pages.c',
             'kernel/memory/boot_memory.c','kernel/memory/heap.c','kernel/memory/page_commands.c','kernel/memory/heap_commands.c','filesystem/ramfs.c','kernel/core/fs_commands.c',
             'drivers/storage/block.c','filesystem/fat32.c','drivers/storage/partition.c','filesystem/iso9660.c','kernel/core/iso_commands.c','filesystem/foreign_fs.c','kernel/core/foreign_commands.c','filesystem/persist.c','filesystem/data_extents.c','filesystem/ourfs_v7.c','filesystem/vfs.c','filesystem/fuse.c','filesystem/namespace.c','filesystem/kfile.c','kernel/core/file_commands.c','kernel/core/storage_commands.c','kernel/core/storage_cut.c','lib/compress.c',
@@ -185,7 +190,7 @@ try {
         $sources+=@('drivers/audio/media_audio.c','drivers/display/media_frame.c')
         $sources+=@('drivers/display/simple_framebuffer.c','drivers/display/framebuffer_terminal.c','kernel/core/framebuffer_commands.c')
         $sources+=@('drivers/display/qemu_desktop.c','drivers/display/desktop_control.c',
-            'drivers/display/desktop_clipboard.c','lib/image_decode.c','lib/ui.c','lib/vector_path.c')
+            'drivers/display/desktop_clipboard.c','lib/ui.c','lib/vector_path.c')
         $sources+=@('drivers/platform/pi5_health.c','drivers/platform/pi5_mailbox.c','kernel/core/platform_health_commands.c')
         $sources+=@('kernel/core/dt_resources.c','kernel/core/device_inventory.c')
         $sources+=@('kernel/core/resources.c','kernel/core/resource_report.c','kernel/core/device_binding.c','drivers/platform/dma_mapping.c')
@@ -193,6 +198,12 @@ try {
         $sources+=@('drivers/gpio/pl061.c','drivers/gpio/rp1_bus.c','drivers/reset/watchdog.c','drivers/uart/bt_hci.c','drivers/storage/nvme_core.c')
         if ($Target -eq 'rpi5') { $sources+=@('drivers/platform/rp1_probe.c','drivers/platform/rp1_dma_test.c','drivers/platform/rp1_msix.c','drivers/platform/rp1_eth.c','drivers/platform/rp1_eth_loop.c','network/ethernet_ipv4.c','network/ipv6.c','network/link_udp.c','network/dhcp6.c','drivers/platform/pi5_pcie.c') }
         if ($Target -ne 'rpi5') { $sources+='kernel/core/fdt.c' }
+        if ($KernelProfile -eq 'release') {
+            $selftests=@('lib/aes_selftest.c','lib/p256_selftest.c','lib/sae_session_selftest.c','lib/sae_h2e_selftest.c',
+                'lib/wpa_retry_selftest.c','lib/wpa_keys_selftest.c','lib/wpa_kde_selftest.c','network/dns_selftest.c',
+                'network/dhcp_selftest.c','network/netprobe_selftest.c','tests/udp_worker.c')
+            $sources=@($sources | Where-Object { $_ -notin $selftests })
+        }
         $objects = @()
         $compiled = 0
         foreach ($source in $sources) {

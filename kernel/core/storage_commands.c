@@ -743,6 +743,12 @@ bool storage_command(const char *line)
             "Data volume is read-only.\n" : "Data cache flushed.\n");
         if (r!=FS_OK) { console_write(ramfs_error(r));console_write("\n");if (vfs_data_failed()) { vfs_data_info();platform_storage_info(); } }return true;
     }
+#ifndef OUROS_SELFTESTS
+    if (same(line,"nettest") || same(line,"networktest routes") || same(line,"fdmodeltest") || same(line,"tcpmodeltest") ||
+        same(line,"tcpmodeltest slow") || same(line,"udpmodeltest")) {
+        console_write("Self-tests are not built into this release kernel.\n");return true;
+    }
+#else
     if (same(line,"nettest")) { console_write(dhcp_selftest() ? "PASS: Ethernet/IPv4/UDP/DHCP public packet fixtures; no network I/O.\n" : "FAIL: DHCP packet fixtures.\n");console_write(netprobe_selftest() ? "PASS: ARP/ICMP gateway public packet fixtures; no network I/O.\n" : "FAIL: ARP/ICMP packet fixtures.\n");console_write(dns_selftest() ? "PASS: DNS A query/compressed-answer public fixtures; no network I/O.\n" : "FAIL: DNS packet fixtures.\n");return true; }
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (same(line,"networktest routes")) {
@@ -766,6 +772,7 @@ bool storage_command(const char *line)
         console_write(udp_worker_test() ? "PASS: UDP worker and EL0 socket integration.\n" : "FAIL: UDP worker integration.\n");
         return true;
     }
+#endif
 #endif
     if (same(line,"networktest cleanup")) {
         console_write(network_worker_cleanup_test() ? "PASS: network DMA page released during EL0 with clean app teardown.\n" :

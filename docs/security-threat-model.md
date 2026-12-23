@@ -67,6 +67,24 @@ arithmetic on the key and nonce does not branch on secret values.
 known answers. This is a source-level property, not an independent
 side-channel audit of every compiler and CPU.
 
+## CPU speculation (AArch64)
+
+The monitor command `speculation` prints what the CPU reports and what the
+kernel enabled, for example on a Pi 5 or QEMU `cortex-a76`:
+`csv2=1 csv3=1 ssbs=1 dssbs=0 bhb_loop=24 v1=index-masking v3=not-affected`.
+
+| Variant | Handling |
+| --- | --- |
+| Spectre v1 (bounds check bypass) | User-supplied indexes into descriptor, signal, VM region and syscall filter tables are clamped with `nospec_index()` (`cmp`, `sbc`, `csdb`) after their bounds checks. |
+| Spectre v2 (branch target injection) | Relies on the core reporting `CSV2=1`, as the Cortex-A76 does. |
+| Spectre-BHB | Exceptions from EL0 run Arm's branch-history loop before any indirect branch: 24 iterations on A76/A77/N1, 32 on A78/X1-class cores, none on the unaffected A53/A55. |
+| Spectre v4 (speculative store bypass) | `SCTLR_EL1.DSSBS=0` clears `PSTATE.SSBS` on every exception into the kernel, and user state starts with `SSBS=0`. |
+| Meltdown (v3) | The kernel stays mapped (EL1-only) in user page tables. Safe on cores that report `CSV3=1` or are unaffected (A53, A76); the command warns on an affected core such as the A75. |
+
+[`scripts/test-speculation-qemu.py`](../scripts/test-speculation-qemu.py)
+checks the A76 and A53 cases in QEMU. The x86-64 and RV64 QEMU prototypes have
+no speculation mitigations.
+
 ## Not covered yet
 
 - Authentication for the kernel monitor on UART and keyboard.

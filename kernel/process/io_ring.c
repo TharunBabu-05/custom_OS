@@ -76,7 +76,7 @@ static int64_t ring_splice(struct process *p,const struct uos_io_submission *op)
 {
     if (op->handle>=UOS_NUMBERED_FD_MAX || op->file>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
     struct process *space=proc_address_space(p);
-    struct numbered_fd in=space->numbered[op->handle],out=space->numbered[op->file];
+    struct numbered_fd in=space->numbered[nospec_index(op->handle,UOS_NUMBERED_FD_MAX)],out=space->numbered[nospec_index(op->file,UOS_NUMBERED_FD_MAX)];
     bool from_pipe=(in.flags&NUMBERED_PIPE)!=0,to_pipe=(out.flags&NUMBERED_PIPE)!=0;
     if (from_pipe==to_pipe || (in.flags&NUMBERED_NO_READ) || (out.flags&NUMBERED_NO_WRITE)) {
         return UOS_EBADF;
@@ -140,7 +140,7 @@ static int64_t ring_operation(struct process *p,const struct uos_io_submission *
     if (!proc_user_range(p,op->address,op->bytes,reading)) { return UOS_EFAULT; }
     if (call==UOS_SYS_NUMBERED_FD) {
         if (op->handle>=UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
-        struct numbered_fd fd=space->numbered[op->handle];
+        struct numbered_fd fd=space->numbered[nospec_index(op->handle,UOS_NUMBERED_FD_MAX)];
         if ((fd.kind!=FD_TCP && fd.kind!=FD_UDP && fd.kind!=FD_LOCAL) ||
             (fd.flags&(reading ? NUMBERED_NO_READ : NUMBERED_NO_WRITE))) { return UOS_EBADF; }
         if (fd.kind==FD_LOCAL) { return proc_local_fd_transfer(p,fd,op->address,op->bytes,reading,false); }
@@ -164,7 +164,7 @@ static bool ring_ready(struct process *p,const struct uos_io_submission *op)
     unsigned mask=UOS_EVENT_HANGUP|UOS_EVENT_ERROR|UOS_EVENT_WRITE_CLOSED;
     if (op->operation==UOS_IO_SPLICE) {
         if (op->handle>=UOS_NUMBERED_FD_MAX || op->file>=UOS_NUMBERED_FD_MAX || !op->bytes) { return true; }
-        struct numbered_fd in=space->numbered[op->handle],out=space->numbered[op->file];
+        struct numbered_fd in=space->numbered[nospec_index(op->handle,UOS_NUMBERED_FD_MAX)],out=space->numbered[nospec_index(op->file,UOS_NUMBERED_FD_MAX)];
         if ((in.flags&NUMBERED_NO_READ) || (out.flags&NUMBERED_NO_WRITE) ||
             (!!(in.flags&NUMBERED_PIPE)==!!(out.flags&NUMBERED_PIPE))) { return true; }
         unsigned read=proc_numbered_ready(space,(unsigned)op->handle,0),write=proc_numbered_ready(space,(unsigned)op->file,0);
@@ -172,7 +172,7 @@ static bool ring_ready(struct process *p,const struct uos_io_submission *op)
     }
     if (op->operation!=UOS_IO_RECV && op->operation!=UOS_IO_SEND && op->operation!=UOS_IO_SENDFILE) { return true; }
     if (op->handle>=UOS_NUMBERED_FD_MAX || !op->bytes) { return true; }
-    struct numbered_fd fd=space->numbered[op->handle];
+    struct numbered_fd fd=space->numbered[nospec_index(op->handle,UOS_NUMBERED_FD_MAX)];
     bool receive=op->operation==UOS_IO_RECV;
     if ((fd.kind!=FD_TCP && fd.kind!=FD_UDP && fd.kind!=FD_LOCAL) ||
         (fd.flags&(receive ? NUMBERED_NO_READ : NUMBERED_NO_WRITE))) { return true; }

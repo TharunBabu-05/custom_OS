@@ -247,11 +247,17 @@ def media(guest):
     guest.wait("audiod: stream drained", timeout=12)
     guest.wait("audiod: stream drained", timeout=12)
     guest.wait("audiod: clients=2 peak=2", timeout=12)
+    # PNG decoding happens in EL0; the kernel desktop reads only raw pixels.
+    guest.send("imgview -raw /tmp/WALL.RAW /boot/QTESTWAL.BIN")
+    guest.wait("imgview: raw image written")
+    guest.wait("child exit=0")
     guest.send("exit")
     guest.wait("App resources restored")
     guest.send("audio off")
     guest.wait("HDA stream stopped")
     guest.send("desktop wallpaper /boot/QTESTIMG.BIN")
+    guest.wait("Desktop wallpaper unavailable")
+    guest.send("desktop wallpaper /tmp/WALL.RAW")
     guest.wait("Desktop wallpaper loaded")
     guest.send("desktop")
     guest.wait("OurOS EL0 shell")
@@ -299,7 +305,8 @@ def media(guest):
         time.sleep(0.4)
     guest.wait("App resources restored")
     guest.send("desktop wallpaper off")
-    print("PASS: Unicode terminal, PTY resize, EL0 shell and editor, file browser, wallpapers, and BMP/PNG viewer.")
+    print("PASS: Unicode terminal, PTY resize, EL0 shell and editor, file browser, raw wallpaper from EL0 PNG decode, "
+          "kernel PNG refusal, and BMP/PNG viewer.")
 
 
 def hardening(guest):

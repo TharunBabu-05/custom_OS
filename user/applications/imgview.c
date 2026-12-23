@@ -1,4 +1,5 @@
 #include "image_decode.h"
+#include "image_raw.h"
 #include "gui_client.h"
 #include "text_io.h"
 #include "native_dev.h"
@@ -263,10 +264,42 @@ static int view_document(const char *path,bool check)
      * Exit tears them down together, even when the decoder is still running. */
     return ok && (cancelled || (joined && (!check || doc.state==DOC_READY))) ? 0 : 1;
 }
+/* Decode in user space and write the fixed raw format the kernel desktop
+ * accepts for wallpapers and previews (include/image_raw.h). */
+static bool write_raw(const char *output,const struct document *doc)
+{
+    if (doc->image.width>IMAGE_RAW_DIMENSION_MAX || doc->image.height>IMAGE_RAW_DIMENSION_MAX) { return false; }
+    unsigned char block[512];
+    image_raw_put_header(block,doc->image.width,doc->image.height);
+    /* Create or truncate with the header, then append the pixel rows. */
+    if (uos_replace(output,block,IMAGE_RAW_HEADER)!=IMAGE_RAW_HEADER) { return false; }
+    int64_t handle=uos_open(output,UOS_READ|UOS_WRITE);
+    if (handle<0) { return false; }
+    bool ok=uos_seek((uint64_t)handle,IMAGE_RAW_HEADER,UOS_SEEK_SET)==IMAGE_RAW_HEADER;
+    for (size_t at=0;ok && at<doc->count;) {
+        size_t n=doc->count-at<sizeof(block)/4 ? doc->count-at : sizeof(block)/4;
+        for (size_t i=0;i<n;++i) {
+            uint32_t p=doc->pixels[at+i];
+            for (unsigned j=0;j<4;++j) { block[4*i+j]=(unsigned char)(p>>(8*j)); }
+        }
+        ok=uos_write_file((uint64_t)handle,block,n*4)==(int64_t)(n*4);
+        at+=n;
+    }
+    return !uos_close((uint64_t)handle) && ok;
+}
 int app_main(void)
 {
     char path[256],option[16];
     int64_t argc=uos_argc();
+    if (argc==4 && uos_arg(1,option,sizeof(option))>0 && text_equal(option,"-raw")) {
+        char output[256];
+        if (uos_arg(2,output,sizeof(output))<=0 || uos_arg(3,path,sizeof(path))<=0) { return 2; }
+        struct document doc={.path=path};
+        bool ok=prepare_document(&doc) && read_document(&doc)==DOC_IMAGE && prepare_image(&doc) &&
+            decode_image(&doc) && write_raw(output,&doc);
+        uos_puts(ok ? "imgview: raw image written\n" : "imgview: image could not be converted\n");
+        return ok ? 0 : 1;
+    }
     if (argc==2 && uos_arg(1,option,sizeof(option))>0 && text_equal(option,"--gui")) {
         struct gui_client window;
         if (!gui_open(&window,"Open Image")) { return 1; }
@@ -285,7 +318,7 @@ int app_main(void)
     bool check=has_option && text_equal(option,"--gui-check");
     bool gui=check || (has_option && text_equal(option,"--gui"));
     if ((!cover && !gui && argc!=2) || uos_arg(cover || gui ? 2 : 1,path,sizeof(path))<=0) {
-        uos_puts("Usage: imgview [-cover | --gui] FILE\n");return 2;
+        uos_puts("Usage: imgview [-cover | --gui] FILE | imgview -raw OUT FILE\n");return 2;
     }
     if (gui) { return view_document(path,check); }
     struct document doc={.path=path};

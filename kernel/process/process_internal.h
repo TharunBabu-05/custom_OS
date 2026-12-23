@@ -6,6 +6,7 @@
 /* The boot CPU owns process and driver state. Optional SMP batches run
  * lower-EL slices on workers and broker their exceptions on the boot CPU. */
 #include "process.h"
+#include "nospec.h"
 #include "platform_health.h"
 #include "flight.h"
 #include "packet_capture.h"

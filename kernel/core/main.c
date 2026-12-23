@@ -73,6 +73,7 @@ unsigned hardening_canary_probe(void)
 #include "watchdog.h"
 #include "bt_hci.h"
 #include "media.h"
+#include "speculation.h"
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 #include "virtio_net.h"
 #include "qemu_peripherals.h"
@@ -142,6 +143,9 @@ void exception_frame_fatal(const struct exception_frame *frame)
     }
     exception_fatal(frame->vector,frame->esr,frame->elr,frame->far);
 }
+/* Known-answer self-test commands exist only in the diagnostic kernel
+ * profile (OUROS_SELFTESTS); release kernels leave these fixtures out. */
+#ifdef OUROS_SELFTESTS
 static bool math_command(const char *line)
 {
     static const struct {
@@ -165,8 +169,19 @@ static bool math_command(const char *line)
         console_write(results[i]==1 ? tests[i].pass : "FAIL: math self-test; authentication must stay unavailable.\n");
         console_write("Public fixtures only; no hotspot credentials, radio exchange or network connection.\n");return true;
     }
+    if (equal(line,"keytest")) { console_write(wpa_keys_selftest() ? "PASS: AES-128, CMAC, key unwrap, SAE PTK, offline M2/M4, key-data and M3-retry known-answer tests.\n" : "FAIL: WPA key primitives; live handshake unavailable.\n");console_write("Public fixtures only; no key installation or EAPOL transmission.\n");return true; }
     return false;
 }
+#else
+static bool math_command(const char *line)
+{
+    static const char *const names[]={"p256test","h2etest","saetest","keytest"};
+    for (unsigned i=0;i<sizeof(names)/sizeof(names[0]);++i) {
+        if (equal(line,names[i])) { console_write("Self-tests are not built into this release kernel.\n");return true; }
+    }
+    return false;
+}
+#endif
 /* Require one exact setting even if firmware appended other boot args.
  * A null value asks whether the key appears at all; malformed arguments
  * count as present so that a caller's default never overrides them. */
@@ -840,7 +855,6 @@ static void command(const char *line)
     if (usb_command(line)) { return; }
     if (math_command(line)) { return; }
     if (equal(line,"cryptotest")) { console_write(crypto_selftest() ? "PASS: HMAC-SHA256 and HKDF-SHA256 published known-answer tests.\n" : "FAIL: crypto known-answer tests; do not use authentication primitives.\n");return; }
-    if (equal(line,"keytest")) { console_write(wpa_keys_selftest() ? "PASS: AES-128, CMAC, key unwrap, SAE PTK, offline M2/M4, key-data and M3-retry known-answer tests.\n" : "FAIL: WPA key primitives; live handshake unavailable.\n");console_write("Public fixtures only; no key installation or EAPOL transmission.\n");return; }
     if (equal(line,"rngtest")) { platform_rng_test(firmware_dtb);return; }
     if (equal(line,"rnghealth")) {
         struct platform_entropy_health health=platform_rng_health();
@@ -849,7 +863,7 @@ static void command(const char *line)
         console_write(" last=");console_write(block_error(health.last));console_write("\n");return;
     }
     if (equal(line,"help")) {
-        console_write("help info uartinfo cpuinfo meminfo uptime echo <text> clear reboot poweroff halt fault\n");
+        console_write("help info uartinfo cpuinfo speculation meminfo uptime echo <text> clear reboot poweroff halt fault\n");
         console_write("suspend 1..60 (cooperative timer/input wake)\n");
         console_write("crash on | crash off | crashsave | crashinfo (persisted fault summary)\n");
         console_write("uartirq on | off | status | cpu 0xAFFINITY (direct PL011 receive route)\n");
@@ -1019,6 +1033,8 @@ static void command(const char *line)
         __asm__ volatile ("mrs %0, midr_el1" : "=r"(midr));
         console_write("MIDR="); console_hex(midr);
         console_write(" timer_hz="); console_u64(timer_frequency()); console_write("\n");
+    } else if (equal(line,"speculation")) {
+        speculation_report();
     } else if (equal(line,"meminfo")) {
         memory_print_info();
     } else if (equal(line,"memzones")) {
@@ -1053,6 +1069,8 @@ static void command(const char *line)
 }
 void kernel_main(uintptr_t dtb, unsigned long boot_el)
 {
+    /* Before any EL0 code runs or a secondary CPU starts. */
+    speculation_init();
     boot_entry_ticks=timer_ticks();
     attest_boot(dtb,boot_requested(dtb,"ouros.enforce_sig=",NULL) &&
                      !boot_requested(dtb,"ouros.enforce_sig=","0"));
