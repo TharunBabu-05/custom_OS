@@ -1,0 +1,6 @@
+# Commits that only change layout. `git blame` skips them when this file is
+# configured: git config blame.ignoreRevsFile .git-blame-ignore-revs
+# GitHub reads this file automatically.
+
+# chore(repo): format C sources with clang-format (tokens unchanged)
+4a3e39eb9ce92b56fb9704c607db6137e2210041
