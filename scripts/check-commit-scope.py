@@ -11,10 +11,14 @@ size limit except for docs and proofs. A C file whose tokens did not change
 A commit that must break the rule states why in a trailer line:
 
     Scope-Exception: <reason>
+
+Every non-merge commit subject also follows Conventional Commits:
+type(scope): summary, at most 72 characters, with no trailing period.
 """
 
 import argparse
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -109,17 +113,50 @@ def check(root, revision_range):
     return [problem for commit in commits_in(root, revision_range) if (problem := check_commit(root, commit))]
 
 
+SUBJECT = re.compile(r"(feat|fix|docs|test|chore|refactor|perf|ci|build|style|revert)(\([a-z0-9][a-z0-9,./_-]*\))?!?: \S")
+MAX_SUBJECT = 72
+
+
+def subject_problem(subject):
+    """Why a commit subject breaks the Conventional Commits rule, or None."""
+    if not SUBJECT.match(subject):
+        return "subject must start with type(scope): such as fix(net): or docs:"
+    if len(subject) > MAX_SUBJECT:
+        return f"subject is {len(subject)} characters; limit {MAX_SUBJECT}"
+    if subject.endswith("."):
+        return "subject must not end with a period"
+    return None
+
+
+def check_subjects(root, revision_range):
+    problems = []
+    for commit in commits_in(root, revision_range):
+        if len(git(root, "rev-list", "--parents", "-n", "1", commit).split()) > 2:
+            continue  # merge commits keep git's generated subject
+        subject = git(root, "log", "-1", "--format=%s", commit).strip()
+        if (problem := subject_problem(subject)):
+            problems.append(f"{commit[:12]} {subject}: {problem}")
+    return problems
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("range", nargs="?", default="HEAD", help="A commit or A..B range (default HEAD)")
     args = parser.parse_args()
     problems = check(".", args.range)
+    subjects = check_subjects(".", args.range)
     if problems:
         print("Commits that exceed the scope policy (split them, or add a Scope-Exception: trailer with the reason):")
         for problem in problems:
             print("  " + problem)
+    if subjects:
+        print("Commit subjects that break the message rule (see docs/CONTRIBUTING.md):")
+        for problem in subjects:
+            print("  " + problem)
+    if problems or subjects:
         sys.exit(1)
-    print(f"PASS: commits in {args.range} stay within {MAX_SUBSYSTEMS} subsystems and {MAX_CODE_LINES} code lines.")
+    print(f"PASS: commits in {args.range} stay within {MAX_SUBSYSTEMS} subsystems and {MAX_CODE_LINES} code lines, "
+          f"with type(scope): subjects of at most {MAX_SUBJECT} characters.")
 
 
 if __name__ == "__main__":

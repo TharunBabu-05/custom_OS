@@ -88,6 +88,22 @@ class CommitScopeTest(unittest.TestCase):
         self.assertIn("changed code lines", problems[0])
         self.assertNotIn("subsystems", problems[0])
 
+    def test_commit_subjects(self):
+        problem = SCOPE["subject_problem"]
+        for good in ("fix(net): derive TCP ISNs per RFC 6528", "docs: index the guides", "feat(kernel/process)!: x"):
+            self.assertIsNone(problem(good), good)
+        self.assertIn("type(scope):", problem("DHCP passed on your Pi. It received an address"))
+        self.assertIn("type(scope):", problem("Implemented the next phase"))
+        self.assertIn("type(scope):", problem("fix:missing space"))
+        self.assertIn("characters", problem("fix(net): " + "x" * 70))
+        self.assertIn("period", problem("fix(net): end with a period."))
+        self.write("README.md", "next\n")
+        self.commit("I implemented the next phase")
+        self.assertEqual(len(SCOPE["check_subjects"](self.root, "HEAD")), 1)
+        self.write("README.md", "again\n")
+        self.commit("docs: describe the next phase")
+        self.assertEqual(SCOPE["check_subjects"](self.root, "HEAD"), [])
+
     def test_unknown_start_checks_only_the_tip(self):
         self.write("kernel/core/a.c", "int x;\n")
         self.commit("tip")
