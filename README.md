@@ -266,8 +266,12 @@ python scripts/test-qemu-platform.py
 
 ## Current limits
 
-OurOS is an experimental system. Hardware results apply to the board, media,
-and builds recorded in the captures. The December session used UART and a
+OurOS is an experimental system. Every physical result in this README comes
+from one Raspberry Pi 5 with one 32 GB SanDisk USB drive and a 3.3 V UART
+adapter. No other board has run OurOS, and the RV64, x86-64 and Pi Zero 2 W
+targets run only in QEMU. No board is available right now, so rows marked
+"needs re-check" keep that mark until the next capture. Hardware results apply
+to the board, media, and builds recorded in the captures. The December session used UART and a
 USB keyboard. HDMI and microSD were unavailable for that session. The physical
 v6 interrupted-write test still needs a dedicated spare drive. The QEMU
 desktop, full-duplex HDA audio, VirtIO GPU 2D, OurHV, and virtual PCIe/IOMMU paths have emulator coverage. The Pi
