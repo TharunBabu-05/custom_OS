@@ -75,9 +75,13 @@ function Run-Case([string]$Name,[string]$Cpu,[int]$MemoryMB,[string[]]$Commands,
                 $filesystems[0].Groups[3].Value -ne '2') { throw "$Name filesystem counters did not balance" }
             if ([regex]::Matches($text,'PASS: heap alignment/zeroing/patterns/realloc/invalid free; live buffers and PMM pages restored.').Count -ne 2) { throw "$Name repeatable heap tests failed" }
             $heap=[regex]::Matches($text,'pages=(\d+) objects=(\d+) capacity_bytes=(\d+)')
+            # Boot-time allocations vary between builds. Check that the two
+            # test buffers add exactly 2 pages, 2 objects and 96 bytes, and
+            # that freeing them restores the starting state.
             if ($heap.Count -ne 3 -or $heap[0].Value -ne $heap[2].Value -or
-                $heap[0].Groups[1].Value -ne '2' -or $heap[0].Groups[2].Value -ne '3' -or $heap[0].Groups[3].Value -ne '544' -or
-                $heap[1].Groups[1].Value -ne '4' -or $heap[1].Groups[2].Value -ne '5' -or $heap[1].Groups[3].Value -ne '640') { throw "$Name heap counters did not balance" }
+                [long]$heap[1].Groups[1].Value - [long]$heap[0].Groups[1].Value -ne 2 -or
+                [long]$heap[1].Groups[2].Value - [long]$heap[0].Groups[2].Value -ne 2 -or
+                [long]$heap[1].Groups[3].Value - [long]$heap[0].Groups[3].Value -ne 96) { throw "$Name heap counters did not balance" }
         }
         Write-Output "PASS: $Name"
     } finally {
@@ -108,7 +112,7 @@ $expected=@('OurOS: AArch64 kernel booted','clock_hz=24000000','board=qemu_virt 
     'PASS: SAE commit/confirm, key derivation, bad-confirm rejection and gated key export.',
     "Cached self-test result from this boot; append ' force' to rerun.",
     'virtio-rng unavailable.',
-    'help info uartinfo cpuinfo meminfo uptime','timer_hz=',"`r`nnative-windows-ok`r`n", "`r`nbackspace`r`n",'uptime_seconds=',
+    'help info uartinfo cpuinfo speculation meminfo uptime','timer_hz=',"`r`nnative-windows-ok`r`n", "`r`nbackspace`r`n",'uptime_seconds=',
     'Unknown command. Type help.','Input too long; command discarded.',"`r`nrecovered`r`n",'CPU halted.',
     'Memory: ready','reason=kernel/BSS/stack','reason=DTB','reason=physical page allocator','PMM arena=',
     'Kernel heap ready; type heapinfo or heaptest.','Kernel heap: ready','Heap slot=0 requested=17 capacity=32','Heap slot=1 requested=33 capacity=64',
