@@ -1271,7 +1271,7 @@ ssize_t recvmsg(int fd, struct msghdr *message, int flags)
     }
     if (message->msg_name && vector.message.name[0]) {
         struct sockaddr_un address = {.sun_family = AF_UNIX};
-        strcpy(address.sun_path, vector.message.name);
+        (void)strlcpy(address.sun_path, vector.message.name, sizeof(address.sun_path));
         socklen_t size = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(address.sun_path) + 1);
         memcpy(message->msg_name, &address, message->msg_namelen < size ? message->msg_namelen : size);
         message->msg_namelen = size;

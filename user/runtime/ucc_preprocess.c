@@ -316,7 +316,7 @@ static bool include_file(struct preprocessor *pp, const char *path, const char *
         size_t prefix = slash && file[0] != '/' ? (size_t)(slash - path + 1) : 0;
         if (prefix + strlen(file) < sizeof(location)) {
             memcpy(location, path, prefix);
-            strcpy(location + prefix, file);
+            (void)strlcpy(location + prefix, file, sizeof(location) - prefix);
             size_t size;
             char *source = dev_source(location, DEV_SOURCE_MAX, &size);
             if (source) {
@@ -432,7 +432,7 @@ static bool process(struct preprocessor *pp, const char *path, const char *p, un
                     if (strlen(value) >= MACRO_VALUE) { goto fail; }
                     memcpy(m->name, arg, length);
                     m->name[length] = 0;
-                    strcpy(m->value, value);
+                    (void)strlcpy(m->value, value, sizeof(m->value));
                 }
             } else if (enabled && command) {
                 goto fail;

@@ -25,7 +25,7 @@ int app_main(void)
         size_t name = strlen(row.name);
         memcpy(env[i], row.name, name);
         env[i][name] = '=';
-        strcpy(env[i] + name + 1, row.value);
+        (void)strlcpy(env[i] + name + 1, row.value, sizeof(pairs[i]) - name - 1);
     }
     environ = env;
     exit(main((int)count, argv));

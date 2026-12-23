@@ -64,7 +64,7 @@ static bool add(struct provider *p, char *name, bool directory, const unsigned c
         struct member *parent = find(p, name);
         if (!parent && p->count < MAX_MEMBERS) {
             parent = &p->members[p->count++];
-            strcpy(parent->path, name);
+            (void)strlcpy(parent->path, name, sizeof(parent->path));
             parent->directory = true;
         }
         *slash = '/';
@@ -75,7 +75,7 @@ static bool add(struct provider *p, char *name, bool directory, const unsigned c
     if (m) { return m->directory && directory; }
     if (p->count == MAX_MEMBERS) { return false; }
     m = &p->members[p->count++];
-    strcpy(m->path, name);
+    (void)strlcpy(m->path, name, sizeof(m->path));
     m->directory = directory;
     m->data = data;
     m->bytes = bytes;
@@ -296,7 +296,7 @@ static void archive_reply(struct provider *p, struct uos_fuse_message *m, unsign
             }
             if (strchr(leaf, '/') || index++ != m->offset) { continue; }
             struct uos_entry entry = {.bytes = m2->bytes, .type = m2->directory ? UOS_DIRECTORY : UOS_FILE};
-            strcpy(entry.name, leaf);
+            (void)strlcpy(entry.name, leaf, sizeof(entry.name));
             memcpy(m->data, &entry, sizeof(entry));
             m->bytes = sizeof(entry);
             break;
@@ -372,7 +372,7 @@ int app_main(void)
         ok = path[0] == '/' && path[1] && valid_path(path + 1) && strncmp(path, "/mnt", 4) &&
             !uos_vfs_control(UOS_VFS_LSTAT, path, (uintptr_t)&info, sizeof(info)) && (info.mode & 0170000) == 0040000;
         if (ok) {
-            strcpy(p->directory, path);
+            (void)strlcpy(p->directory, path, sizeof(p->directory));
             p->write = !strcmp(mode, "rwdir");
         }
     } else if (argc == 6 && !strcmp(mode, "http")) {

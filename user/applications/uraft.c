@@ -107,7 +107,7 @@ static bool restore(void)
             return false;
         }
         memcpy(entry->key, row, (size_t)(delimiter - row));
-        strcpy(entry->value, delimiter + 1);
+        (void)strlcpy(entry->value, delimiter + 1, sizeof(entry->value));
         if (!word(entry->key, sizeof(entry->key), false) || !word(entry->value, sizeof(entry->value), false)) {
             return false;
         }
@@ -276,7 +276,12 @@ static bool client(struct connection *c, const struct message *req, int64_t now)
 {
     struct message result = {.kind = RESULT, .term = disk.term, .index = disk.commit, .commit = leader, .ok = 1};
     if (req->kind == STATUS) {
-        strcpy(result.entry.value, role == LEADER ? "leader" : role == CANDIDATE ? "candidate" : "follower");
+        (void)strlcpy(
+            result.entry.value,
+            role == LEADER          ? "leader"
+                : role == CANDIDATE ? "candidate"
+                                    : "follower",
+            sizeof(result.entry.value));
     } else if (req->kind == DROP) {
         if (req->index > 8000) { return false; }
         isolated = now + req->index;
@@ -285,7 +290,7 @@ static bool client(struct connection *c, const struct message *req, int64_t now)
     } else if (req->kind == GET) {
         const char *value = get(req->entry.key);
         result.ok = value != NULL;
-        if (value) { strcpy(result.entry.value, value); }
+        if (value) { (void)strlcpy(result.entry.value, value, sizeof(result.entry.value)); }
     } else if (req->kind == PUT) {
         if (role == LEADER && now >= isolated && disk.count < LOG_MAX && word(req->entry.value, VALUE_BYTES, false) &&
             !c->pending) {

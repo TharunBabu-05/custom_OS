@@ -718,6 +718,7 @@ static struct screen_doc *screen_open(const char *path, unsigned width, unsigned
     int64_t file = uos_vfs_control(UOS_VFS_STAT, path, (uintptr_t)&info, 0);
     bool new_file = file == UOS_ENOENT;
     char parent[256];
+    if (strnlen(path, sizeof(parent)) == sizeof(parent)) { return NULL; }
     size_t slash = 0;
     for (size_t i = 0; path[i]; ++i) {
         if (path[i] == '/') { slash = i + 1; }
@@ -747,7 +748,7 @@ static struct screen_doc *screen_open(const char *path, unsigned width, unsigned
             doc->syntax = 's';
         }
     }
-    strcpy(doc->path, path);
+    (void)strlcpy(doc->path, path, sizeof(doc->path));
     if (!(new_file ? screen_reserve(doc, 0) : screen_load(doc, path))) {
         screen_release(doc);
         return NULL;
@@ -1011,12 +1012,12 @@ static int graphical_edit(char path[256])
                 doc->status = "Open failed";
             }
         } else if (event.key == 19 || event.key == 1) {
-            strcpy(path, doc->path);
+            (void)strlcpy(path, doc->path, 256);
             complete = event.key == 1;
             if (event.key == 1 && !gui_file_dialog(&gui, true, path)) { continue; }
             if (uos_replace(path, doc->text, doc->used) == (int64_t)doc->used) {
                 recovery_saved(doc);
-                strcpy(doc->path, path);
+                (void)strlcpy(doc->path, path, sizeof(doc->path));
                 doc->checkpoint[0] = 0;
                 (void)recovery_name(doc);
                 doc->status = "Saved";

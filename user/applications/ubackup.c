@@ -431,7 +431,7 @@ static bool restore_tree(const char *repo, const struct manifest *m, const char 
         memcpy(parent, target, prefix);
         parent[prefix] = 0;
     } else {
-        strcpy(parent, slash ? "/" : ".");
+        (void)strlcpy(parent, slash ? "/" : ".", sizeof(parent));
     }
     struct uos_fs_info info;
     if (uos_statfs(parent, &info)) { return false; }
@@ -698,8 +698,10 @@ int app_main(void)
             const char *tree = argc == 6 ? token : a;
             char absolute[256], cwd[256], destination[256];
             bool have = uos_getcwd(cwd, sizeof(cwd)) >= 0 &&
-                (tree[0] == '/' ? (strcpy(absolute, tree), true) : joined(absolute, cwd, tree)) &&
-                (repo[0] == '/' ? (strcpy(destination, repo), true) : joined(destination, cwd, repo));
+                (tree[0] == '/' ? strlcpy(absolute, tree, sizeof(absolute)) < sizeof(absolute)
+                                : joined(absolute, cwd, tree)) &&
+                (repo[0] == '/' ? strlcpy(destination, repo, sizeof(destination)) < sizeof(destination)
+                                : joined(destination, cwd, repo));
             size_t length = have ? strlen(absolute) : 0;
             if (length > 1 && absolute[length - 1] == '/') { absolute[--length] = 0; }
             bool separate = length > 1 && name_ok((const unsigned char *)absolute + 1, length - 1, true) &&

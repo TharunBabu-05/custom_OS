@@ -392,7 +392,7 @@ static int diff(const char *path, bool index, bool graphical)
         old_size = blobs[a - 1].size;
     }
     char working[DEV_PATH];
-    strcpy(working, path);
+    (void)strlcpy(working, path, sizeof(working));
     if (index && b) {
         if (!decode(&blobs[b - 1], content)) { return error("invalid staged object"); }
         new_size = blobs[b - 1].size;
@@ -419,7 +419,7 @@ static int restore(const struct tree *tree, const char *path, bool write)
     unsigned blob = file_blob(tree, path);
     if (!blob) { return error("file does not exist in that revision"); }
     char working[DEV_PATH];
-    strcpy(working, path);
+    (void)strlcpy(working, path, sizeof(working));
     int64_t status = path_status(working);
     if (status != 0 && status != UOS_ENOENT) { return error("invalid checkout destination"); }
     const struct blob *data = &blobs[blob - 1];

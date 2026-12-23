@@ -285,15 +285,15 @@ int app_main(void)
             if (uos_readline(command, sizeof(command)) < 0 || !strcmp(command, "q")) { return 0; }
             if (!strcmp(command, "r")) { break; }
             if (!strcmp(command, "b") && *previous) {
-                strcpy(arg, path);
-                strcpy(path, previous);
-                strcpy(previous, arg);
+                (void)strlcpy(arg, path, sizeof(arg));
+                (void)strlcpy(path, previous, sizeof(path));
+                (void)strlcpy(previous, arg, sizeof(previous));
                 break;
             }
             unsigned index;
             if (text_count(command, page.links, &index) && index) {
-                strcpy(previous, path);
-                strcpy(path, page.target[index - 1]);
+                (void)strlcpy(previous, path, sizeof(previous));
+                (void)strlcpy(path, page.target[index - 1], sizeof(path));
                 break;
             }
         }

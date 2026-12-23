@@ -240,7 +240,7 @@ static int view_document(const char *path, bool check)
                     !strcmp(sample, "/boot/CONFIG.TXT");
                 memset(sample, 'x', sizeof(sample));
                 ok = ok && !gui_clipboard(&window, sample, true);
-                strcpy(sample, "ourgui-shared-clipboard");
+                (void)strlcpy(sample, "ourgui-shared-clipboard", sizeof(sample));
                 ok = ok && gui_clipboard(&window, sample, true);
                 if (ok) { uos_puts("PASS: typed GUI clipboard round trip and bounded copy.\n"); }
                 until = uos_time_ms() + 2800;

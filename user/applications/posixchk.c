@@ -173,7 +173,7 @@ static int thread_libc(void)
 static int extent_owner(bool owner)
 {
     struct uos_login login = {.bytes = 10, .password = "track-test"};
-    strcpy(login.name, owner ? "extentowner" : "extentpeer");
+    (void)strlcpy(login.name, owner ? "extentowner" : "extentpeer", sizeof(login.name));
     if (uos_call2(UOS_SYS_CREDENTIALS, UOS_CREDENTIAL_LOGIN, (uintptr_t)&login)) { return 40; }
     const char *dir = "/data/owned-check", *original = "/data/owned-check/private",
                *renamed = "/data/owned-check/renamed";
@@ -272,7 +272,7 @@ static int portable_runtime(void)
     struct dirent *entry = readdir(dir);
     if (!entry || !entry->d_name[0]) { return 51; }
     char first[256];
-    strcpy(first, entry->d_name);
+    (void)strlcpy(first, entry->d_name, sizeof(first));
     rewinddir(dir);
     entry = readdir(dir);
     if (!entry || strcmp(first, entry->d_name) || closedir(dir)) { return 51; }

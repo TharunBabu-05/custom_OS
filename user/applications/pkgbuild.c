@@ -150,7 +150,7 @@ static bool manifest_line(struct catalog *cat, struct release **current, const s
             if (!strcmp(first, r->files[i].name)) { return false; }
         }
         struct member *member = &r->files[r->file_count++];
-        strcpy(member->path, second);
+        (void)strlcpy(member->path, second, sizeof(member->path));
         return field(member->name, sizeof(member->name), first, 2);
     }
     if (!strcmp(verb, "requires")) {

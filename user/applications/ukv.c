@@ -151,8 +151,7 @@ int app_main(void)
         uos_puts("Usage: ukv /data/DATABASE [get KEY | put KEY VALUE | del KEY | list]\n");
         return 2;
     }
-    strcpy(db.lock, db.path);
-    strcat(db.lock, ".kvlock");
+    (void)snprintf(db.lock, sizeof(db.lock), "%s.kvlock", db.path);
     struct app_args args = {0};
     bool quit = false, ok = true;
     if (argc > 2) {

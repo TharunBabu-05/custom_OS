@@ -26,6 +26,10 @@ int strcmp(const char *a, const char *b);
 int strncmp(const char *a, const char *b, size_t count);
 char *strcpy(char *destination, const char *source);
 char *strncpy(char *destination, const char *source, size_t count);
+/* POSIX.1-2024: copies at most capacity - 1 bytes, always terminates when
+ * capacity > 0, and returns strlen(source). A result >= capacity means the
+ * copy was truncated. */
+size_t strlcpy(char *destination, const char *source, size_t capacity);
 char *strcat(char *destination, const char *source);
 char *strchr(const char *s, int c);
 char *strrchr(const char *s, int c);

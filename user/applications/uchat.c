@@ -53,7 +53,7 @@ static bool append(const char *store, const char *room, const char *message)
         }
         if (!oldest) { return false; }
         char remove[BTREE_KEY_BYTES];
-        strcpy(remove, oldest);
+        (void)strlcpy(remove, oldest, sizeof(remove));
         if (!btree_delete(&database, remove)) { return false; }
     }
     if (!btree_put(&database, key, message)) { return false; }
@@ -207,7 +207,7 @@ static int client(const char *mode, char arg[][DEV_PATH], unsigned count)
     const char *address = arg[1], *port = arg[2], *host = arg[3], *trust = arg[4];
     if (!name(arg[5], ROOM) || (interactive && !name(arg[6], 16))) { return 2; }
     char room[ROOM + 1];
-    strcpy(room, arg[5]);
+    (void)strlcpy(room, arg[5], sizeof(room));
     struct uos_tcp_peer peer;
     struct tls13_certificate root = {.der = anchor};
     if (!tls_net_peer(address, port, &peer) || !tls_file(trust, anchor, sizeof(anchor), &root.bytes)) { return 1; }
@@ -240,7 +240,7 @@ static int client(const char *mode, char arg[][DEV_PATH], unsigned count)
         uos_puts("chat [message, /join ROOM, /refresh, /quit]> ");
         if (uos_readline(line, sizeof(line)) < 0 || !strcmp(line, "/quit")) { return 0; }
         if (!strncmp(line, "/join ", 6) && name(line + 6, ROOM)) {
-            strcpy(room, line + 6);
+            (void)strlcpy(room, line + 6, sizeof(room));
             message = "";
         } else {
             message = !strcmp(line, "/refresh") ? "" : line;

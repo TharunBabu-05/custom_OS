@@ -56,6 +56,16 @@ char *strcpy(char *destination, const char *source)
     while ((*d++ = *source++)) {}
     return destination;
 }
+size_t strlcpy(char *destination, const char *source, size_t capacity)
+{
+    size_t length = strlen(source);
+    if (capacity) {
+        size_t n = length < capacity - 1 ? length : capacity - 1;
+        memcpy(destination, source, n);
+        destination[n] = 0;
+    }
+    return length;
+}
 char *strncpy(char *destination, const char *source, size_t count)
 {
     size_t i = 0;

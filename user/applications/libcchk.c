@@ -179,6 +179,13 @@ int app_main(void)
     strcpy(text, "Hello");
     strcat(text, ", OurOS");
     expect(!strcmp(text, "Hello, OurOS") && strlen(text) == 12, "strcpy strcat strlen");
+    char small[6];
+    memset(small, 'x', sizeof(small));
+    expect(
+        strlcpy(small, "Hello, OurOS", sizeof(small)) == 12 && !strcmp(small, "Hello") &&
+            strlcpy(small, "ok", sizeof(small)) == 2 && !strcmp(small, "ok") && strlcpy(small, "zz", 0) == 2 &&
+            !strcmp(small, "ok"),
+        "strlcpy truncates, terminates and reports the source length");
     expect(
         strstr(text, "Our") == text + 7 && strchr(text, 'l') == text + 2 && strrchr(text, 'l') == text + 3,
         "strstr strchr strrchr");

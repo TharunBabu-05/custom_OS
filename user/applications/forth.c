@@ -230,7 +230,7 @@ static bool evaluate(struct forth *f, const char *source)
                 return false;
             }
             struct word *w = &f->words[f->words_used];
-            strcpy(w->name, name);
+            (void)strlcpy(w->name, name, sizeof(w->name));
             w->entry = f->used;
             f->definition = true;
         } else if (text_equal(name, ";")) {

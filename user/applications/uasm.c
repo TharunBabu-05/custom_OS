@@ -63,7 +63,7 @@ static int symbol(struct assembler *a, const char *name)
     }
     if (a->object.symbols == OBJ_SYMBOLS) { return -1; }
     unsigned i = a->object.symbols++;
-    strcpy(a->object.symbol[i].name, name);
+    (void)strlcpy(a->object.symbol[i].name, name, sizeof(a->object.symbol[i].name));
     a->object.symbol[i].section = OBJ_UNDEF;
     return (int)i;
 }
@@ -167,7 +167,7 @@ static bool directive(struct assembler *a, const char *op)
         char name[LABEL_BYTES];
         if (!word(a, name)) { return false; }
         if (!strcmp(op, ".entry")) {
-            strcpy(a->entry, name);
+            (void)strlcpy(a->entry, name, sizeof(a->entry));
         } else if (a->relocatable && a->pass == 1) {
             int i = symbol(a, name);
             if (i < 0) { return false; }
@@ -363,7 +363,7 @@ static bool assemble_line(struct assembler *a)
         if (a->pass == 1) {
             if (a->count == LABEL_MAX || lookup(a, name)) { return false; }
             struct label *label = &a->labels[a->count++];
-            strcpy(label->name, name);
+            (void)strlcpy(label->name, name, sizeof(label->name));
             label->section = a->section;
             label->offset = a->image.size[a->section];
             if (a->relocatable) {
@@ -428,7 +428,7 @@ int app_main(void)
         uos_puts("uasm: cannot read source\n");
         return 1;
     }
-    strcpy(a->entry, "_start");
+    (void)strlcpy(a->entry, "_start", sizeof(a->entry));
     a->relocatable = object;
     bool ok = assemble(a, source);
     const struct label *entry = lookup(a, a->entry);

@@ -95,9 +95,9 @@ static void refresh_launcher(void)
             unsigned i = installed_count;
             if (strlen(line) < sizeof(installed[i].name) && strlen(path) < sizeof(installed[i].path) &&
                 strlen(ext) < sizeof(installed[i].extension)) {
-                strcpy(installed[i].name, line);
-                strcpy(installed[i].path, path);
-                strcpy(installed[i].extension, ext);
+                (void)strlcpy(installed[i].name, line, sizeof(installed[i].name));
+                (void)strlcpy(installed[i].path, path, sizeof(installed[i].path));
+                (void)strlcpy(installed[i].extension, ext, sizeof(installed[i].extension));
                 ++installed_count;
             }
         }
@@ -129,7 +129,7 @@ static bool workspace_row(char *line)
     entry->order = ++desktop.sequence;
     entry->rect = (struct ui_rect){value[0], value[1], value[2], value[3]};
     entry->minimized = value[4] != 0;
-    strcpy(entry->command, line);
+    (void)strlcpy(entry->command, line, sizeof(entry->command));
     return true;
 }
 
@@ -139,7 +139,7 @@ static void workspace_load(void)
     int64_t fd = uos_open(workspace.path, UOS_READ);
     if (fd == UOS_ENOENT) { return; }
     if (fd < 0) {
-        strcpy(desktop.notice, "Workspace unavailable");
+        (void)strlcpy(desktop.notice, "Workspace unavailable", sizeof(desktop.notice));
         return;
     }
     struct uos_file_info info;
@@ -168,7 +168,7 @@ static void workspace_load(void)
     }
     if (!ok) {
         workspace.count = 0;
-        strcpy(desktop.notice, "Invalid workspace");
+        (void)strlcpy(desktop.notice, "Invalid workspace", sizeof(desktop.notice));
     }
 }
 
@@ -228,7 +228,7 @@ static void launch_command(const char *command, const char *name, const char *fi
     unsigned slot = 0;
     while (slot < workspace.count && workspace.entries[slot].pid > 0) { ++slot; }
     if (slot == GUI_WINDOWS || count_windows() == GUI_WINDOWS) {
-        strcpy(desktop.notice, "Close a window first");
+        (void)strlcpy(desktop.notice, "Close a window first", sizeof(desktop.notice));
         return;
     }
     struct app_args args;
@@ -252,7 +252,7 @@ static void launch_command(const char *command, const char *name, const char *fi
         .order = ++desktop.sequence,
         .enrolled = true,
         .transient = file != NULL};
-    strcpy(workspace.entries[slot].command, command);
+    (void)strlcpy(workspace.entries[slot].command, command, sizeof(workspace.entries[slot].command));
 }
 static void launcher_select(void)
 {
@@ -261,7 +261,8 @@ static void launcher_select(void)
     if (row == launch_rows() - 1) {
         desktop.saving = false;
         workspace_save(true);
-        strcpy(desktop.notice, desktop.saving ? "Workspace saved" : "Workspace save failed");
+        (void)strlcpy(
+            desktop.notice, desktop.saving ? "Workspace saved" : "Workspace save failed", sizeof(desktop.notice));
     } else if (row < APPLICATIONS) {
         launch_command(applications[row].command, applications[row].name, NULL);
     } else {
@@ -274,7 +275,7 @@ static void open_association(void)
     const char *extension = NULL;
     struct uos_entry entry;
     if (desktop.file[0] != '/') {
-        strcpy(desktop.notice, "Enter an absolute path");
+        (void)strlcpy(desktop.notice, "Enter an absolute path", sizeof(desktop.notice));
         return;
     }
     for (const char *p = desktop.file; *p; ++p) {
@@ -297,7 +298,7 @@ static void open_association(void)
         launch_command("/boot/IMGVIEW.ELF --gui", "Viewer", desktop.file);
         return;
     }
-    strcpy(desktop.notice, "File unavailable");
+    (void)strlcpy(desktop.notice, "File unavailable", sizeof(desktop.notice));
 }
 static void reply(unsigned socket, const char *peer, struct gui_message *body)
 {
@@ -804,7 +805,7 @@ int app_main(void)
         if (canvas < 0 || uos_ioctl((unsigned)canvas, UOS_IOCTL_CANVAS_BEGIN, NULL, 0)) { return 1; }
     }
     desktop.focus = desktop.drag = desktop.capture = -1;
-    if (!restore) { strcpy(workspace.path, "/data/desktop.workspace"); }
+    if (!restore) { (void)strlcpy(workspace.path, "/data/desktop.workspace", sizeof(workspace.path)); }
     if (restore) {
         workspace_load();
         workspace_start();

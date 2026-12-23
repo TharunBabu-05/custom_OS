@@ -330,7 +330,7 @@ static bool add_local(struct compiler *c, const char *name)
         return fail(c, "duplicate or too many local variables");
     }
     struct local *l = &c->locals[c->local_count++];
-    strcpy(l->name, name);
+    (void)strlcpy(l->name, name, sizeof(l->name));
     l->depth = c->scope;
     l->type = (struct type){0};
     return true;
@@ -345,7 +345,7 @@ static int fn_index(struct compiler *c, const char *name)
         fail(c, "too many functions");
         return -1;
     }
-    strcpy(c->functions[c->function_count].name, name);
+    (void)strlcpy(c->functions[c->function_count].name, name, sizeof(c->functions[c->function_count].name));
     return (int)c->function_count++;
 }
 
@@ -848,13 +848,13 @@ static bool enum_type(struct compiler *c)
             return fail(c, "duplicate or too many enumerators");
         }
         if (take(c, '=') && !constant(c, 1, 0, &value)) { return false; }
-        strcpy(c->enums[c->enum_count].name, name);
+        (void)strlcpy(c->enums[c->enum_count].name, name, sizeof(c->enums[c->enum_count].name));
         c->enums[c->enum_count++].value = value++;
         if (take(c, '}')) { break; }
         if (!need(c, ',')) { return false; }
         if (take(c, '}')) { break; }
     }
-    if (*tag) { strcpy(c->enum_tags[c->enum_tag_count++], tag); }
+    if (*tag) { (void)strlcpy(c->enum_tags[c->enum_tag_count++], tag, sizeof(c->enum_tags[0])); }
     return true;
 }
 
@@ -871,7 +871,7 @@ static bool base_type(struct compiler *c, struct type *t)
         while (n < c->record_count && strcmp(c->records[n].name, name)) { ++n; }
         if (n == c->record_count) {
             if (n == STRUCTS) { return fail(c, "too many record tags"); }
-            strcpy(c->records[n].name, name);
+            (void)strlcpy(c->records[n].name, name, sizeof(c->records[n].name));
             c->records[n].union_type = union_type;
             ++c->record_count;
         } else if (c->records[n].union_type != union_type) {
@@ -1481,7 +1481,7 @@ static struct goto_label *goto_label(struct compiler *c)
     }
     struct goto_label *label = &c->labels[c->label_count++];
     *label = (struct goto_label){.head = UINT32_MAX, .offset = SIZE_MAX};
-    strcpy(label->name, name);
+    (void)strlcpy(label->name, name, sizeof(label->name));
     return label;
 }
 
@@ -1839,7 +1839,7 @@ static bool compile(struct compiler *c, const char *source)
             if (!used) { continue; }
             index[i] = c->object.symbols++;
             struct obj_symbol *symbol = &c->object.symbol[index[i]];
-            strcpy(symbol->name, f->name);
+            (void)strlcpy(symbol->name, f->name, sizeof(symbol->name));
             symbol->section = f->defined ? NATIVE_TEXT : OBJ_UNDEF;
             symbol->value = f->at;
             symbol->global = true;

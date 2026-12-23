@@ -64,7 +64,7 @@ static bool directory(struct pane *pane, const char *path)
 {
     struct uos_entry info;
     if (uos_stat(path, &info) < 0 || info.type != UOS_DIRECTORY) { return false; }
-    strcpy(pane->path, path);
+    (void)strlcpy(pane->path, path, sizeof(pane->path));
     size_t length = strlen(pane->path);
     while (length > 1 && pane->path[length - 1] == '/') { pane->path[--length] = 0; }
     pane->row = pane->top = 0;
@@ -123,7 +123,7 @@ static int64_t launch(const char *program, const char *option, const char *path,
     struct app_args args = {0};
     struct uos_stdio io = {0};
     if (!argument(&args, program) || (option && (!argument(&args, option) || !argument(&args, path)))) { return -1; }
-    if (target) { strcpy(io.output, target); }
+    if (target) { (void)strlcpy(io.output, target, sizeof(io.output)); }
     uos_puts("\033[0m\033[?25h\033[2J\033[H");
     if (uos_terminal_set_mode(mode)) { return UOS_EINTR; }
     int64_t pid = uos_spawn_ex(&args, target ? 30 : 60, target ? &io : NULL, 0);
@@ -171,7 +171,7 @@ static bool transfer_start(struct transfer *copy, const char *source, const char
         copy->temporary[0] = 0;
         return false;
     }
-    strcpy(copy->target, target);
+    (void)strlcpy(copy->target, target, sizeof(copy->target));
     copy->total = info.bytes;
     copy->overwrite = overwrite;
     return true;
@@ -291,7 +291,7 @@ static int gui_browser(struct pane *pane, bool check)
                 status = "Select a file";
                 continue;
             }
-            strcpy(target, source);
+            (void)strlcpy(target, source, sizeof(target));
             if (!gui_file_dialog(&window, true, target) || !strcmp(source, target)) {
                 status = "Cancelled";
                 continue;
@@ -351,7 +351,7 @@ static int gui_browser(struct pane *pane, bool check)
                     status = "Path unavailable";
                     continue;
                 }
-                strcpy(target, text);
+                (void)strlcpy(target, text, sizeof(target));
             } else if (uos_readdir(pane->path, pane->row, &entry) <= 0 || !join(target, pane->path, entry.name, "")) {
                 continue;
             }
@@ -361,7 +361,7 @@ static int gui_browser(struct pane *pane, bool check)
                     status = "Path too long";
                     continue;
                 }
-                strcpy(text, target);
+                (void)strlcpy(text, target, sizeof(text));
                 unsigned mime = CLIP_FILE_PATH;
                 status = gui_clipboard_typed(&window, text, &mime, true) ? "Path copied" : "Clipboard unavailable";
             } else if (entry.type == UOS_DIRECTORY) {

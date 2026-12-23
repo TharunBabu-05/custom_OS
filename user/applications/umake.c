@@ -315,7 +315,7 @@ int app_main(void)
                 return 2;
             }
         } else if (!target[0]) {
-            strcpy(target, arg);
+            (void)strlcpy(target, arg, sizeof(target));
         } else {
             uos_puts("Usage: umake [-f MAKEFILE] [-j JOBS] [TARGET]\n");
             return 2;

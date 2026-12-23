@@ -76,7 +76,7 @@ bool gui_open(struct gui_client *client, const char *title)
     if (uos_bind((unsigned)socket, endpoint)) { goto fail; }
     int64_t file = uos_nfd_open(path, UOS_READ | UOS_WRITE | UOS_CREATE | UOS_EXCL | UOS_CLOEXEC);
     if (file < 0) { goto fail; }
-    strcpy(client->path, path);
+    (void)strlcpy(client->path, path, sizeof(client->path));
     client->file = (int)file;
     const unsigned char blank[512] = {0};
     for (unsigned offset = 0; offset < GUI_BYTES; offset += sizeof(blank)) {
@@ -230,7 +230,7 @@ bool gui_file_dialog(struct gui_client *client, bool save, char path[256])
         } else if (uos_getcwd(directory, sizeof(directory)) < 0) {
             return false;
         }
-        strcpy(name, slash ? slash + 1 : path);
+        (void)strlcpy(name, slash ? slash + 1 : path, sizeof(name));
     }
     for (;;) {
         struct uos_entry entry = {0};
@@ -288,12 +288,12 @@ bool gui_file_dialog(struct gui_client *client, bool save, char path[256])
                 int length = snprintf(selected, sizeof(selected), "%s%s%s", directory, directory[1] ? "/" : "", leaf);
                 if (length < 0 || (size_t)length >= sizeof(selected)) { continue; }
                 if (!*name && entry.type == UOS_DIRECTORY) {
-                    strcpy(directory, selected);
+                    (void)strlcpy(directory, selected, sizeof(directory));
                     index = 0;
                 } else if (key != UOS_KEY_RIGHT) {
                     struct uos_entry chosen;
                     if (!save && (uos_stat(selected, &chosen) || chosen.type != UOS_FILE)) { continue; }
-                    strcpy(path, selected);
+                    (void)strlcpy(path, selected, 256);
                     return true;
                 }
             } else if (save) {
