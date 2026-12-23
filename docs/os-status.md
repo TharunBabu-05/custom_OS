@@ -150,3 +150,5 @@ still needs its own boot, interrupt, peripheral and device implementations.
 
 The [extended roadmap](remaining-os-roadmap.md#extended-plan) tracks the
 next stages for local hardware, system installation, networking and drivers.
+The [kernel plan (tasks 522–561)](kernel-plan-522-561.md) covers the kernel
+execution model, memory management, scheduling, processes and the VFS.

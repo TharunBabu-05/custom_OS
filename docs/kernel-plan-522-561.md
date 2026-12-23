@@ -1,0 +1,198 @@
+# OurOS kernel plan · tasks 522–561
+
+These 40 tasks turn the OurOS kernel from a brokered, mostly polled design
+into a preemptible SMP kernel with a real memory hierarchy, a complete process
+model and a disk-backed system. They carry out
+[ADR 0006](adr/0006-kernel-concurrency.md) (concurrency in stages) and
+[ADR 0007](adr/0007-portable-kernel.md) (one process core for all three
+architectures). Every task can be built and verified on the host or in QEMU
+now. Raspberry Pi 5 captures are listed [at the end](#pi-5-captures-when-hardware-returns)
+and become acceptance once hardware is available again.
+
+## Starting point
+
+- **Execution model.** Each CPU has one EL1 stack. A syscall cannot sleep in
+  the middle of the kernel: it either finishes, or the process records a wait
+  and the boot CPU makes it runnable again later. The boot CPU owns all run
+  queue changes and brokers most syscalls with IRQs masked, and most drivers
+  poll. `UOS_SYS_WRITE` to the console busy-waits on the PL011 transmit FIFO.
+- **Address space.** The kernel and the current process share TTBR0; TTBR1 is
+  unused and the kernel is identity mapped. Programs load at 1 GiB, general
+  mappings use a 1 GiB arena at 2 GiB, and the kernel heap has its own 1 GiB
+  arena.
+- **Physical memory.** A buddy allocator (orders 0–10, RAM below 32 GiB) with
+  per-CPU magazines and zone reports. Shared and copy-on-write pages are
+  counted, but there is no general page reclaim.
+- **File data.** An 8-page (32 KiB) block cache plus a small write cache.
+  There is no page cache shared by `read` and mappings, and lazy ELF pages
+  are copied from an in-kernel copy of each segment. Swap (`page_swap.c`) is a
+  prototype with 64 compressed 1 KiB RAM slots and 8 disk slots.
+- **Files.** `/` is RAMFS (64 nodes, 4 KiB per file); persistent files live
+  only under `/data` on OurFS v7.
+- **Limits.** By default 8 foreground processes and 3 services (raised with
+  `proclimits`), 3 threads per process, 4 EL1 kernel tasks, a 16-entry I/O
+  ring and 1 KiB pipes.
+- **Scheduling.** Per-CPU FIFOs with stealing, priorities and partitioned EDF.
+  The boot CPU keeps a 100 Hz tick; workers use one-shot timers.
+- **Portability.** x86-64 and RV64 run their own process and syscall code;
+  they share only the policy module (ADR 0007 stage 1) and the libraries.
+
+## Rules for every task
+
+1. **Verifiable now.** Each task adds a host or QEMU test that fails before it
+   and passes after it, and wires that test into CI.
+2. **Pi 5 safety.** A change to the Pi 5 boot path (MMU layout, exception
+   entry, console, interrupt setup) keeps the previous path selectable at
+   build time until a Pi capture exists. README maturity stays below
+   **works** until then (ADR 0006).
+3. **Frozen drivers stay frozen.** Paths in
+   [`hardware-freeze.json`](hardware-freeze.json) are not changed.
+   Interrupt-driven RP1, xHCI and SDHCI wait until the freeze is lifted.
+4. **ABI.** v1.1 numbers and meanings never change. New calls are appended to
+   the end of the table and reported through `UOS_STATS_ABI_CAPS`; the first
+   one raises `OUROS_SYSCALL_ABI_MINOR` to 2 ([ADR 0001](adr/0001-syscall-abi.md)).
+5. **Latency only improves.** [`kernel-latency-budget.json`](kernel-latency-budget.json)
+   may be lowered but never raised to hide a regression.
+6. **One core.** New kernel features land in the shared core. x86-64 and RV64
+   receive them through tasks 557–558, not through their own kernels (ADR 0007).
+7. **Reviewable commits.** Split each task into commits that pass
+   `scripts/check-commit-scope.py`.
+
+## Batch 7 · Kernel execution model
+
+| ID | Task | Acceptance |
+| --- | --- | --- |
+| 522 | Define the architecture interface the shared core needs (ADR 0007 stage 2). | One header lists everything the core may ask of an architecture: the saved user frame (arguments, return value, PC, SP), user copy in and out, kernel stack and context switch, address-space switch, TLB invalidation, FP state save, timer and IPI. AArch64 implements it with today's code, and the full QEMU suite passes with no behaviour change. A host build of the core links against a stub architecture, so nothing in the core can depend on AArch64 directly. |
+| 523 | Give every thread its own kernel stack. | Each EL0 thread owns a 16 KiB EL1 stack with an unmapped guard page, allocated from the kernel heap arena, and exception entry switches to it. Each CPU also keeps an emergency stack, so a kernel stack overflow prints a crash report naming the thread instead of faulting recursively. A QEMU fixture that recurses inside a test syscall hits the guard and is reported. After 1,000 thread create and exit cycles, page and heap counts return to the baseline. |
+| 524 | Let syscalls sleep inside the kernel. | Kernel wait queues with timeouts, wakeups from IRQs, other CPUs and signals, and a kernel context switch between threads. Sleep, pipe read and write, futex wait and event wait are converted first, and none of them goes back through the boot-CPU broker to finish. SVCFUZZ passes on four CPUs. With 32 threads blocked in pipe reads, a compute process still gets its full CPU share. The DPOR model (`tests/concurrency_model_host.c`) finds no lost wakeup. |
+| 525 | Stop busy-waiting for the console (ADR 0006 stage 2). | `UOS_SYS_WRITE` to the console copies into a bounded transmit ring and returns, or sleeps while the ring is full; nothing polls the PL011 with IRQs masked. On QEMU the ring drains from the transmit interrupt. On the Pi 5 it drains from the timer tick, with the polled path still selectable, until a capture shows the PL011 transmit interrupt working. Panic and early-boot output keep a synchronous path. A QEMU test writes 64 KiB to the console while another process meets a 10 ms timer deadline. |
+| 526 | Make the kernel preemptible and split long operations (ADR 0006 stage 2). | A per-CPU preemption count. IRQs stay enabled in kernel code outside spinlocks and IRQ handlers, and the scheduler can switch threads at preemption points. Software P-256 signing and verification, OurFS v7 scrub and repair, and package verification run as preemptible kernel work while the caller sleeps. The latency test runs each one beside a 10 ms deadline task without a miss, and the warm `max_us` budget drops from 5 ms to the measured value (target 1 ms). |
+
+Do 522 first: it decides the shape of 523 and 524. Start the in-kernel test
+runner from task 561 alongside 522, because every later batch uses it.
+
+## Batch 8 · Concurrent kernel subsystems (ADR 0006 stages 3 and 4)
+
+| ID | Task | Acceptance |
+| --- | --- | --- |
+| 527 | Check lock order and lock context automatically. | Extend the debug lock-order checks in `include/io_lock_order.h` to every `smp_lock` and sleeping lock. Each lock gets a class, the first order seen between two classes is recorded, and a reversed order, a sleep while holding a spinlock, or a non-IRQ-safe lock taken in an IRQ handler prints both call sites. Lock words stay in cacheable memory (the BCM2712 rule in [ADR 0002](adr/0002-smp-ownership.md)). The full QEMU suite under `-DebugMemory` reports nothing; a seeded inversion and a seeded sleep inside a spinlock are both reported. |
+| 528 | Run VFS read paths on any CPU. | Reference-counted open files, a lock per mount and read-mostly lookups let `open`, `read`, `stat` and `readdir` on `/boot` and OurFS v7 `/data` run on the calling CPU. SVCFUZZ on four CPUs and a parallel `find` and `hash` stress over 10,000 files pass with clean lock checks, and `kernellatency` shows these calls are no longer brokered. |
+| 529 | Make descriptor tables safe for concurrent threads. | Descriptor lookup uses the existing RCU (`include/rcu.h`); `dup`, `close` and close-on-exec take a per-process lock. When one thread closes a descriptor that another is reading, the read either finishes or fails cleanly, and the object is freed exactly once. A DPOR model and a QEMU stress of 8 threads racing `close`, `dup`, `read` and `write` pass with no leaks. |
+| 530 | Give the network stack its own locks and interrupt-driven VirtIO-net. | Per-socket locks and a lock per protocol table let send, receive, accept and close run on any CPU. VirtIO-net completions arrive by interrupt on QEMU; the frozen RP1 Ethernet driver keeps polling. Four TCP streams on four CPUs run at the same time, the total throughput is recorded against the current build, and the TCP, UDP, DNS and TLS suites pass. |
+| 531 | Take the process lifecycle off the boot CPU. | `fork`, `exec`, `exit`, `wait` and signal delivery run on the calling CPU under a process-table lock and per-process locks, and cross-CPU signals use an IPI. The broker keeps an explicit table of the calls it still owns, `kernellatency` reports the brokered share, and CI fails if a reference workload's brokered share rises. A bounded fork-and-exit storm on four CPUs returns pages, handles and ASIDs to the baseline. |
+
+Do 527 first so the other four tasks are checked as they land. The order of
+528–531 follows ADR 0006: file reads, descriptors, sockets, then processes.
+
+## Batch 9 · Physical memory and reclaim
+
+| ID | Task | Acceptance |
+| --- | --- | --- |
+| 532 | Track every physical page. | A page frame table holds a reference count, flags, owner and list links for each managed page, using at most 64 bytes per 4 KiB page (1.6 % of RAM). Shared, copy-on-write, page-table, heap and DMA pages all use it. `pageaudit` cross-checks every frame against its owner, and host tests cover reference overflow, double free and use after free under `-DebugMemory`. |
+| 533 | Add a page cache shared by `read`, `write` and mappings. | File data lives in cached pages indexed by file and offset and shared by `read`, `write`, file mappings and the OurFS v7 writer; the 8-page block cache stays for metadata. Dirty pages are written back by a kernel thread and by `fsync`, keeping v7's journal ordering. Large-file hash and compare tests pass, the seeded v7 power-cut fixtures still recover, and a 64 MiB sequential read in QEMU is at least twice as fast as today (measure the baseline first). |
+| 534 | Reclaim memory under pressure. | Active and inactive lists for file and anonymous pages, min, low and high watermarks per zone, a background reclaim thread, and bounded direct reclaim when an allocation would fail. In a 512 MiB QEMU guest, reading files that total 2 GiB completes, free memory stays above the min watermark, and the latency budget holds while reclaim runs. |
+| 535 | Replace the swap prototype with general swap. | Anonymous pages are written to a swap partition or file, page-table entries record where each one went, and a fault reads it back. Pages stay encrypted with a per-boot key as `page_swap.c` does today, and the 64-slot RAM and 8-slot disk limits go away. A 256 MiB QEMU guest runs a 768 MiB anonymous working set to completion with every page hash-verified; swap contents are discarded at boot. |
+| 536 | Choose out-of-memory victims predictably and warn early. | When reclaim fails, the OOM policy picks the process using the most memory relative to its budget, skips services marked critical, and stops it with a structured report (process, reason, memory use). Processes can wait for memory-pressure events on a descriptor. Every `oomchk` scenario picks the expected victim, and the shell stays responsive. |
+
+532 comes first. 533 and 534 need it, 535 needs 534, and 536 needs both 534
+and 535.
+
+## Batch 10 · Virtual memory
+
+| ID | Task | Acceptance |
+| --- | --- | --- |
+| 537 | Move the kernel into the upper half of the address space. | The kernel image, a linear map of all RAM, the heap arena and per-CPU data move to TTBR1, and TTBR0 holds only the current process. A new `vmaudit` command shows that no kernel address appears in user tables, an EL0 probe of every former kernel range faults, and the full QEMU suite passes on the Cortex-A53 and Cortex-A76 profiles. The Pi 5 build keeps the identity-mapped layout selectable until a capture exists. |
+| 538 | Randomize the kernel's virtual base (KASLR). | At boot the kernel picks its base and linear-map offset from the DTB `rng-seed` or the hardware RNG and relocates itself. Two QEMU boots report different bases; crash reports, `ucrash`, `flightview` and the GDB stub still resolve symbols; the release profile shows no kernel addresses to EL0. |
+| 539 | Replace fixed mapping slots with a tree of mapped regions. | Each address space keeps its mappings in a balanced tree, so the 1 GiB arena and the 4-region legacy limit no longer bound general mappings; after 537 a process can use the whole TTBR0 range. `mmapchk` creates and removes 10,000 mappings with randomized placement, and fault lookup time stays flat as the count grows. |
+| 540 | Map files through the page cache and share program text. | `MAP_SHARED` writes reach the file through writeback, `MAP_PRIVATE` copies on write from cached pages, and `msync`, partial `munmap` and `mprotect` work. The ELF loader maps text and read-only data from the page cache instead of copying from the in-kernel segment copy. Two processes see each other's shared writes, data survives `msync` and a reboot, and eight instances of one program share their text pages. |
+| 541 | Use large pages and wider ASIDs. | The linear map and large anonymous regions use 2 MiB blocks where alignment allows, and 16-bit ASIDs are used where `ID_AA64MMFR0_EL1` reports them. For the same workload, page-table pages and full TLB invalidations drop, and `asidbench` shows no full flush with more than 255 live processes on QEMU. |
+
+537 comes before 538 and 541, and 539 before 540. 540 also needs the page
+cache from 533.
+
+## Batch 11 · Scheduling, time and CPUs
+
+| ID | Task | Acceptance |
+| --- | --- | --- |
+| 542 | Add a fair scheduling class. | Ordinary processes move from today's priorities and weights to a fair class that tracks weighted virtual runtime; EDF and fixed-priority real-time classes run above it. With mixed weights on four CPUs, each process's CPU share over 10 s is within 5 % of its weight, and EDF deadlines are still met. |
+| 543 | Add high-resolution timers and a tickless kernel. | Per-CPU timer queues with microsecond resolution back sleeps, timeouts and user timers. A CPU with no runnable work, or a single runnable thread, stops its periodic tick. On an idle four-CPU QEMU guest, timer interrupts fall below 10 per second per CPU, and a timer test reports wakeup latency percentiles. |
+| 544 | Balance load and place wakeups well. | Run queues are balanced from their load averages, a waking thread goes to an idle CPU near its last one, and live FP/SIMD state migrates between CPUs. Eight CPU-bound and eight interactive processes on four CPUs keep every CPU above 90 % busy, and the interactive p99 wakeup latency stays under 2 ms in QEMU. The FP migration check left open in the earlier roadmap passes. |
+| 545 | Take CPUs offline and back online. | `cpu offline N` moves the CPU's threads, timers and IRQ routes elsewhere and turns it off with PSCI `CPU_OFF`; `cpu online N` brings it back. 100 offline and online cycles under load leave no stranded thread, timer or page. |
+| 546 | Measure real-time latency and bound priority inversion in the kernel. | A cyclictest-style tool measures timer wakeup latency under CPU, memory, file and network load, and CI budgets its p99 and maximum. Kernel sleeping locks pass their waiter's priority to the holder: in a seeded test, a high-priority thread blocked on a lock held by a low-priority thread is not delayed by medium-priority work. |
+
+This batch can start once Batch 7 is done. Full tickless operation in 543
+also needs the interrupt-driven I/O from 530 and 554, because interactive and
+network sessions tick today only to poll devices.
+
+## Batch 12 · Processes, threads, signals and IPC
+
+| ID | Task | Acceptance |
+| --- | --- | --- |
+| 547 | Make threads a general resource. | The 3-threads-per-process limit gives way to the process budget. Thread-local storage, detach and join, per-thread signal masks and a thread-safe libc (per-thread `errno`, locked stdio, a thread-safe allocator). 64 threads per process on four CPUs pass mutex, condition variable and futex stress, and the libc tests pass with threads. |
+| 548 | Complete the signal model. | Handlers with masks and flags, an alternate signal stack, restart of interrupted syscalls (built on 524), `SIGCHLD`, `SIGALRM`, stop and continue for job control, and a fault address for `SIGSEGV` handlers. A signal conformance suite passes on AArch64, and on x86-64 and RV64 after tasks 557–558. |
+| 549 | Enforce credentials everywhere. | Real, effective and saved UID and GID, supplementary groups and irreversible privilege drops. The VFS checks owner, group and mode on every open, create, rename, unlink and exec on OurFS v7 and the RAM filesystems, and privileged kernel operations require an explicit capability rather than monitor access. A permission matrix test (owner, group and other, each with read, write and execute) passes, and a dropped privilege cannot be regained. |
+| 550 | Add one readiness API for every descriptor type. | An epoll-style interface reports readiness for files, pipes, sockets, timers, signals and process exit, with level and edge triggering; the existing multi-source waits become a wrapper over it. A test server keeps 256 TCP connections and 64 timers in one event loop, and the DPOR model finds no lost wakeup. |
+| 551 | Account for and limit resources. | Per-thread user and system CPU time; limits on open files, address space, CPU time, process count and stack; process groups and sessions with a controlling terminal. `ps` and `top` show them. Hierarchical groups extend today's page budgets with CPU and process-count limits. Each limit returns its documented error when reached, and measured CPU time matches a calibrated busy loop within 2 %. |
+
+548 and 550 need sleeping syscalls from 524. Do 547 before 548, because
+per-thread signal masks come with the thread work.
+
+## Batch 13 · Storage and the VFS
+
+| ID | Task | Acceptance |
+| --- | --- | --- |
+| 552 | Give the VFS name and inode caches and a real mount table. | Reference-counted inodes and a name cache with negative entries speed up path lookup; any filesystem can be mounted on any directory; symbolic links are followed with a depth limit where the filesystem supports them. Warm path lookups are at least three times faster in a benchmark, unmount refuses a busy mount, and a concurrent rename and unlink stress passes. |
+| 553 | Boot with a disk-backed root and start user space from init. | OurFS v7 is mounted as `/` and a page-cache-backed tmpfs at `/tmp`, without the RAMFS 64-node and 4 KiB limits. A user-space init (PID 1) starts services from a configuration file, reaps orphans and shuts down cleanly. QEMU boots to a shell with `/` on v7, files persist across reboots, and a failed root check falls back to today's RAM root with a clear message. |
+| 554 | Add an asynchronous block layer. | Request queues with merging and a deadline scheduler, asynchronous submission with completion callbacks, interrupt-driven VirtIO block completions on QEMU (ADR 0006 stage 4), and explicit flush and FUA requests for filesystems. Sequential and random throughput on VirtIO block and QEMU NVMe is recorded against the current build, and the v7 `fsync` and power-cut fixtures pass. Pi storage drivers keep their current path while frozen. |
+| 555 | Support large files end to end and check data online. | 64-bit sizes and offsets through the VFS and every file syscall, without the v5-era `VFS_FILE_MAX` limit on OurFS v7; delayed allocation with extent preallocation; and online v7 scrub as preemptible kernel work. A 4 GiB file is written, read back and hash-checked in QEMU, and a scrub runs during a workload within the latency budget. |
+| 556 | Test crash consistency systematically. | Record every block write during a workload, then replay each prefix, plus the reorderings the flush rules allow, onto a copy, run `fsck-v7` and check file contents. Several thousand crash points across create, rename, append, truncate, `fsync` and mapped-file writeback leave no unrecoverable image, and the harness runs in CI. |
+
+553 needs 552 and the page cache from 533. 554 needs 524, and 556 should run
+against every later storage change.
+
+## Batch 14 · Portability, hardening and kernel quality
+
+| ID | Task | Acceptance |
+| --- | --- | --- |
+| 557 | Port RV64 to the shared core (ADR 0007 stage 3). | RV64 builds on the shared process, syscall and VFS core behind a build switch, `scripts/test-cross-arch.py` passes on both implementations, and the old RV64 runtime is deleted. |
+| 558 | Port x86-64 to the shared core (ADR 0007 stage 4). | The same acceptance on x86-64. The remaining policy difference, refusing to restrict a process that has live threads, disappears. |
+| 559 | Harden kernel memory. | Every kernel mapping is writable or executable, never both. Page tables, exception vectors, the syscall table and other boot-time data become read-only after initialization, guard pages surround kernel stacks, and PAC and BTI are enabled when the CPU reports them (QEMU `-cpu max`). A hardening self-test that writes kernel text, read-only data and read-only-after-init data, and executes heap memory, gets a contained fault and a report each time. |
+| 560 | Trace and inspect the kernel. | Static tracepoints for scheduling, syscalls, page faults, IRQs, locks and reclaim write to per-CPU ring buffers, exported to Perfetto through the existing `flightview` path. `/proc` gains per-process status, memory maps, open descriptors and a new `vmstat` report. With tracing off the cost is within measurement noise; with scheduler tracing on it stays below 3 %. |
+| 561 | Test the kernel from the inside and measure coverage. | An in-kernel unit test runner, also built on the host, for the allocators, VM, scheduler and VFS. Syscall conformance and fuzzing on RV64 and x86-64 (left open by task 513). QEMU code coverage of the kernel with a floor enforced in CI, and a 12-hour SMP soak run. |
+
+Port RV64 and x86-64 after Batch 8, so they move onto the concurrent core
+instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
+
+## Suggested order
+
+1. Batch 7 (522–526), with the first version of the test runner from 561.
+2. Batch 8 (527–531).
+3. Batch 9 (532–536) and Batch 11 (542–546) side by side.
+4. Batch 10 (537–541).
+5. Batch 12 (547–551) and Batch 13 (552–556).
+6. Tasks 557–558, then the rest of 559–561.
+
+## Pi 5 captures when hardware returns
+
+These tasks change behaviour that QEMU cannot confirm on the Pi 5. Each one
+stays below **works** until its capture exists.
+
+- **523, 524, 526:** exception entry on per-thread stacks and kernel
+  preemption on the Cortex-A76, under the same four-CPU workloads.
+- **525:** the real cost of console output at 115200 baud, then the PL011
+  transmit interrupt before it becomes the Pi default.
+- **527–531:** lock words in cacheable memory on BCM2712 under four-CPU
+  stress, because exclusive accesses to Normal-NC memory abort.
+- **533, 554:** page cache and block layer over USB storage, including cache
+  maintenance around DMA.
+- **537, 538, 541:** the upper-half kernel, KASLR and block mappings with
+  the Pi firmware's memory map and DTB placement.
+- **543, 545:** tickless timers and PSCI `CPU_OFF` and `CPU_ON` with the Pi
+  firmware.
+- **553:** booting with `/` on OurFS v7 from spare media, with a power cut.
+
+## Not in this plan
+
+New device drivers, the desktop, network protocols and packaging are out of
+scope. The frozen Pi-only drivers stay as they are, and new hardware support
+starts only after the freeze is lifted.
