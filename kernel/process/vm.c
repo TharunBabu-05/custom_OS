@@ -228,8 +228,10 @@ bool proc_user_range(struct process *p, uint64_t address, size_t bytes, bool wri
     return !cow || proc_cow_write(space, first, last);
 }
 
-static bool copy_fault_pending;
-static unsigned copy_fault_slot;
+/* Slot + 1 of the first process with a failed copy, or 0. Syscalls that copy
+ * user memory run on the boot CPU, but the state is atomic so a copy from any
+ * CPU records its victim without losing or tearing it. */
+static unsigned copy_fault_owner;
 static uint64_t copy_faults;
 
 bool proc_user_copy(const struct process *p, uint64_t address, void *buffer, size_t bytes, bool to_user)
@@ -237,14 +239,16 @@ bool proc_user_copy(const struct process *p, uint64_t address, void *buffer, siz
     unsigned char *b = buffer;
     while (bytes) {
         struct user_translation t;
-        if (!process_translation(p, address, &t)) {
+        /* Writes need a page that is writable now. A deferred copy (pipe,
+         * poll, terminal input) may run after another thread made the page
+         * read-only, and a shared copy-on-write page must never be written. */
+        if (!process_translation(p, address, &t) || (to_user && t.kind != USER_PAGE_RW)) {
             /* Never hand the syscall stale kernel stack bytes as user data. */
             if (!to_user) { proc_zero(b, bytes); }
-            if (!copy_fault_pending) {
-                copy_fault_pending = true;
-                copy_fault_slot = p->slot;
-            }
-            ++copy_faults;
+            unsigned none = 0;
+            (void)__atomic_compare_exchange_n(
+                &copy_fault_owner, &none, p->slot + 1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+            (void)__atomic_add_fetch(&copy_faults, 1, __ATOMIC_RELAXED);
             return false;
         }
         size_t n = 4096 - (size_t)(address & 4095);
@@ -263,14 +267,15 @@ bool proc_user_copy(const struct process *p, uint64_t address, void *buffer, siz
 
 bool proc_settle_copy_fault(struct exception_frame *f, bool handled)
 {
-    if (!copy_fault_pending) { return handled; }
-    copy_fault_pending = false;
+    unsigned owner = __atomic_exchange_n(&copy_fault_owner, 0, __ATOMIC_ACQ_REL);
+    if (!owner) { return handled; }
+    unsigned copy_fault_slot = owner - 1;
     struct process *victim = proc_task_at(copy_fault_slot);
     if (!victim) { return handled; }
     console_write("Kernel user-copy check failed; stopping pid ");
     console_u64(process_pid(victim));
     console_write(" faults=");
-    console_u64(copy_faults);
+    console_u64(__atomic_load_n(&copy_faults, __ATOMIC_RELAXED));
     console_write("\n");
     if (proc_live(victim)) {
         proc_stop_process(victim, FAULTED, 125, 0);

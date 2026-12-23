@@ -762,9 +762,10 @@ bool proc_stack_pending(const struct process *p, uint64_t address, unsigned allo
 bool proc_user_range(struct process *p, uint64_t address, size_t bytes, bool write);
 
 /* Copy after proc_user_range validated the range. If a page has no
- * translation anyway, a kernel invariant was broken: the copy stops, the
- * unread part of a kernel buffer is zeroed, and the process is recorded for
- * proc_settle_copy_fault(), which stops only that process. Returns false then. */
+ * translation anyway, or a write finds a page that is not writable, the copy
+ * stops, the unread part of a kernel buffer is zeroed, and the process is
+ * recorded for proc_settle_copy_fault(), which stops only that process.
+ * Returns false then, so callers may ignore the result. */
 bool proc_user_copy(const struct process *p, uint64_t address, void *buffer, size_t bytes, bool to_user);
 /* Stop a process recorded by a failed proc_user_copy. Returns the updated
  * "handled" result for the exception that is about to return. */
