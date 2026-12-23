@@ -1,5 +1,11 @@
 # OurOS maintainer and hardware bench guide
 
+Tharun Babu created and maintains OurOS. Anyone may read, use and change the
+code under the [MIT license](../LICENSE), and contributions are welcome. Open
+an issue to discuss a larger change first, then send a pull request that
+passes the checks below. Report security problems privately as described in
+[SECURITY.md](../SECURITY.md), not in a public issue.
+
 ## Start from a clean checkout
 
 Clone the repository with Git and work from its root. Use Python 3.12, Git for Windows, Node.js (required by the Windows verification scripts and SDK/web test helpers) and the native host compiler from the [Windows setup guide](windows.md). Run the setup script to fetch and verify the pinned Arm toolchain and QEMU. The release BOM records the verified build-tool digests and firmware pins.
@@ -66,11 +72,26 @@ file neither marks Pi evidence stale in the README *Hardware check* column nor
 counts toward a commit's size. Keep reformatting in its own commit anyway, so
 review stays readable.
 
+Write each commit subject as `type(scope): summary` in the imperative, at most
+72 characters with no final period, for example
+`fix(net): derive TCP initial sequence numbers per RFC 6528`. Types are
+`feat`, `fix`, `docs`, `test`, `chore`, `refactor`, `perf`, `ci`, `build`,
+`style` and `revert`. The body says what changed, why, and how it was tested.
+
+After cloning, run this once so `git blame` skips formatting-only commits
+listed in [`.git-blame-ignore-revs`](../.git-blame-ignore-revs). GitHub's
+blame view reads that file without setup. [`.mailmap`](../.mailmap) gives
+each author one name in `git log` and `git shortlog`.
+
+```powershell
+git config blame.ignoreRevsFile .git-blame-ignore-revs
+```
+
 Keep each commit to three subsystems or fewer, with their tests, headers and
 scripts, and under 1,500 changed code lines. A subsystem is a directory such as
 `kernel/process`, `drivers/storage`, `network` or `lib`.
-`python scripts/check-commit-scope.py HEAD` checks the last commit, and CI
-checks every pushed commit. If a change must be larger or wider, say why in a
+`python scripts/check-commit-scope.py HEAD` checks the last commit's size and
+subject, and CI checks every pushed commit. If a change must be larger or wider, say why in a
 trailer line:
 
 ```text

@@ -289,6 +289,14 @@ the UART monitor or with offline access to the boot drive. [Security threat mode
 | [`lib/`](lib), [`user/runtime/`](user/runtime), [`user/applications/`](user/applications) | Freestanding libraries, application startup and syscall wrappers, shell, tools, and demos |
 | [`scripts/`](scripts), [`tests/`](tests), [`proofs/`](proofs) | Build and image tooling, automated tests, and original hardware captures |
 
+## Contributing and security
+
+Tharun Babu created OurOS and maintains it. Anyone may read, use, fork and
+change the code under the MIT license, and contributions are welcome. Start
+with the [maintainer guide](docs/CONTRIBUTING.md) for the build, the checks and
+the commit rules. Report vulnerabilities privately as described in
+[SECURITY.md](SECURITY.md).
+
 ## License and provenance
 
 Tharun Babu maintains OurOS. The original OurOS source is MIT-licensed.
