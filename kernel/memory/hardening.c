@@ -16,6 +16,11 @@ uint64_t worker_stack_guards[SMP_WORKER_LIMIT];
  * shadow bytes for the page, including the final partial 8-byte granule. */
 static uint16_t shadow[MMU_HEAP_SIZE / PAGE_SIZE];
 static uint64_t seed;
+/* The RNG driver is not running at boot, so early guards come from the seed.
+ * Without the firmware's /chosen/rng-seed that seed is only the timer and an
+ * address, which an attacker can guess. Count such guards so boot can say so. */
+static bool firmware_seeded;
+static unsigned weak_guards;
 
 uint64_t hardening_guard(void)
 {
@@ -24,6 +29,7 @@ uint64_t hardening_guard(void)
         uint64_t flags = irq_save();
         sample = seed += 0x9e3779b97f4a7c15ULL;
         sample ^= timer_ticks();
+        if (!firmware_seeded) { ++weak_guards; }
         irq_restore(flags);
     }
     sample = (sample ^ (sample >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -41,10 +47,19 @@ void hardening_bootstrap(uintptr_t dtb)
         uint64_t random;
         memcpy(&random, entropy, sizeof(random));
         seed ^= random;
+        firmware_seeded = random != 0;
     }
     __stack_chk_guard = hardening_guard();
     boot_stack_guard = hardening_guard();
     for (unsigned i = 0; i < SMP_WORKER_LIMIT; ++i) { worker_stack_guards[i] = hardening_guard(); }
+}
+
+unsigned hardening_weak_guards(void)
+{
+    uint64_t flags = irq_save();
+    unsigned count = weak_guards;
+    irq_restore(flags);
+    return count;
 }
 
 static void failure(const char *message, uintptr_t address) __attribute__((noreturn));

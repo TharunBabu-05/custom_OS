@@ -1404,6 +1404,12 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
 #ifdef OUROS_BUILD_COMMIT
     console_write("Build commit=" OUROS_BUILD_COMMIT "\n");
 #endif
+    unsigned weak_guards = hardening_weak_guards();
+    if (weak_guards) {
+        console_write("Security: no firmware rng-seed; ");
+        console_u64(weak_guards);
+        console_write(" stack guards use a guessable timer seed.\n");
+    }
     console_write(board.uart_clock ? "DTB discovered PL011 at " : "Firmware configured PL011 at ");
     console_hex(board.uart_base);
     if (board.uart_clock) {

@@ -4,6 +4,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Stack guards drawn without a hardware RNG or firmware rng-seed. */
+unsigned hardening_weak_guards(void);
+
 #ifdef OUROS_DEBUG_MEMORY
 extern uint64_t boot_stack_guard, worker_stack_guards[];
 void hardening_bootstrap(uintptr_t dtb);
