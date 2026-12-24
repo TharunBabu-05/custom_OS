@@ -386,6 +386,37 @@ bool page_monitor_command(const char *line)
         console_write(" frame_bytes=");
         console_u64(PMM_FRAME_BYTES);
         console_write("\n");
+        struct page_reclaim_stats reclaim = page_reclaim_stats();
+        static const char *const names[] = {
+            "free",
+            "min",
+            "low",
+            "high",
+            "lowest_free",
+            "direct_runs",
+            "direct_pages",
+            "background_runs",
+            "background_pages",
+            "direct_failures"};
+        const uint64_t values[] = {
+            reclaim.free,
+            reclaim.min,
+            reclaim.low,
+            reclaim.high,
+            reclaim.lowest_free,
+            reclaim.direct_runs,
+            reclaim.direct_pages,
+            reclaim.background_runs,
+            reclaim.background_pages,
+            reclaim.direct_failures};
+        console_write("Page reclaim");
+        for (unsigned i = 0; i < sizeof(values) / sizeof(*values); ++i) {
+            console_write(" ");
+            console_write(names[i]);
+            console_write("=");
+            console_u64(values[i]);
+        }
+        console_write("\n");
         uint64_t owners, mismatched;
         process_page_owners(&owners, &mismatched);
         console_write(mismatched ? "FAIL: page owners checked=" : "PASS: page owners checked=");

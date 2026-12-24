@@ -698,6 +698,9 @@ bool proc_reschedule(struct exception_frame *frame, bool timer, bool deadline)
         proc_network_checkpoint = true;
         goto kernel;
     }
+    /* Background reclaim runs in the kernel loop: return there at a tick
+     * that finds free memory below the low watermark. */
+    if (timer && page_reclaim_wanted()) { goto kernel; }
     /* Refresh can release a process context, including the one that trapped. */
     struct process *resume = proc_task_at(proc_current);
     unsigned slots = proc_scheduled_slots();
@@ -1484,6 +1487,7 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
         balloon_service();
         platform_health_service(false);
         network_worker_service();
+        page_reclaim_service();
         refresh_with_worker_park(worker_mask);
         if (!proc_foreground_live()) { break; }
         proc_service_file_hashes(flags);

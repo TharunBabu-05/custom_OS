@@ -1458,10 +1458,10 @@ void kfile_info(void)
     }
     console_write("\n");
     struct page_cache_stats cache = page_cache_stats();
-    static const char *const cache_names[] = {"pages",  "limit",     "hits",  "misses",
-                                              "filled", "evictions", "stale", "failures"};
-    const uint64_t cache_values[] = {cache.pages,  cache.limit,     cache.hits,  cache.misses,
-                                     cache.filled, cache.evictions, cache.stale, cache.failures};
+    static const char *const cache_names[] = {"pages",     "limit", "hits",     "misses",    "filled",
+                                              "evictions", "stale", "failures", "reclaimed", "metadata"};
+    const uint64_t cache_values[] = {cache.pages,     cache.limit, cache.hits,     cache.misses,    cache.filled,
+                                     cache.evictions, cache.stale, cache.failures, cache.reclaimed, cache.metadata};
     console_write("Page cache");
     for (unsigned i = 0; i < sizeof(cache_values) / sizeof(*cache_values); ++i) {
         console_write(" ");

@@ -130,7 +130,7 @@ static struct buddy_bank {
 static unsigned bank_count;
 static uint32_t heads[PAGE_POOL_COUNT + 1][PMM_BUDDY_MAX_ORDER + 1];
 static unsigned orders[PAGE_POOL_COUNT + 1];
-static uint64_t shared_pages;
+static uint64_t shared_pages, general_free, general_pages;
 static uint64_t down(uint64_t n) { return n & ~(PAGE_SIZE - 1); }
 static uint64_t up(uint64_t n) { return n > UINT64_MAX - (PAGE_SIZE - 1) ? UINT64_MAX : down(n + PAGE_SIZE - 1); }
 
@@ -337,7 +337,7 @@ bool pages_init(const struct memory_map *map, void *workspace, size_t bytes)
     usable_count = 0;
     bank_count = 0;
     used = NULL;
-    shared_pages = 0;
+    shared_pages = general_free = general_pages = 0;
     for (unsigned i = 0; i < PAGE_POOL_COUNT; ++i) { pools[i] = (struct memory_range){0}; }
     size_t needed = memory_pmm_workspace_bytes(map);
     if (!workspace || ((uintptr_t)workspace & 7) || !needed || bytes < needed ||
@@ -398,6 +398,9 @@ bool pages_init(const struct memory_map *map, void *workspace, size_t bytes)
     }
     stats.ram_bytes = total;
     stats.free_pages = stats.managed_pages;
+    general_pages = stats.managed_pages;
+    for (unsigned i = 0; i < PAGE_POOL_COUNT; ++i) { general_pages -= pools[i].size / PAGE_SIZE; }
+    general_free = general_pages;
     stats.usable_ranges = usable_count;
     stats.ready = stats.free_pages != 0;
     return stats.ready;
@@ -405,6 +408,7 @@ bool pages_init(const struct memory_map *map, void *workspace, size_t bytes)
 static bool account_allocation(uint32_t first, unsigned count, uint64_t *physical)
 {
     change_usage(first, first + count, true);
+    if (pool_kind(first) == PAGE_KIND_KERNEL) { general_free -= count; }
     frames_take(first, count);
     stats.free_pages -= count;
     stats.allocated_pages += count;
@@ -438,6 +442,7 @@ static void buddy_release(const struct memory_range *range, uint64_t physical, u
         }
     }
     uint32_t first = (uint32_t)(physical / PAGE_SIZE);
+    if (zone == BUDDY_GENERAL) { general_free += count; }
     frames_drop(first, count);
     change_usage(first, first + count, false);
     buddy_add_span(
@@ -567,9 +572,103 @@ static bool pcp_reclaim_all(const struct memory_range *window)
     return returned != 0;
 }
 
+static page_shrinker shrinker;
+static struct page_reclaim_stats reclaim;
+enum { DIRECT_BATCH = 64, DIRECT_ROUNDS = 8, BACKGROUND_BATCH = 256 };
+
+page_shrinker page_reclaim_register(page_shrinker shrink)
+{
+    page_shrinker previous = shrinker;
+    shrinker = shrink;
+    return previous;
+}
+
+static void watermarks(void)
+{
+    if (reclaim.min || !general_pages) { return; }
+    reclaim.min = general_pages / 64;
+    reclaim.low = general_pages / 32;
+    reclaim.high = general_pages / 16;
+    reclaim.lowest_free = general_free;
+}
+
+/* Outside the PMM lock: an allocation that would cross the min watermark
+ * first gives back reclaimable pages, a bounded number of rounds. */
+static void direct_reclaim(unsigned wanted)
+{
+    watermarks();
+    if (!shrinker || general_free >= reclaim.min + wanted) { return; }
+    ++reclaim.direct_runs;
+    for (unsigned round = 0; round < DIRECT_ROUNDS && general_free < reclaim.low + wanted; ++round) {
+        unsigned freed = shrinker(DIRECT_BATCH);
+        reclaim.direct_pages += freed;
+        if (!freed) {
+            ++reclaim.direct_failures;
+            break;
+        }
+    }
+}
+
+static void note_free_level(void)
+{
+    if (reclaim.min && general_free < reclaim.lowest_free) { reclaim.lowest_free = general_free; }
+}
+
+bool page_reclaim_wanted(void)
+{
+    watermarks();
+    return shrinker && reclaim.min && general_free < reclaim.low;
+}
+
+void page_reclaim_service(void)
+{
+    if (!page_reclaim_wanted()) { return; }
+    ++reclaim.background_runs;
+    unsigned budget = BACKGROUND_BATCH;
+    while (budget && general_free < reclaim.high) {
+        unsigned freed = shrinker(budget < DIRECT_BATCH ? budget : DIRECT_BATCH);
+        if (!freed) { break; }
+        reclaim.background_pages += freed;
+        budget = freed < budget ? budget - freed : 0;
+    }
+}
+
+struct page_reclaim_stats page_reclaim_stats(void)
+{
+    watermarks();
+    struct page_reclaim_stats out = reclaim;
+    out.free = general_free;
+    return out;
+}
+
+/* After a failed allocation (the general zone can run dry while the DMA
+ * and heap pools still hold free pages): reclaim a batch and say whether
+ * a retry can succeed. Bounded by DIRECT_ROUNDS per allocation. */
+static bool reclaim_after_failure(unsigned *round)
+{
+    if (!shrinker || *round >= DIRECT_ROUNDS) { return false; }
+    if (!*round) { ++reclaim.direct_runs; }
+    ++*round;
+    unsigned freed = shrinker(DIRECT_BATCH);
+    reclaim.direct_pages += freed;
+    if (!freed) { ++reclaim.direct_failures; }
+    return freed != 0;
+}
+
+static bool page_alloc_once(uint64_t *physical);
 bool page_alloc(uint64_t *physical)
 {
     if (!physical || !stats.ready) { return false; }
+    direct_reclaim(1);
+    unsigned round = 0;
+    do {
+        if (page_alloc_once(physical)) { return true; }
+    } while (reclaim_after_failure(&round));
+    return false;
+}
+
+static bool page_alloc_once(uint64_t *physical)
+{
 #if defined(__aarch64__) && !__STDC_HOSTED__
     if (pcp_enabled && pcp_alloc_local(physical)) { return true; }
 #endif
@@ -580,6 +679,7 @@ bool page_alloc(uint64_t *physical)
 #if defined(__aarch64__) && !__STDC_HOSTED__
     if (ok && pcp_enabled) { pcp_refill(guard.slot, *physical); }
 #endif
+    note_free_level();
     page_leave(guard);
     return ok;
 }
@@ -783,12 +883,17 @@ bool page_alloc_window(
     if (count == 1 && alignment == 1 && !window.base && window.size >= PMM_ADDRESS_LIMIT) {
         return page_alloc(physical);
     }
-    struct page_guard guard = page_enter();
-    bool ok = search_window(count, alignment, boundary, window, physical) ||
-        (window.size && window.base < PMM_ADDRESS_LIMIT && pcp_reclaim_all(&window) &&
-         search_window(count, alignment, boundary, window, physical));
-    if (!ok && count <= stats.free_pages) { ++stats.exhausted_allocations; }
-    page_leave(guard);
+    direct_reclaim(count);
+    unsigned round = 0;
+    bool ok;
+    do {
+        struct page_guard guard = page_enter();
+        ok = search_window(count, alignment, boundary, window, physical) ||
+            (window.size && window.base < PMM_ADDRESS_LIMIT && pcp_reclaim_all(&window) &&
+             search_window(count, alignment, boundary, window, physical));
+        if (!ok && count <= stats.free_pages) { ++stats.exhausted_allocations; }
+        page_leave(guard);
+    } while (!ok && reclaim_after_failure(&round));
     return ok;
 }
 bool page_pool_alloc(enum page_pool pool, unsigned count, struct memory_range window, uint64_t *physical)
@@ -1111,6 +1216,7 @@ bool pages_audit(struct page_audit *out)
             bool in_use = (used[page / 64] & (UINT64_C(1) << (page % 64))) != 0;
             const struct page_frame *frame = link_at((uint32_t)page);
             audit.bitmap_free_pages += !in_use;
+            audit.general_free += !in_use && i < usable_count;
             if (!frame || frame->kind >= PAGE_KIND_COUNT || (!frame->refs) != (frame->kind == PAGE_KIND_FREE) ||
                 (!in_use && frame->refs) || (frame->refs > 1 && frame->kind != PAGE_KIND_USER)) {
                 ok = false;
@@ -1128,7 +1234,7 @@ bool pages_audit(struct page_audit *out)
     }
 #endif
     ok = ok && audit.buddy_free_pages == stats.free_pages && audit.bitmap_free_pages == stats.free_pages &&
-        audit.shared_pages == shared_pages && audit.cached_frames == cached;
+        audit.shared_pages == shared_pages && audit.cached_frames == cached && audit.general_free == general_free;
     if (ok) { *out = audit; }
     page_leave(guard);
     return ok;

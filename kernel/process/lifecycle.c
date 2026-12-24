@@ -534,7 +534,8 @@ static struct background_resources background_usage(void)
 {
     /* Cached file pages belong to the page cache, not to the app that read them. */
     struct background_resources usage = {
-        .pages = network_worker_dma_pages() + vfs_data_owned_pages() + (unsigned)page_cache_stats().pages};
+        .pages = network_worker_dma_pages() + vfs_data_owned_pages() + (unsigned)page_cache_stats().pages +
+            (unsigned)page_cache_stats().metadata};
     uint32_t shared = 0;
     for (const struct supervised_service *s = proc_services; s; s = s->next) {
         const struct process *p = s->task;
@@ -821,6 +822,7 @@ int proc_run(
                 balloon_service();
                 platform_health_service(false);
                 network_worker_service();
+                page_reclaim_service();
                 proc_refresh();
                 if (!proc_foreground_live()) { break; }
                 proc_service_file_hashes(flags);

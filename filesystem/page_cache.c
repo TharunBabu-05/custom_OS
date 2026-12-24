@@ -1,11 +1,15 @@
 #include "page_cache.h"
-#include "heap.h"
 #include "memory.h"
 #include "vfs.h"
+#if defined(__aarch64__) && !__STDC_HOSTED__
+#include "smp.h"
+#endif
 
-/* Entries live in kmalloc'd chunks and are found through a hash of inode
- * and page index. Replacement is a clock over all entries. */
-enum { BUCKETS = 4096, CHUNK_ENTRIES = 256, CHUNK_LIMIT = 256, LIMIT_MAX = CHUNK_ENTRIES * CHUNK_LIMIT };
+/* Entries live in whole PMM pages (not the small kernel heap, which user
+ * faults need) and are found through a hash of inode and page index. A slot without a page waits on the empty list. Both
+ * replacement and reclaim use one clock: a recently referenced page gets a
+ * second chance. The cache grows only while free memory is above the high
+ * watermark; the PMM's reclaim calls page_cache_shrink() (task 534). */
 struct cache_entry {
     struct cache_entry *next;
     uint64_t revision, physical;
@@ -13,10 +17,17 @@ struct cache_entry {
     unsigned inode;
     bool referenced, live;
 };
-static struct cache_entry **buckets, *chunks[CHUNK_LIMIT];
+enum {
+    BUCKET_PAGES = 8,
+    BUCKETS = BUCKET_PAGES * PAGE_SIZE / sizeof(struct cache_entry *),
+    CHUNK_ENTRIES = PAGE_SIZE / sizeof(struct cache_entry),
+    LIMIT_MAX = 65536,
+    CHUNK_LIMIT = (LIMIT_MAX + CHUNK_ENTRIES - 1) / CHUNK_ENTRIES
+};
+static struct cache_entry **buckets, *chunks[CHUNK_LIMIT], *empty;
 static unsigned entries, hand;
 static struct page_cache_stats stats;
-static uint64_t reserve_pages;
+static bool busy;
 
 static unsigned bucket(unsigned inode, uint32_t index) { return (inode * 2654435761u ^ index * 40503u) % BUCKETS; }
 
@@ -26,13 +37,17 @@ static bool ready(void)
 {
     if (buckets) { return true; }
     struct page_stats pages = pages_stats();
-    uint64_t limit = pages.managed_pages / 4;
+    uint64_t limit = pages.managed_pages / 4 * 3;
     if (limit > LIMIT_MAX) { limit = LIMIT_MAX; }
     if (limit < PAGE_CACHE_READ_AHEAD * 4) { return false; }
-    buckets = kcalloc(BUCKETS, sizeof(*buckets));
+    uint64_t physical;
+    if (!page_alloc_run(BUCKET_PAGES, &physical)) { return false; }
+    buckets = (struct cache_entry **)(uintptr_t)physical;
+    __builtin_memset(buckets, 0, BUCKET_PAGES * PAGE_SIZE);
+    stats.metadata += BUCKET_PAGES;
     stats.limit = limit;
-    reserve_pages = pages.managed_pages / 8;
-    return buckets != NULL;
+    (void)page_reclaim_register(page_cache_shrink);
+    return true;
 }
 
 static void unlink_entry(struct cache_entry *entry)
@@ -52,37 +67,68 @@ static struct cache_entry *find(unsigned inode, uint32_t index)
     return NULL;
 }
 
-/* An entry with a page: a new one below the limit while an eighth of RAM
- * stays free, else the clock's choice. Reclaim under pressure is task 534. */
-static struct cache_entry *claim(void)
+static bool may_grow(void)
 {
-    if (entries < stats.limit && (!entries || pages_stats().free_pages > reserve_pages)) {
-        if (!(entries % CHUNK_ENTRIES)) {
-            chunks[entries / CHUNK_ENTRIES] = kcalloc(CHUNK_ENTRIES, sizeof(struct cache_entry));
-            if (!chunks[entries / CHUNK_ENTRIES]) { return NULL; }
-        }
-        struct cache_entry *entry = entry_at(entries);
-        if (!page_alloc(&entry->physical)) { return NULL; }
-        (void)page_set_kind(entry->physical, 1, PAGE_KIND_CACHE, 0);
-        ++entries;
-        ++stats.pages;
-        return entry;
-    }
+    struct page_reclaim_stats reclaim = page_reclaim_stats();
+    return stats.pages < stats.limit && reclaim.free > reclaim.high + PAGE_CACHE_READ_AHEAD;
+}
+
+/* The clock's next victim among slots that hold a page, or NULL. A search
+ * gives at most CLOCK_SCAN referenced pages a second chance and then takes
+ * the next page regardless, so one fault or reclaim never walks the whole
+ * cache (the latency budget is 2 ms). */
+enum { CLOCK_SCAN = 256 };
+static struct cache_entry *victim(void)
+{
+    uint64_t revision = vfs_v7_revision();
+    unsigned spared = 0;
     for (unsigned scanned = 0; entries && scanned < 2 * entries; ++scanned) {
         struct cache_entry *entry = entry_at(hand);
         hand = (hand + 1) % entries;
         if (!entry->physical) { continue; }
-        if (entry->live && entry->referenced && entry->revision == vfs_v7_revision()) {
+        if (entry->live && entry->referenced && entry->revision == revision && spared < CLOCK_SCAN) {
             entry->referenced = false;
+            ++spared;
             continue;
         }
-        if (entry->live) {
-            unlink_entry(entry);
-            ++stats.evictions;
-        }
+        if (entry->live) { unlink_entry(entry); }
         return entry;
     }
     return NULL;
+}
+
+/* An entry with a page: a new page while the cache may grow, else a
+ * reused page chosen by the clock. */
+static struct cache_entry *claim(void)
+{
+    if (may_grow()) {
+        struct cache_entry *entry = empty;
+        if (entry) {
+            empty = entry->next;
+        } else if (entries < LIMIT_MAX) {
+            uint64_t physical;
+            if (!(entries % CHUNK_ENTRIES) && page_alloc(&physical)) {
+                chunks[entries / CHUNK_ENTRIES] = (struct cache_entry *)(uintptr_t)physical;
+                __builtin_memset(chunks[entries / CHUNK_ENTRIES], 0, PAGE_SIZE);
+                ++stats.metadata;
+            }
+            entry = chunks[entries / CHUNK_ENTRIES] ? entry_at(entries++) : NULL;
+        }
+        if (entry) {
+            *entry = (struct cache_entry){0};
+            if (page_alloc(&entry->physical)) {
+                (void)page_set_kind(entry->physical, 1, PAGE_KIND_CACHE, 0);
+                ++stats.pages;
+                return entry;
+            }
+            entry->physical = 0;
+            entry->next = empty;
+            empty = entry;
+        }
+    }
+    struct cache_entry *entry = victim();
+    if (entry) { ++stats.evictions; }
+    return entry;
 }
 
 /* One v7 read for the whole read-ahead run, then a copy into each page. */
@@ -131,9 +177,20 @@ static bool fill(unsigned inode, uint64_t file_bytes, uint32_t index, uint64_t r
     return true;
 }
 
+static bool read_pages(unsigned inode, uint64_t file_bytes, uint64_t offset, void *buffer, size_t bytes);
 bool page_cache_read(unsigned inode, uint64_t file_bytes, uint64_t offset, void *buffer, size_t bytes)
 {
-    if (!inode || offset > file_bytes || bytes > file_bytes - offset || !ready()) { return false; }
+    if (!inode || offset > file_bytes || bytes > file_bytes - offset || busy || !ready()) { return false; }
+    /* Allocating a page may run reclaim, which must not shrink a cache
+     * that is in the middle of filling. */
+    busy = true;
+    bool ok = read_pages(inode, file_bytes, offset, buffer, bytes);
+    busy = false;
+    return ok;
+}
+
+static bool read_pages(unsigned inode, uint64_t file_bytes, uint64_t offset, void *buffer, size_t bytes)
+{
     uint64_t revision = vfs_v7_revision();
     unsigned char *out = buffer;
     while (bytes) {
@@ -163,15 +220,21 @@ struct page_cache_stats page_cache_stats(void) { return stats; }
 
 unsigned page_cache_shrink(unsigned pages)
 {
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    if (smp_current_worker()) { return 0; } /* boot CPU only */
+#endif
+    if (busy || !buckets) { return 0; }
     unsigned freed = 0;
-    while (freed < pages && entries) {
-        struct cache_entry *entry = entry_at(entries - 1);
-        if (entry->live) { unlink_entry(entry); }
-        if (entry->physical && page_free(entry->physical)) { ++freed; }
-        *entry = (struct cache_entry){0};
-        --entries;
+    while (freed < pages && stats.pages) {
+        struct cache_entry *entry = victim();
+        if (!entry) { break; }
+        uint64_t physical = entry->physical;
+        entry->physical = 0;
+        entry->next = empty;
+        empty = entry;
         --stats.pages;
-        if (hand >= entries) { hand = 0; }
+        ++stats.reclaimed;
+        if (page_free(physical)) { ++freed; }
     }
     return freed;
 }

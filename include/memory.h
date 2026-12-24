@@ -122,6 +122,24 @@ struct page_frame_info {
     uint32_t owner;
 };
 bool page_set_kind(uint64_t physical, unsigned count, enum page_kind kind, uint32_t owner);
+/* Reclaim (task 534). Watermarks apply to the general zone (managed pages
+ * outside the DMA, heap and user pools, which have their own reserves):
+ * min 1/64, low 1/32, high 1/16 of its pages. A shrinker frees up to the given number of
+ * reclaimable pages and returns how many it freed; it must not be called
+ * with the PMM lock held. An allocation that would take free memory below
+ * the min watermark first reclaims (direct reclaim, bounded); the kernel
+ * loop calls page_reclaim_service(), which reclaims from below the low
+ * watermark back up to the high one. */
+typedef unsigned (*page_shrinker)(unsigned pages);
+/* Returns the shrinker it replaces. */
+page_shrinker page_reclaim_register(page_shrinker);
+struct page_reclaim_stats {
+    uint64_t min, low, high, lowest_free, free;
+    uint64_t direct_runs, direct_pages, background_runs, background_pages, direct_failures;
+};
+struct page_reclaim_stats page_reclaim_stats(void);
+void page_reclaim_service(void);
+bool page_reclaim_wanted(void);
 bool page_frame_info(uint64_t physical, struct page_frame_info *out);
 /* Reference-counted user backing. The allocation owns the initial reference.
  * Retain/release run from the kernel root. The last release clears the page. */
@@ -138,7 +156,7 @@ struct page_audit {
     uint64_t free_blocks[PAGE_POOL_COUNT + 1][PMM_BUDDY_MAX_ORDER + 1];
     uint64_t buddy_free_pages, bitmap_free_pages;
     unsigned largest_order;
-    uint64_t kind_pages[PAGE_KIND_COUNT], shared_pages, cached_frames;
+    uint64_t kind_pages[PAGE_KIND_COUNT], shared_pages, cached_frames, general_free;
 };
 bool pages_audit(struct page_audit *out);
 void memory_boot_init(uintptr_t dtb, const char *board, uint64_t console, bool cache_requested, bool cache_user);
