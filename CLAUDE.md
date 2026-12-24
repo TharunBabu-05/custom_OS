@@ -35,6 +35,9 @@
 python scripts/format-code.py; python scripts/check-sources.py; python scripts/docs-index.py;
 powershell -File scripts/check-doc-sync.ps1; powershell -File scripts/verify-proof.ps1 -All
 - New kernel source files: add them to scripts/kernel-sources.psd1.
+- The shared core (kernel/process, kernel/syscall, kernel/scheduler) reaches the CPU only
+  through include/arch.h. No inline assembly or frame fields there; check with
+  python scripts/check-arch-interface.py (needs clang and the Arm GNU toolchain).
 - New docs: add a category in scripts/docs-index.py. Links must point at tracked files.
 - New syscalls or apps: update the counts in README.md and docs/os-status.md.
   The syscall ABI is append-only (python scripts/syscall-abi.py).

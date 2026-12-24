@@ -707,6 +707,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Set-ExecutionPolicy -Scope Process Bypass -Force
           & scripts/setup-windows.ps1
+      - name: Check the shared kernel core against the stub architecture
+        run: python scripts/check-arch-interface.py --clang $env:OUROS_CLANG
       - name: Cross-build with Clang and create the test disk
         run: |
           $ErrorActionPreference = 'Stop'

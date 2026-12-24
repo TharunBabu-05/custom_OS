@@ -172,6 +172,14 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
 5. Batch 12 (547–551) and Batch 13 (552–556).
 6. Tasks 557–558, then the rest of 559–561.
 
+## Progress
+
+- **522 (2026-12-24): done.** [`include/arch.h`](../include/arch.h) is the
+  interface; AArch64 implements it and
+  [`scripts/check-arch-interface.py`](../scripts/check-arch-interface.py)
+  builds and links the core against a stub architecture. Details are in
+  [ADR 0007](adr/0007-portable-kernel.md#progress).
+
 ## Pi 5 captures when hardware returns
 
 These tasks change behaviour that QEMU cannot confirm on the Pi 5. Each one

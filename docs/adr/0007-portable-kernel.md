@@ -53,6 +53,30 @@ in the meantime.
   the same result on all three architectures in QEMU. One difference
   remains: x86-64 refuses to restrict a process that has live threads
   (`UOS_EBUSY`) instead of revoking handles on other CPUs.
+- **Stage 2 (2026-12-24): done** (kernel plan task 522).
+  [`include/arch.h`](../../include/arch.h) lists everything `kernel/process`,
+  `kernel/syscall` and `kernel/scheduler` may ask of an architecture: the
+  saved user frame (system call number, arguments and result, call arguments
+  for user entry points, PC, return address, status, restart), the trap class
+  and a decoded memory fault, the user stack and thread pointer registers,
+  user-permission page probes and copies, the kernel task context, the
+  hardware debug state, and the out-of-line MMU, TLB, user page table, FP/SIMD,
+  interrupt, timer, IPI and console operations.
+  [`include/arch_aarch64.h`](../../include/arch_aarch64.h) implements it with
+  the code the core used inline before; the user page table format moved to
+  `arch/aarch64/mmu/user_mmu.c` and the debug registers to
+  `arch/aarch64/cpu/debug.c`. The mechanical part changed no instructions
+  apart from register allocation in ten functions, and
+  `tests/arch_fault_host.c` checks the new trap and fault decoding against the
+  old ESR expressions for every syndrome value.
+  [`scripts/check-arch-interface.py`](../../scripts/check-arch-interface.py)
+  compiles every core source for x86-64 against
+  [`include/arch_stub.h`](../../include/arch_stub.h), whose frame has other
+  field names, and links the result against `tests/arch_stub.c`. A frame
+  field, inline assembly or an unlisted call into `arch/aarch64` fails it; CI
+  runs it in the Clang job. Still AArch64-shaped and left for stage 3: the
+  `uos_debug_regs` and core-dump register layouts in the ABI, and the 8-bit
+  ASID allocator in `kernel/process/vm.c` (task 541 widens it).
 
 ## Alternatives considered
 
