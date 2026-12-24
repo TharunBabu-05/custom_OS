@@ -95,3 +95,17 @@ $env:OUROS_CLANG = Join-Path $clang 'clang.exe'
 $env:PATH = "$clang;$env:PATH"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-host.ps1 -Image $image -HostCompiler (Resolve-Path scripts/clang-sanitize.cmd).Path
 ```
+
+## In-kernel unit tests
+
+The monitor command `ktest [memory|scheduler|vfs]` runs the in-kernel unit
+tests in `kernel/ktest` on the live kernel: the page allocator and heap, the
+scheduler queues and EDF admission, and the RAM filesystem. Each case prints
+`KTEST PASS` or `KTEST FAIL` with the failing file, line and condition, and
+a summary line ends the run. Only the diagnostic kernel profile includes the
+cases. The same suites build natively in `tests/ktest_host.c`
+(`scripts/test-ktest.ps1`, part of `scripts/test-host.ps1`), and
+`scripts/test-ktest-qemu.py` runs them on Cortex-A53 and Cortex-A76, first on
+the boot CPU and then with all four CPUs online. A new case goes into one of
+the suite files (or a new one listed in `kernel/ktest/runner.c`) and must
+restore whatever state it changes.

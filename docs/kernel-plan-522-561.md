@@ -179,6 +179,11 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   [`scripts/check-arch-interface.py`](../scripts/check-arch-interface.py)
   builds and links the core against a stub architecture. Details are in
   [ADR 0007](adr/0007-portable-kernel.md#progress).
+- **561, first part (2026-12-24).** The in-kernel test runner:
+  `ktest [SUITE]` runs suites from `kernel/ktest` (allocators, scheduler
+  queues, RAMFS) in the kernel and natively on the host; see
+  [debugging](debugging.md#in-kernel-unit-tests). Coverage, cross-architecture
+  conformance and the soak run are still open.
 
 ## Pi 5 captures when hardware returns
 

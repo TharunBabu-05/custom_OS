@@ -1,7 +1,7 @@
 """Check that the shared kernel core uses the CPU only through include/arch.h.
 
-ADR 0007 stage 2. The shared core is kernel/process, kernel/syscall and
-kernel/scheduler. This check
+ADR 0007 stage 2. The shared core is kernel/process, kernel/syscall,
+kernel/scheduler and the in-kernel tests in kernel/ktest. This check
 
 1. compiles every core source for x86-64 against the stub architecture
    (-DOUROS_ARCH_STUB, include/arch_stub.h), once for the QEMU build and once
@@ -29,7 +29,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CORE = ["kernel/process", "kernel/syscall", "kernel/scheduler"]
+CORE = ["kernel/process", "kernel/syscall", "kernel/scheduler", "kernel/ktest"]
 ARCH_ENTRIES = ["arch/aarch64/boot/start.S", "arch/aarch64/boot/firmware.S"]
 ARCH_DRIVERS = ["drivers/timer/arch_timer.c", "drivers/uart/pl011.c", "drivers/irq/gic.c", "drivers/irq/gic_dt.c",
                 "drivers/irq/bcm2836_irq.c"]

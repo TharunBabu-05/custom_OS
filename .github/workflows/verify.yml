@@ -301,6 +301,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-kernel-latency-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-ktest-qemu.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-irq-qemu.ps1 -Handoff
           & scripts/test-mmu-qemu.ps1 -Handoff
           & scripts/test-tasks-qemu.ps1 -Handoff
