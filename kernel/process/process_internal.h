@@ -7,6 +7,7 @@
  * lower-EL slices on workers and broker their exceptions on the boot CPU. */
 #include "process.h"
 #include "nospec.h"
+#include "fd_table.h"
 #include "syscall_policy.h"
 #include "platform_health.h"
 #include "flight.h"
@@ -135,17 +136,6 @@ enum descriptor_kind {
 };
 
 enum { NUMBERED_NO_READ = 1, NUMBERED_NO_WRITE = 2, NUMBERED_PIPE = 4, NUMBERED_INHERIT = 8, NUMBERED_PTY = 16 };
-
-struct fd_reference {
-    uint64_t owner, token;
-    unsigned kind, refs;
-};
-
-struct numbered_fd {
-    uint64_t token;
-    struct fd_reference *object;
-    uint8_t kind, flags;
-};
 
 struct process;
 
@@ -306,6 +296,9 @@ struct process {
     bool io_failed;
     struct numbered_fd numbered[UOS_NUMBERED_FD_MAX];
     uint64_t fd_generation[UOS_NUMBERED_FD_MAX], wait_fd_generation[UOS_NUMBERED_FD_MAX];
+    /* Taken by threads changing the table inside a round (fd_table.h). */
+    struct smp_lock fd_lock;
+    struct fd_deferred fd_deferred;
     struct poll_table *poll_table;
     struct uos_poll_fd *poll_items;
     size_t local_stdio_bytes;
@@ -565,7 +558,8 @@ enum {
     LOCAL_FILE_WRITE = 32768,
     LOCAL_STREAM = 65536,
     LOCAL_NAMESPACE = 131072,
-    LOCAL_PATH_STAT = 262144
+    LOCAL_PATH_STAT = 262144,
+    LOCAL_DESCRIPTOR = 524288
 };
 
 struct sendfile_input {
@@ -1101,6 +1095,8 @@ int64_t proc_sendfile_call(struct process *p, uint64_t socket, uint64_t file, ui
 bool proc_numbered_timer_token(const struct process *p, uint64_t token);
 unsigned proc_timer_fd_ready(struct process *p, struct numbered_fd fd, uint64_t now);
 void proc_fd_reference_put(struct fd_reference *object);
+void proc_fd_drain(struct process *space);
+uint64_t proc_fd_drained(void);
 int64_t proc_local_name_call(struct process *p, uint64_t token, uint64_t address, uint64_t bytes, bool bind);
 int64_t proc_local_sendmsg(struct process *p, uint64_t token, const struct uos_local_msgvec *vec);
 int64_t

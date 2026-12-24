@@ -56,29 +56,29 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "cce4f63cbad498e0c2badfcbe2581118e965d14353e9c46e611ce44a4f753da8",
+      "source_sha256": "2a24bed302d1231c213f0666194c2a890ca0f3992b709bcaae2b7277a7317101",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
       "capture_commit": "dbbbc4c5a37b-dirty",
       "status": "dirty-capture",
-      "changed_files": 31,
+      "changed_files": 32,
       "capture_date": "2026-12-14"
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "88bc929db3f7ff66bfdab507f7f7df5372061105d1e06e10378a9d2e393438d1",
+      "source_sha256": "6c8d02a855008a328b274e86c331a6d4aed7f5199d8be24777dbeae61844207a",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
       "capture_commit": "f80cea73e22a-dirty",
       "status": "dirty-capture",
-      "changed_files": 24,
+      "changed_files": 25,
       "capture_date": "2026-12-13"
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "a69c818ab335facdcaaaebfdd83debf1ffeda5b02badaaba7bdad133c1c6b97c",
+      "source_sha256": "1fa3174c917dded179e15a3d4cd965c357990aaffedcaeefdff19477935f4741",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,13 +89,13 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "e2e40dd7181436f64071722c2857b17391dd9cf6b231c7952c9d081f0d13dd58",
+      "source_sha256": "d77573f4b0fc012683bc0d40826050a8dc59a4f2281f286d4834d2666f36df45",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
       "capture_commit": "b6d669b",
       "status": "stale",
-      "changed_files": 26,
+      "changed_files": 27,
       "capture_date": "2026-12-05"
     },
     "USB keyboard shell input": {

@@ -99,6 +99,9 @@ before it is enabled by default, and a Pi capture before it is called "works".
   with read-ahead, so most file reads no longer end the slice.
   `kernellatency` reports, per syscall number, how often a call made in a
   multicore round ran on its own CPU and how often it was brokered.
+  Threads on several CPUs also close and dup2 file descriptors under a
+  per-process descriptor lock (task 529); the round boundary is the grace
+  period after which a closed file is released.
 
 ## Alternatives considered
 

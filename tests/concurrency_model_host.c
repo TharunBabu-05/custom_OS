@@ -1,4 +1,5 @@
 #include "host_assert.h"
+#include "../kernel/process/fd_table.h"
 #include "futex_queue.h"
 #include "memory.h"
 #include "probe_vm.h"
@@ -81,6 +82,116 @@ static void enumerate(unsigned schedule[5], unsigned left[3], unsigned depth, un
     }
 }
 
+/* Descriptor tables (task 529): two readers copy slots 0 and 1 and then
+ * use what they copied; one thread closes slot 0, one dups slot 0 onto
+ * slot 1, one closes slot 1. Every step is atomic under the descriptor
+ * lock. The round boundary then releases what was detached. */
+enum { FD_MODEL_FILE = 3, FD_MODEL_SLOTS = 4, FD_MODEL_ACTORS = 5, FD_MODEL_STEPS = 7 };
+struct fd_model {
+    struct numbered_fd table[FD_MODEL_SLOTS];
+    struct fd_deferred deferred;
+    struct numbered_fd seen[2];
+    bool released[3];
+    unsigned releases[3], finished, failed, use_after_release;
+};
+
+static void fd_model_release(struct fd_model *m, struct numbered_fd fd)
+{
+    assert(fd.kind == FD_MODEL_FILE && fd.token >= 1 && fd.token <= 2);
+    if (m->released[fd.token]) { ++m->use_after_release; }
+    m->released[fd.token] = true;
+    ++m->releases[fd.token];
+}
+
+static void fd_model_defer_now(struct fd_model *m)
+{
+    for (unsigned i = 0; i < m->deferred.count; ++i) { fd_model_release(m, m->deferred.entries[i]); }
+    m->deferred.count = 0;
+}
+
+static void fd_model_step(struct fd_model *m, unsigned actor, unsigned step, bool immediate)
+{
+    if (actor < 2) {
+        if (!step) {
+            m->seen[actor] = m->table[actor];
+        } else if (m->seen[actor].kind == FD_MODEL_FILE) {
+            if (m->released[m->seen[actor].token]) { ++m->use_after_release; }
+            ++m->finished;
+        } else {
+            assert(!m->seen[actor].kind);
+            ++m->failed;
+        }
+        return;
+    }
+    bool ok = actor == 3 ? fd_table_dup_deferred(m->table, FD_MODEL_SLOTS, 0, 1, 0, 0, FD_MODEL_FILE, &m->deferred)
+                         : !m->table[actor == 2 ? 0 : 1].kind ||
+            fd_table_close_deferred(m->table, FD_MODEL_SLOTS, actor == 2 ? 0 : 1, FD_MODEL_FILE, &m->deferred);
+    /* Dup from an already closed slot is refused, as the boot CPU would. */
+    assert(ok || (actor == 3 && !m->table[0].kind));
+    if (immediate) { fd_model_defer_now(m); }
+}
+
+static unsigned fd_model_replay(const unsigned *schedule, bool immediate)
+{
+    struct fd_model m = {.table = {{.token = 1, .kind = FD_MODEL_FILE}, {.token = 2, .kind = FD_MODEL_FILE}}};
+    unsigned step[FD_MODEL_ACTORS] = {0};
+    for (unsigned i = 0; i < FD_MODEL_STEPS; ++i) {
+        unsigned actor = schedule[i];
+        fd_model_step(&m, actor, step[actor]++, immediate);
+    }
+    fd_model_defer_now(&m); /* the round boundary */
+    if (immediate) { return m.use_after_release; }
+    assert(!m.use_after_release && m.finished + m.failed == 2);
+    for (uint64_t token = 1; token <= 2; ++token) {
+        bool held = false;
+        for (unsigned s = 0; s < FD_MODEL_SLOTS; ++s) {
+            held |= m.table[s].kind == FD_MODEL_FILE && m.table[s].token == token;
+        }
+        /* Freed exactly once when no slot holds it, never while one does. */
+        assert(held ? !m.releases[token] : m.releases[token] == 1);
+    }
+    return 0;
+}
+
+static void fd_model_enumerate(unsigned *schedule, unsigned *left, unsigned depth, unsigned *count, unsigned *unsafe)
+{
+    if (depth == FD_MODEL_STEPS) {
+        (void)fd_model_replay(schedule, false);
+        *unsafe += fd_model_replay(schedule, true) != 0;
+        ++*count;
+        return;
+    }
+    for (unsigned i = 0; i < FD_MODEL_ACTORS; ++i) {
+        if (!left[i]) { continue; }
+        --left[i];
+        schedule[depth] = i;
+        fd_model_enumerate(schedule, left, depth + 1, count, unsafe);
+        ++left[i];
+    }
+}
+
+static void descriptor_model(void)
+{
+    unsigned schedule[FD_MODEL_STEPS], left[FD_MODEL_ACTORS] = {2, 2, 1, 1, 1}, count = 0, unsafe = 0;
+    fd_model_enumerate(schedule, left, 0, &count, &unsafe);
+    assert(count == 1260);
+    /* Releasing at close time instead of at the boundary must be caught. */
+    assert(unsafe > 0);
+    printf(
+        "PASS: descriptor close, dup and read replayed under %u schedules; releasing at close time "
+        "would use a freed file in %u of them.\n",
+        count, unsafe);
+    struct fd_deferred full = {.count = FD_DEFERRED_MAX};
+    struct numbered_fd table[2] = {{.token = 1, .kind = FD_MODEL_FILE}, {.token = 1, .kind = FD_MODEL_FILE}};
+    assert(!fd_table_close_deferred(table, 2, 0, FD_MODEL_FILE, &full) && table[0].kind);
+    struct fd_deferred room = {0};
+    assert(fd_table_close_deferred(table, 2, 0, FD_MODEL_FILE, &room) && !room.count && !table[0].kind);
+    assert(fd_table_close_deferred(table, 2, 1, FD_MODEL_FILE, &room) && room.count == 1);
+    struct fd_reference object = {.refs = 1};
+    table[0] = (struct numbered_fd){.token = 5, .object = &object, .kind = FD_MODEL_FILE};
+    assert(!fd_table_close_deferred(table, 2, 0, FD_MODEL_FILE, &room) && table[0].kind);
+}
+
 static void verifier(void)
 {
     struct probe_program p = {
@@ -120,6 +231,7 @@ int main(void)
     enumerate(schedule, left, 0, &count);
     assert(count == 30);
     verifier();
+    descriptor_model();
     puts("PASS: production run queue, futex, RCU and PMM replayed under 30 schedules.");
     puts("PASS: verifier checks stack, runtime bounds, registers and bytecode encoding.");
 }

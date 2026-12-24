@@ -125,8 +125,8 @@ static void stream_fd_close(struct process *p, struct numbered_fd fd)
 
 void proc_numbered_close(struct process *p, unsigned slot)
 {
-    struct numbered_fd old = p->numbered[slot];
-    p->numbered[slot] = (struct numbered_fd){0};
+    bool shared;
+    struct numbered_fd old = fd_table_detach(p->numbered, UOS_NUMBERED_FD_MAX, slot, FD_LOCAL, &shared);
     if (!old.kind) { return; }
     ++p->fd_generation[slot];
     if (old.object) {
@@ -137,12 +137,26 @@ void proc_numbered_close(struct process *p, unsigned slot)
         local_socket_close(old.token);
         return;
     }
-    for (unsigned i = 0; i < UOS_NUMBERED_FD_MAX; ++i) {
-        if (old.kind == p->numbered[i].kind && old.token == p->numbered[i].token) { return; }
-    }
+    if (shared) { return; }
     const struct descriptor_ops *ops = &fd_ops[old.kind];
     if (ops->close) { ops->close(p, old); }
 }
+
+/* Worker CPUs closed or replaced these entries in the round that just
+ * ended; no slice can still be using them. */
+static uint64_t fd_drained;
+void proc_fd_drain(struct process *space)
+{
+    struct fd_deferred done = space->fd_deferred;
+    space->fd_deferred.count = 0;
+    for (unsigned i = 0; i < done.count; ++i) {
+        const struct descriptor_ops *ops = &fd_ops[done.entries[i].kind];
+        if (ops->close) { ops->close(space, done.entries[i]); }
+    }
+    fd_drained += done.count;
+}
+
+uint64_t proc_fd_drained(void) { return fd_drained; }
 
 static int64_t pipe_transfer(struct process *p, bool reading, bool *blocked)
 {

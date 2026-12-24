@@ -368,8 +368,11 @@ the boot CPU between rounds.
 
 The boot CPU validates the FAT32 chain on the first nonempty read and keeps
 the resulting sector index with the open file description. During an EL0
-round the boot cache is stable. A worker can copy resident sectors without
-updating the cache or touching the storage controller. The index is released
+round the boot cache is stable. A worker copies from the boot file page cache
+(16 pages of 4 KiB) or from resident block-cache sectors without updating
+either cache or touching the storage controller. A brokered read of a boot
+file also fills the next 16 KiB of that file into the page cache, so a
+sequential reader is brokered about once per 16 KiB. The index is released
 with the last descriptor that refers to it.
 
 `worker_local_mask` adds `0x8` for `read`, `0x10` for `pread`, `0x20` for
@@ -383,9 +386,31 @@ The `WorkerBootReads` QEMU suite checks all five paths with both `nc` and
 `wb-user`, including a cross-page buffer, an error fallback, descriptor
 cleanup and unchanged disk contents.
 
+### Worker-local close and dup2
+
+Threads of one process share its numbered descriptor table. Inside an EL0
+round, `UOS_NFD_CLOSE` of a plain file descriptor and `UOS_NFD_DUP2` from one
+onto a free slot or another plain file descriptor run on the calling CPU
+under the process's descriptor lock (`fd_lock`, lock class `descriptor
+table`). Every slice that copies a table entry takes the same lock. A
+closed or replaced entry is only detached: when no other slot holds its
+file, the file is queued (up to eight per process) and released by
+`proc_fd_drain()` at the round boundary, before any brokered call. A thread
+that copied the entry before the close therefore finishes its read with a
+live file, and one that copies it afterwards gets EBADF. Sockets, pipes,
+IPC, timers, watches and calls made while a poll table exists still go to
+the boot CPU, and so do RAMFS `remove` and `replace` while a close of the
+same process is queued. `worker_local_mask` adds `0x80000`, and the
+multicore report adds `fd_local_closes`, `fd_local_dups` and
+`fd_deferred_releases`. [`kernel/process/fd_table.h`](../kernel/process/fd_table.h)
+holds the table rules; `tests/concurrency_model_host.c` replays them under
+all 1,260 orders of two readers, two closes and a dup, and
+`scripts/test-fd-race-qemu.py` races eight threads on four CPUs with
+`THRCHK.ELF fdrace`.
+
 ### Worker reads of checked OurFS v7 data
 
-Small brokered reads can populate one checked 4 KiB window per open file
+Small brokered reads can populate one checked 16 KiB window per open file
 description. A worker can copy from that window under the cursor lock in
 a later EL0 round. A v7 mutation invalidates the windows by advancing the
 volume revision. Reads also return to the broker when a shared file

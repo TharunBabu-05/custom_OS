@@ -32,6 +32,7 @@ enum smp_lock_class {
     LOCK_SOCKET,
     LOCK_HEAP,
     LOCK_PAGES,
+    LOCK_DESCRIPTOR,
     LOCK_TEST_A,
     LOCK_TEST_B,
     LOCK_CLASS_COUNT

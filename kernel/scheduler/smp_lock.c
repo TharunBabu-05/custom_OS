@@ -29,8 +29,9 @@ static const struct smp_lock *dynamic_locks[LOCKDEP_CLASSES];
 static unsigned dynamic_classes = LOCK_CLASS_COUNT, unclassified, lock_cycles, sleep_reports, irq_reports;
 static struct smp_lock lockdep_guard;
 static bool acquire(struct smp_lock *, unsigned, uint64_t, uint64_t);
-static const char *const class_names[LOCK_CLASS_COUNT] = {
-    "unclassified", "VFS cursor", "VFS namespace", "socket queue", "kernel heap", "page allocator", "test A", "test B"};
+static const char *const class_names[LOCK_CLASS_COUNT] = {"unclassified",     "VFS cursor",  "VFS namespace",
+                                                          "socket queue",     "kernel heap", "page allocator",
+                                                          "descriptor table", "test A",      "test B"};
 
 static bool lockdep_lock(unsigned slot)
 { return acquire(&lockdep_guard, slot, timer_ticks(), timer_frequency() / 100 + 1); }

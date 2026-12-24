@@ -238,6 +238,24 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   of 138). Still open: path `open`, `stat` and `readdir` on worker CPUs
   (they need a lookup cache and a lock per mount), SVCFUZZ and a 10,000-file
   `find` and `hash` stress under the lock checker.
+- **529 (2026-12-24): done for file descriptors on QEMU.** Threads of one
+  process on several CPUs close and dup2 plain file descriptors on the
+  calling CPU under a per-process descriptor lock; every slice copies table
+  entries under the same lock. The last close of a file only detaches it,
+  and the file is released at the next round boundary, which serves as the
+  grace period (no slice runs across one). The table rules live in
+  `kernel/process/fd_table.h`. `tests/concurrency_model_host.c` replays them
+  under all 1,260 interleavings of two readers, two closes and a dup: every
+  read finishes with a live file or fails with EBADF, and every file is
+  released exactly once; releasing at close time instead would use a freed
+  file in 658 of them. `scripts/test-fd-race-qemu.py` runs two
+  `THRCHK.ELF fdrace` processes of four threads each on four CPUs: about
+  2,300 local closes, 4,000 local dup2s and 800 deferred releases, no open
+  file left, and no lock or KASAN-lite report on the -DebugMemory kernel.
+  Per-process tables keep the existing four-thread limit, so the eight
+  threads come from two processes. Still open: sockets, pipes and other
+  descriptor kinds, close-on-exec, and descriptor lookup through
+  `include/rcu.h` once worker CPUs keep running across round boundaries.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

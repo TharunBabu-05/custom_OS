@@ -899,6 +899,68 @@ static unsigned slice_local_syscall(struct smp_user_slice *slice, struct excepti
     return kind;
 }
 
+/* Threads of one process on several CPUs change its descriptor table
+ * under fd_lock inside a round (fd_table.h); everyone else in the round
+ * copies an entry under the same lock. */
+static bool fd_table_enter(const struct process *space)
+{
+    return smp_lock_acquire_class(
+        (struct smp_lock *)&space->fd_lock, smp_current_slot(), timer_ticks(), timer_frequency() / 1000 + 1,
+        LOCK_DESCRIPTOR);
+}
+
+static void fd_table_leave(const struct process *space)
+{ smp_lock_release((struct smp_lock *)&space->fd_lock, smp_current_slot()); }
+
+static bool slice_fd_copy(const struct process *space, uint64_t slot, struct numbered_fd *fd)
+{
+    if (slot >= UOS_NUMBERED_FD_MAX || !fd_table_enter(space)) { return false; }
+    *fd = space->numbered[nospec_index(slot, UOS_NUMBERED_FD_MAX)];
+    fd_table_leave(space);
+    return true;
+}
+
+static uint64_t fd_local_closes, fd_local_dups;
+
+/* close and dup2 of plain file descriptors (task 529). The detached file
+ * is released by proc_fd_drain() at the round boundary. */
+static unsigned slice_descriptor_syscall(struct smp_user_slice *slice, struct exception_frame *f)
+{
+    uint64_t operation = ARCH_SYSCALL_ARG(f, 0), from = ARCH_SYSCALL_ARG(f, 1), to = ARCH_SYSCALL_ARG(f, 2),
+             flags = ARCH_SYSCALL_ARG(f, 3);
+    struct process *space = (struct process *)slice->descriptor_process;
+    if (ARCH_SYSCALL_NUMBER(f) != UOS_SYS_NUMBERED_FD || (operation != UOS_NFD_CLOSE && operation != UOS_NFD_DUP2)) {
+        return 0;
+    }
+    if (!space || proc_poll_tables || from >= UOS_NUMBERED_FD_MAX ||
+        (operation == UOS_NFD_DUP2 && (to >= UOS_NUMBERED_FD_MAX || (flags && flags != UOS_CLOEXEC)))) {
+        goto brokered;
+    }
+    from = nospec_index(from, UOS_NUMBERED_FD_MAX);
+    if (!fd_table_enter(space)) { goto brokered; }
+    bool done;
+    if (operation == UOS_NFD_CLOSE) {
+        done =
+            fd_table_close_deferred(space->numbered, UOS_NUMBERED_FD_MAX, (unsigned)from, FD_FILE, &space->fd_deferred);
+        if (done) { ++space->fd_generation[from]; }
+    } else {
+        to = nospec_index(to, UOS_NUMBERED_FD_MAX);
+        done = (space->numbered[to].kind || proc_descriptor_room(space)) &&
+            fd_table_dup_deferred(
+                   space->numbered, UOS_NUMBERED_FD_MAX, (unsigned)from, (unsigned)to, (uint8_t)flags, UOS_CLOEXEC,
+                   FD_FILE, &space->fd_deferred);
+        if (done && from != to) { ++space->fd_generation[to]; }
+    }
+    fd_table_leave(space);
+    if (!done) { goto brokered; }
+    __atomic_fetch_add(operation == UOS_NFD_CLOSE ? &fd_local_closes : &fd_local_dups, 1, __ATOMIC_RELAXED);
+    ARCH_SYSCALL_RESULT(f) = operation == UOS_NFD_CLOSE ? 0 : to;
+    return LOCAL_DESCRIPTOR;
+brokered:
+    ++slice->local_brokered;
+    return 0;
+}
+
 static unsigned slice_pipe_syscall(struct smp_user_slice *slice, struct exception_frame *f)
 {
     const struct process *p = slice->process;
@@ -982,7 +1044,8 @@ static unsigned slice_socket_syscall(struct smp_user_slice *slice, struct except
         slot >= UOS_NUMBERED_FD_MAX) {
         return 0;
     }
-    struct numbered_fd fd = p->numbered[nospec_index(slot, UOS_NUMBERED_FD_MAX)];
+    struct numbered_fd fd;
+    if (!slice_fd_copy(p, slot, &fd)) { return 0; }
     if (fd.kind == FD_LOCAL) {
         unsigned char data[UOS_LOCAL_MSG_MAX];
         if ((legacy && (!slice->process || (!reading && p->slot >= SERVICE_SLOT_BASE))) || network_worker_active() ||
@@ -1045,6 +1108,9 @@ static unsigned slice_namespace_syscall(struct smp_user_slice *slice, struct exc
         !slice_user_access(ARCH_SYSCALL_ARG(f, 0), (size_t)size, false)) {
         return 0;
     }
+    /* A file this process closed in this round stays open until the round
+     * boundary, so a remove or replace now would wrongly find it busy. */
+    if (!stat && __atomic_load_n(&p->fd_deferred.count, __ATOMIC_ACQUIRE)) { return 0; }
     char path[RAMFS_PATH_MAX];
     slice_usercopy(ARCH_SYSCALL_ARG(f, 0), path, (size_t)size, false);
     for (size_t i = 0; i < size; ++i) {
@@ -1100,12 +1166,11 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice, struct exceptio
     }
     bool numbered_write = call == UOS_SYS_NUMBERED_FD && ARCH_SYSCALL_ARG(f, 0) == UOS_NFD_WRITE;
     if (numbered_write) {
-        uint64_t slot = ARCH_SYSCALL_ARG(f, 1);
-        if (slot >= UOS_NUMBERED_FD_MAX || p->numbered[nospec_index(slot, UOS_NUMBERED_FD_MAX)].kind != FD_FILE ||
-            (p->numbered[nospec_index(slot, UOS_NUMBERED_FD_MAX)].flags & NUMBERED_NO_WRITE)) {
+        struct numbered_fd fd;
+        if (!slice_fd_copy(p, ARCH_SYSCALL_ARG(f, 1), &fd) || fd.kind != FD_FILE || (fd.flags & NUMBERED_NO_WRITE)) {
             return 0;
         }
-        token = proc_descriptor_file(p, p->numbered[nospec_index(slot, UOS_NUMBERED_FD_MAX)], &owner);
+        token = proc_descriptor_file(p, fd, &owner);
         address = ARCH_SYSCALL_ARG(f, 2);
         bytes = ARCH_SYSCALL_ARG(f, 3);
     }
@@ -1128,12 +1193,10 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice, struct exceptio
     if (call == UOS_SYS_FSTAT || numbered_stat) {
         bool no_write = false;
         if (numbered_stat) {
-            uint64_t slot = ARCH_SYSCALL_ARG(f, 1);
-            if (slot >= UOS_NUMBERED_FD_MAX || p->numbered[nospec_index(slot, UOS_NUMBERED_FD_MAX)].kind != FD_FILE ||
-                ARCH_SYSCALL_ARG(f, 3)) {
+            struct numbered_fd fd;
+            if (!slice_fd_copy(p, ARCH_SYSCALL_ARG(f, 1), &fd) || fd.kind != FD_FILE || ARCH_SYSCALL_ARG(f, 3)) {
                 goto brokered;
             }
-            struct numbered_fd fd = p->numbered[nospec_index(slot, UOS_NUMBERED_FD_MAX)];
             token = proc_descriptor_file(p, fd, &owner);
             address = ARCH_SYSCALL_ARG(f, 2);
             no_write = (fd.flags & NUMBERED_NO_WRITE) != 0;
@@ -1151,8 +1214,8 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice, struct exceptio
         bool legacy = call == UOS_SYS_STDIN;
         if (!legacy && ARCH_SYSCALL_ARG(f, 0) != UOS_NFD_READ) { return 0; }
         uint64_t slot = legacy ? 0 : ARCH_SYSCALL_ARG(f, 1);
-        if (slot >= UOS_NUMBERED_FD_MAX) { goto brokered; }
-        struct numbered_fd fd = p->numbered[nospec_index(slot, UOS_NUMBERED_FD_MAX)];
+        struct numbered_fd fd;
+        if (!slice_fd_copy(p, slot, &fd)) { goto brokered; }
         if (fd.kind != FD_FILE && fd.kind != FD_INPUT) { goto brokered; }
         if (proc_descriptor_pipe(p, fd.kind)) { return 0; }
         token = proc_descriptor_file(p, fd, &owner);
@@ -1249,6 +1312,7 @@ static bool slice_syscall(struct smp_user_slice *slice, struct exception_frame *
             if (!local) { local = slice_socket_syscall(slice, f); }
             if (slice->io_wait_bytes) { return false; }
             if (!local) { local = slice_namespace_syscall(slice, f); }
+            if (!local) { local = slice_descriptor_syscall(slice, f); }
             if (!local) { local = slice_file_syscall(slice, f); }
         }
         if (!local) { return false; }
@@ -1486,6 +1550,12 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
             smp_user_round(
                 slices + boot_count, lanes >> 1, proc_kernel_root, boot_count ? run_boot_slice : NULL, slices);
             (void)irq_save();
+            /* The round boundary is the grace period for descriptors that
+             * worker CPUs closed: release them before any brokered call. */
+            for (unsigned i = 0; i < count; ++i) {
+                struct process *space = (struct process *)slices[i].descriptor_process;
+                if (space && space->fd_deferred.count) { proc_fd_drain(space); }
+            }
             ++rounds;
             if (count > peak) { peak = count; }
             uint64_t longest = 0, cpu_busy[RUN_QUEUE_CPUS] = {0};
@@ -1627,6 +1697,12 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
     console_u64(local_calls);
     console_write(" worker_local_brokered=");
     console_u64(local_brokered);
+    console_write(" fd_local_closes=");
+    console_u64(__atomic_load_n(&fd_local_closes, __ATOMIC_RELAXED));
+    console_write(" fd_local_dups=");
+    console_u64(__atomic_load_n(&fd_local_dups, __ATOMIC_RELAXED));
+    console_write(" fd_deferred_releases=");
+    console_u64(proc_fd_drained());
     console_write(" worker_pipe_read=");
     console_u64(worker_pipe_read);
     console_write(" worker_pipe_written=");

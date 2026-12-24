@@ -222,6 +222,137 @@ static int counted(void *argument)
     return 0;
 }
 
+/* thrchk fdrace: four threads of one process race dup2, read, write, seek
+ * and close on descriptors that share one RAMFS file (task 529). Each
+ * thread dups the file into its own slot and closes its neighbour's, so a
+ * read either returns the file's only byte value or fails with EBADF. */
+enum { RACE_THREADS = 4, RACE_ROUNDS = 400, RACE_SLOT = 24 };
+struct race {
+    unsigned base, id;
+    const char *reader;
+    uint64_t reads, refused, closes, opens;
+};
+static struct race races[RACE_THREADS];
+static volatile uint32_t race_start;
+
+static bool race_result(int64_t result, int64_t expected) { return result == expected || result == UOS_EBADF; }
+
+static int racer(void *arg)
+{
+    struct race *r = arg;
+    if (!wait_change(&race_start)) { return 80; }
+    unsigned own = RACE_SLOT + r->id, next = RACE_SLOT + (r->id + 1) % RACE_THREADS;
+    for (unsigned i = 0; i < RACE_ROUNDS; ++i) {
+        if (uos_nfd_dup2(r->base, own, 0) != own) { return 81; }
+        if ((i & 3) == 2) {
+            /* Make this slot the only holder of a file, so the neighbour's
+             * close or the next dup2 releases it while others may read. */
+            int64_t extra = uos_nfd_open(r->reader, UOS_READ);
+            if (extra < 0 || uos_nfd_dup2((unsigned)extra, own, 0) != own || uos_nfd_close((unsigned)extra)) {
+                return 86;
+            }
+            ++r->opens;
+        }
+        char byte = 0;
+        if (!race_result(uos_nfd_seek(own, 0, UOS_SEEK_SET), 0)) { return 82; }
+        int64_t n = uos_nfd_read(own, &byte, 1);
+        if (n == 1 && (byte == 'x' || byte == 'y')) {
+            ++r->reads;
+        } else if (n == UOS_EBADF) {
+            ++r->refused;
+        } else if (n != 0) {
+            return 83;
+        }
+        if (!(i & 3) && !race_result(uos_nfd_write(own, "x", 1), 1)) { return 84; }
+        if (i & 1) {
+            if (!race_result(uos_nfd_close(next), 0)) { return 85; }
+            ++r->closes;
+        }
+    }
+    return 0;
+}
+
+/* Append text and a number; the whole line goes out in one write so that
+ * two racing processes cannot interleave inside it. */
+static unsigned put_field(char *line, unsigned at, const char *text, uint64_t value)
+{
+    while (*text) { line[at++] = *text++; }
+    char digits[21];
+    unsigned end = sizeof(digits) - 1;
+    digits[end] = 0;
+    do {
+        digits[--end] = (char)('0' + value % 10);
+        value /= 10;
+    } while (value);
+    while (digits[end]) { line[at++] = digits[end++]; }
+    return at;
+}
+
+static int fdrace(void)
+{
+    char path[40] = "/tmp/fdrace-", digits[21];
+    unsigned n = 12, end = sizeof(digits) - 1;
+    digits[end] = 0;
+    uint64_t pid = (uint64_t)uos_getpid();
+    do {
+        digits[--end] = (char)('0' + pid % 10);
+        pid /= 10;
+    } while (pid);
+    while (digits[end]) { path[n++] = digits[end++]; }
+    path[n] = 0;
+    char reader[44];
+    for (unsigned i = 0; i <= n; ++i) { reader[i] = path[i]; }
+    reader[n] = 'r';
+    reader[n + 1] = 0;
+    int64_t file = uos_nfd_open(reader, RW | UOS_CREATE | UOS_EXCL);
+    CHECK(file >= 0);
+    for (unsigned i = 0; i < 64; ++i) { CHECK(uos_nfd_write((unsigned)file, "y", 1) == 1); }
+    CHECK(!uos_nfd_close((unsigned)file));
+    file = uos_nfd_open(path, RW | UOS_CREATE | UOS_EXCL);
+    CHECK(file >= 0 && file < RACE_SLOT);
+    for (unsigned i = 0; i < 64; ++i) { CHECK(uos_nfd_write((unsigned)file, "x", 1) == 1); }
+    int64_t tids[RACE_THREADS] = {0};
+    for (unsigned i = 0; i < RACE_THREADS; ++i) {
+        races[i] = (struct race){.base = (unsigned)file, .id = i, .reader = reader};
+    }
+    for (unsigned i = 1; i < RACE_THREADS; ++i) {
+        tids[i] = uos_thread_create(racer, &races[i], 0);
+        if (tids[i] <= 0) {
+            char line[48];
+            unsigned at = put_field(line, 0, "FAIL: fdrace thread create error=", (uint64_t)-tids[i]);
+            line[at++] = '\n';
+            line[at] = 0;
+            uos_puts(line);
+            return 1;
+        }
+    }
+    __atomic_store_n(&race_start, 1, __ATOMIC_RELEASE);
+    CHECK(uos_word_wake(&race_start, RACE_THREADS) >= 0);
+    CHECK(racer(&races[0]) == 0);
+    for (unsigned i = 1; i < RACE_THREADS; ++i) { CHECK(uos_thread_join((uint64_t)tids[i]) == 0); }
+    uint64_t reads = 0, refused = 0, closes = 0, opens = 0;
+    for (unsigned i = 0; i < RACE_THREADS; ++i) {
+        reads += races[i].reads;
+        opens += races[i].opens;
+        refused += races[i].refused;
+        closes += races[i].closes;
+        CHECK(race_result(uos_nfd_close(RACE_SLOT + i), 0));
+    }
+    char byte;
+    CHECK(!uos_nfd_seek((unsigned)file, 0, UOS_SEEK_SET) && uos_nfd_read((unsigned)file, &byte, 1) == 1 && byte == 'x');
+    CHECK(!uos_nfd_close((unsigned)file) && !uos_remove(path, 0) && !uos_remove(reader, 0));
+    CHECK(reads > 0 && closes == RACE_THREADS * RACE_ROUNDS / 2);
+    char line[160];
+    unsigned at = put_field(line, 0, "PASS: fdrace four threads read=", reads);
+    at = put_field(line, at, " refused=", refused);
+    at = put_field(line, at, " closes=", closes);
+    at = put_field(line, at, " opens=", opens);
+    for (const char *tail = " with every read whole or EBADF.\n"; *tail;) { line[at++] = *tail++; }
+    line[at] = 0;
+    uos_puts(line);
+    return 0;
+}
+
 /* thrchk churn [N]: create and join N threads one after another (default
  * 1,000), so the kernel can be checked for leaked stacks and pages. */
 static int churn(void)
@@ -279,6 +410,7 @@ int app_main(void)
     char mode[16];
     if (uos_argc() > 1 && uos_arg(1, mode, sizeof(mode)) > 0) {
         if (mode[0] == 'd') { return descriptors(); }
+        if (mode[0] == 'f') { return fdrace(); }
         if (mode[0] == 'r') { return ring_lifetime(); }
         if (mode[0] == 'm') { return mutexes(); }
         if (mode[0] == 'c') { return churn(); }
