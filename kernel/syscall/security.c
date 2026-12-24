@@ -49,7 +49,7 @@ static int64_t restrict_syscalls(struct process *p, uint64_t address, uint64_t b
 
 unsigned proc_syscall_rule(const uint8_t *rules, const struct exception_frame *f)
 {
-    if (!rules || f->vector != 8 || f->esr != UINT64_C(0x56000000)) { return 0; }
+    if (!rules || arch_frame_trap(f) != ARCH_TRAP_SYSCALL) { return 0; }
     return syscall_filter_rule((const struct uos_syscall_filter *)rules, ARCH_SYSCALL_NUMBER(f));
 }
 

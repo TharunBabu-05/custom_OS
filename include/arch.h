@@ -72,7 +72,7 @@ enum arch_trap {
     ARCH_TRAP_WATCHPOINT,
     ARCH_TRAP_BREAKPOINT,
     ARCH_TRAP_FAULT, /* any other synchronous exception from user mode */
-    ARCH_TRAP_OTHER  /* not a user synchronous exception or IRQ */
+    ARCH_TRAP_OTHER /* not a user synchronous exception or IRQ */
 };
 
 enum arch_fault_kind { ARCH_FAULT_OTHER, ARCH_FAULT_TRANSLATION, ARCH_FAULT_ACCESS_FLAG, ARCH_FAULT_PERMISSION };
@@ -83,11 +83,11 @@ struct arch_fault {
     uint64_t address;
     enum arch_fault_kind kind;
     unsigned level;
-    bool write;             /* the access was a write */
-    bool address_valid;     /* address holds the faulting address */
-    bool table_walk;        /* the fault happened during a table walk */
+    bool write; /* the access was a write */
+    bool address_valid; /* address holds the faulting address */
+    bool table_walk; /* the fault happened during a table walk */
     bool cache_maintenance; /* raised by a cache maintenance instruction */
-    bool external;          /* external abort classification bit */
+    bool external; /* external abort classification bit */
 };
 
 /* AArch64 is the default, also for native host tests of AArch64 code;

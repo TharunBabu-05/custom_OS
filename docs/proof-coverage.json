@@ -56,29 +56,29 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "3cfb4ae7df83815b3cf908c6845d0a870f7958f5de1dac72f31eb8b7377e4185",
+      "source_sha256": "a5c7f2442672fc2ae473ecce0988ea1c50277873af82027d898d928e4e463de3",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
       "capture_commit": "dbbbc4c5a37b-dirty",
       "status": "dirty-capture",
-      "changed_files": 29,
+      "changed_files": 30,
       "capture_date": "2026-12-14"
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "7e8b28d0b55c788fd5bee0e6739962fad9befa258e58675fdf668b8071de414c",
+      "source_sha256": "3b0fd955dfe04f4efed96770da775448b395aba68d75cb6418b5d24c94dccd57",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
       "capture_commit": "f80cea73e22a-dirty",
       "status": "dirty-capture",
-      "changed_files": 22,
+      "changed_files": 23,
       "capture_date": "2026-12-13"
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "8a3446a2e8c69862c330259211c9fe0343bdf78cda8aaf6abd3b5c4dfafe988c",
+      "source_sha256": "ae63731d77b4eed7c29b78ef90bdb340629fcebf675a0bdf0fa2e931094fd7b9",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,13 +89,13 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "92317a180ec41eaea49a731cbbe027496f00ab182708139574b36fd6bba434cd",
+      "source_sha256": "93e945741ddbba02b3bbb11ff96d44a5ad286cb7e53da45fca82b9db6707db20",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
       "capture_commit": "b6d669b",
       "status": "stale",
-      "changed_files": 24,
+      "changed_files": 25,
       "capture_date": "2026-12-05"
     },
     "USB keyboard shell input": {
@@ -308,7 +308,7 @@
     },
     "Measured boot and integrity": {
       "maturity": "partial",
-      "source_sha256": "1231d7400625a31a8314869b9fc9f3ddf82a6f9801b3555367ec04491af7f9da",
+      "source_sha256": "d87ea8b36820ab4feee8c5e1f7600f393e36f501a4fa45a0484c8e2e401bb885",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-slot-b-cold-boot-2026-12-12.txt",

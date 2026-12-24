@@ -544,8 +544,6 @@ struct sendfile_input {
     uint64_t owner, handle, offset;
 };
 
-enum { STEP_PSTATE = 1u << 21, DEBUG_MASK = 1u << 9 };
-
 struct background_resources {
     unsigned pages, handles;
     bool cleanup_failed;

@@ -733,7 +733,7 @@ void proc_group_enter(const struct process *p)
 unsigned proc_scalar_syscall(
     struct exception_frame *f, uint64_t pid, uint64_t tid, unsigned argc, unsigned permissions, uint64_t hz)
 {
-    if (f->vector != 8 || (f->esr >> 26) != 0x15 || (f->esr & 0xffff)) { return 0; }
+    if (arch_frame_trap(f) != ARCH_TRAP_SYSCALL) { return 0; }
     switch (ARCH_SYSCALL_NUMBER(f)) {
         case UOS_SYS_TIME_MS:
             ARCH_SYSCALL_RESULT(f) = proc_ticks_ms(timer_ticks(), hz ? hz : timer_frequency());
@@ -866,7 +866,7 @@ static bool slice_env_get(const struct app_environment *env, struct exception_fr
 
 static unsigned slice_local_syscall(struct smp_user_slice *slice, struct exception_frame *f)
 {
-    if (f->vector != 8 || (f->esr >> 26) != 0x15 || (f->esr & 0xffff)) { return 0; }
+    if (arch_frame_trap(f) != ARCH_TRAP_SYSCALL) { return 0; }
     const void *snapshot;
     size_t bytes;
     unsigned kind;
@@ -1176,7 +1176,7 @@ brokered:
 
 static unsigned slice_string_syscall(struct smp_user_slice *slice, struct exception_frame *f)
 {
-    if (f->vector != 8 || (f->esr >> 26) != 0x15 || (f->esr & 0xffff) || !slice->args || !slice->cwd) { return 0; }
+    if (arch_frame_trap(f) != ARCH_TRAP_SYSCALL || !slice->args || !slice->cwd) { return 0; }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_ARG) {
         if (ARCH_SYSCALL_ARG(f, 0) >= slice->args->count) {
             ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
@@ -1212,7 +1212,7 @@ bool process_slice_syscall(struct smp_user_slice *slice, struct exception_frame 
 {
     if (slice->budgeted && slice->begin && timer_ticks() >= smp_slice_deadline(slice, slice->begin)) { return false; }
     if (proc_syscall_rule(slice->syscall_filter, f)) { return false; }
-    if (f->vector == 8 && ((f->esr >> 26) & 63) == 0x07 && slice->fp && !slice->fp_live) {
+    if (arch_frame_trap(f) == ARCH_TRAP_FP && slice->fp && !slice->fp_live) {
         /* First FP access in this process: zeroed registers, then retry. */
         fp_access(true);
         fp_zero();
@@ -1221,14 +1221,14 @@ bool process_slice_syscall(struct smp_user_slice *slice, struct exception_frame 
     }
     unsigned kind =
         proc_scalar_syscall(f, slice->caller_pid, slice->tid, slice->argc, slice->permissions, slice->counter_hz);
-    if (!kind && f->vector == 8 && f->esr == UINT64_C(0x56000000) && ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SCHED_CONTROL &&
+    if (!kind && arch_frame_trap(f) == ARCH_TRAP_SYSCALL && ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SCHED_CONTROL &&
         ARCH_SYSCALL_ARG(f, 0) == UOS_SCHED_SNAPSHOT && !slice->isolated && !proc_inventory_dirty) {
         unsigned cpu = smp_current_worker() ? smp_current_slot() + 1 : 0;
         ARCH_SYSCALL_RESULT(f) = proc_cpu_snapshot(slice->pid, cpu, true);
         kind = SCALAR_RCU;
     }
     if (!kind && slice->process) { kind = slice_string_syscall(slice, f); }
-    if (!kind && slice->process && !slice->debug_child && f->vector == 8 && f->esr == UINT64_C(0x56000000) &&
+    if (!kind && slice->process && !slice->debug_child && arch_frame_trap(f) == ARCH_TRAP_SYSCALL &&
         ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CREDENTIALS && ARCH_SYSCALL_ARG(f, 0) == UOS_CREDENTIAL_INFO) {
         struct uos_credentials info = {.uid = slice->uid, .gid = slice->gid, .capabilities = slice->permissions};
         if (slice_user_access(ARCH_SYSCALL_ARG(f, 1), sizeof(info), true)) {
@@ -1239,7 +1239,7 @@ bool process_slice_syscall(struct smp_user_slice *slice, struct exception_frame 
     }
     if (!kind) {
         unsigned local = slice->process ? slice_local_syscall(slice, f) : 0;
-        if (!local && f->vector == 8 && f->esr == UINT64_C(0x56000000)) {
+        if (!local && arch_frame_trap(f) == ARCH_TRAP_SYSCALL) {
             /* Keep both sides of a watched pipe visible to the observer. */
             if (slice->process && !proc_poll_tables) { local = slice_pipe_syscall(slice, f); }
             if (slice->io_wait_bytes) { return false; }
@@ -1518,7 +1518,7 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
                     proc_stop_process(p, FAULTED, 126, 0);
                     continue;
                 }
-                if (frames[i].vector == 9) {
+                if (arch_frame_trap(&frames[i]) == ARCH_TRAP_IRQ) {
                     ++proc_preemptions;
                     flight_preempt(false);
                 }
@@ -1550,9 +1550,7 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
                     ++pipe_parks;
                     ++p->calls;
                 } else {
-                    if (i >= boot_count && frames[i].vector == 8 && frames[i].esr == UINT64_C(0x56000000)) {
-                        ++worker_traps;
-                    }
+                    if (i >= boot_count && arch_frame_trap(&frames[i]) == ARCH_TRAP_SYSCALL) { ++worker_traps; }
                     (void)proc_dispatch_exception(&frames[i], false, true);
                 }
                 if (proc_poll_tables) { proc_poll_observe_all(timer_ticks()); }

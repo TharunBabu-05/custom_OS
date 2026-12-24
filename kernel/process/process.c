@@ -989,48 +989,11 @@ static bool crash_read_user(void *context, uint64_t address, void *out, size_t b
     return true;
 }
 
-static bool stepping;
-
-static uint64_t step_debug_control, active_watch;
-
-static bool watch_available(void)
-{
-    uint64_t features;
-    __asm__ volatile("mrs %0,id_aa64dfr0_el1" : "=r"(features));
-    unsigned version = (unsigned)features & 15u;
-    return version >= 6 && version != 15;
-}
-
-static void debug_hw(bool step, uint64_t watch)
-{
-    if (step == stepping && watch == active_watch) { return; }
-    if (!stepping && !active_watch) { __asm__ volatile("mrs %0,mdscr_el1" : "=r"(step_debug_control)); }
-    if (watch != active_watch) {
-        __asm__ volatile("msr dbgwcr0_el1,xzr; isb" ::: "memory");
-        if (watch) {
-            /* Match all bytes of one aligned word, store only, from EL0. */
-            uint64_t control = (0xffu << 5) | (2u << 3) | (2u << 1) | 1u;
-            __asm__ volatile("msr dbgwvr0_el1,%0; msr dbgwcr0_el1,%1" ::"r"(watch), "r"(control) : "memory");
-        }
-    }
-    uint64_t control =
-        step || watch ? (step_debug_control & ~((1ULL << 13) | 1u)) | (1ULL << 15) | step : step_debug_control;
-    __asm__ volatile("msr mdscr_el1,%0; isb" ::"r"(control) : "memory");
-    stepping = step;
-    active_watch = watch;
-}
-
 void proc_debug_prepare(struct process *p, struct exception_frame *frame)
 {
-    debug_hw(p->debug_step, p->debug_watch);
+    arch_debug_program(p->debug_step, p->debug_watch);
     if (!p->debug_child) { return; }
-    frame->spsr &= ~(uint64_t)STEP_PSTATE;
-    if (p->debug_step || p->debug_watch) {
-        frame->spsr &= ~(uint64_t)DEBUG_MASK;
-        if (p->debug_step && !p->debug_pending) { frame->spsr |= STEP_PSTATE; }
-    } else {
-        frame->spsr |= DEBUG_MASK;
-    }
+    arch_frame_set_debug(frame, p->debug_step || p->debug_watch, p->debug_step && !p->debug_pending);
 }
 
 static bool debug_text(struct process *p, uint64_t address, struct user_translation *row)
@@ -1070,7 +1033,7 @@ int64_t proc_ptrace_call(struct process *p, const struct exception_frame *frame)
     }
     if (op == UOS_PTRACE_WATCH || op == UOS_PTRACE_PEEKDATA) {
         struct user_translation row;
-        if (op == UOS_PTRACE_WATCH && !watch_available()) { return UOS_ERROR; }
+        if (op == UOS_PTRACE_WATCH && !arch_debug_watch_available()) { return UOS_ERROR; }
         if (op == UOS_PTRACE_WATCH && !arg && !value) {
             child->debug_watch = 0;
             return 0;
@@ -1132,18 +1095,18 @@ int64_t proc_ptrace_call(struct process *p, const struct exception_frame *frame)
 static bool dispatch_user_exception(struct exception_frame *f, unsigned events, bool irq_ok)
 {
     struct process *p = proc_task_at(proc_current);
-    unsigned ec = (unsigned)(f->esr >> 26) & 63;
-    if (p->debug_child && f->vector == 8 && ec == 0x34 && p->debug_watch) {
+    enum arch_trap trap = arch_frame_trap(f);
+    if (p->debug_child && trap == ARCH_TRAP_WATCHPOINT && p->debug_watch) {
         p->debug_watch = 0;
-        debug_hw(false, 0);
+        arch_debug_program(false, 0);
         proc_debug_suspend(p, UOS_DEBUG_WATCH);
         return proc_schedule(f, false);
     }
-    if (p->debug_child && f->vector == 8 && (ec == 0x3c || (ec == 0x32 && p->debug_step))) {
-        proc_debug_suspend(p, ec == 0x3c ? UOS_DEBUG_BREAK : UOS_DEBUG_STEP);
+    if (p->debug_child && (trap == ARCH_TRAP_BREAKPOINT || (trap == ARCH_TRAP_STEP && p->debug_step))) {
+        proc_debug_suspend(p, trap == ARCH_TRAP_BREAKPOINT ? UOS_DEBUG_BREAK : UOS_DEBUG_STEP);
         return proc_schedule(f, false);
     }
-    if (f->vector == 9) {
+    if (trap == ARCH_TRAP_IRQ) {
         if (!irq_ok) {
             for (unsigned i = 0; i < proc_scheduled_slots(); ++i) {
                 struct process *peer = proc_task_at(proc_scheduled_slot(i));
@@ -1155,10 +1118,10 @@ static bool dispatch_user_exception(struct exception_frame *f, unsigned events, 
         if (events & IRQ_PERIODIC_TICK) { proc_account_tick(p); }
         return proc_reschedule(f, true, (events & IRQ_PROCESS_DEADLINE) != 0);
     }
-    if (((f->esr >> 26) & 63) == 0x07) {
-        /* Trapped EL0 FP/SIMD access (CPACR_EL1.FPEN). Directly running
-         * processes get zeroed live registers now and retry. A brokered
-         * slice frame only records first use; its next slice loads it. */
+    if (trap == ARCH_TRAP_FP) {
+        /* Trapped user FP/SIMD access. Directly running processes get
+         * zeroed live registers now and retry. A brokered slice frame only
+         * records first use; its next slice loads it. */
         if (proc_remote_dispatch) {
             if (!p->fp_used) {
                 p->fp_used = true;
@@ -1169,7 +1132,7 @@ static bool dispatch_user_exception(struct exception_frame *f, unsigned events, 
         }
         return true;
     }
-    if (p->syscall_trace && ec == 0x15 && !(f->esr & 0xffff)) {
+    if (p->syscall_trace && trap == ARCH_TRAP_SYSCALL) {
         if (p->syscall_trace == TRACE_ARMED) {
             p->trace_event = (struct uos_trace_event){.call = ARCH_SYSCALL_NUMBER(f)};
             proc_copy(p->trace_event.args, arch_syscall_args(f), sizeof(p->trace_event.args));
@@ -1183,31 +1146,37 @@ static bool dispatch_user_exception(struct exception_frame *f, unsigned events, 
     }
     ++p->calls;
     struct process *space = proc_address_space(p);
-    if (ec == 0x15 && !(f->esr & 0xffff)) { return syscall_dispatch(p, space, f); }
+    if (trap == ARCH_TRAP_SYSCALL) { return syscall_dispatch(p, space, f); }
     proc_save_user_registers(p);
-    /* A lower-EL data store with a valid FAR and a level-3 permission fault
-     * can retry only if it targets a copy-on-write mapping. */
-    bool data_abort = ((f->esr >> 26) & 63) == 0x24;
+    bool data_abort = trap == ARCH_TRAP_DATA_ABORT, code_abort = trap == ARCH_TRAP_INSTRUCTION_ABORT;
+    struct arch_fault fault = arch_frame_fault(f);
+    /* The kernel resolves only faults that name their address and come from
+     * neither a table walk nor a cache maintenance instruction. */
+    bool resolvable = fault.address_valid && !fault.table_walk && !fault.cache_maintenance;
+    bool store = resolvable && fault.write && !fault.external;
+    bool missing = fault.kind == ARCH_FAULT_TRANSLATION && fault.level >= 1;
     struct user_translation existing;
-    uint64_t page = f->far & ~(PAGE_SIZE - 1);
-    if (data_abort && (f->esr & 0x7ff) == 0x4f && user_mmu_lookup(&space->tables, page, &existing) &&
-        proc_cow_present(space, page, &existing) && proc_cow_write(space, page, page)) {
+    uint64_t page = fault.address & ~(PAGE_SIZE - 1);
+    /* A user data store with a level-3 permission fault can retry only if it
+     * targets a copy-on-write mapping. */
+    if (data_abort && store && fault.kind == ARCH_FAULT_PERMISSION && fault.level == 3 &&
+        user_mmu_lookup(&space->tables, page, &existing) && proc_cow_present(space, page, &existing) &&
+        proc_cow_write(space, page, page)) {
         return true;
     }
     /* Lazy file pages, demand-zero and stack growth handle translation faults. */
-    unsigned translation = f->esr & 0x5bf;
-    bool translation_fault = !(f->esr & (1u << 10)) && (f->esr & 63) >= 5 && (f->esr & 63) <= 7;
-    if (translation_fault && (data_abort || (ec == 0x20 && proc_image_executable(space, f->far))) &&
+    bool translation_fault = fault.address_valid && missing;
+    if (translation_fault && (data_abort || (code_abort && proc_image_executable(space, fault.address))) &&
         proc_legacy_elf_at(space, page) && !user_mmu_lookup(&space->tables, page, &existing) &&
-        proc_legacy_elf_fault(space, page, data_abort && (f->esr & 0x40))) {
+        proc_legacy_elf_fault(space, page, data_abort && fault.write)) {
         return true;
     }
-    bool missing_code = ec == 0x20 && translation_fault && user_vm_executable(&space->vm, f->far);
+    bool missing_code = code_abort && translation_fault && user_vm_executable(&space->vm, fault.address);
     if (missing_code ||
-        (data_abort && user_mmap_address(f->far) &&
-         ((translation >= 5 && translation <= 7) || translation == 11 || (f->esr & 0x7ff) == 0x4e ||
-          (f->esr & 0x7ff) == 0x4f))) {
-        enum user_vm_fault_result result = proc_general_fault(p, page, data_abort && (f->esr & 0x40) != 0, true);
+        (data_abort && user_mmap_address(fault.address) && resolvable &&
+         (missing || (fault.kind == ARCH_FAULT_ACCESS_FLAG && fault.level == 3) ||
+          (store && fault.kind == ARCH_FAULT_PERMISSION && fault.level >= 2)))) {
+        enum user_vm_fault_result result = proc_general_fault(p, page, data_abort && fault.write, true);
         if (result == USER_VM_FAULT_OK) { return true; }
         if (result == USER_VM_FAULT_NO_PAGES) {
             if (p->thread_stack) {
@@ -1218,12 +1187,15 @@ static bool dispatch_user_exception(struct exception_frame *f, unsigned events, 
             return proc_schedule(f, false);
         }
     }
-    if (data_abort && (translation == 6 || translation == 7) && !user_mmu_lookup(&space->tables, f->far, &existing)) {
+    if (data_abort && resolvable && missing && fault.level >= 2 &&
+        !user_mmu_lookup(&space->tables, fault.address, &existing)) {
         /* A pre-indexed push can fault before SP writeback. Allow its
          * bounded displacement only for writes. The guard is unconditional. */
-        unsigned allowance = (f->esr & 0x40) ? 1024 : 0;
-        if (proc_stack_pending(p, f->far, allowance) && proc_stack_grow(p, f->far & ~(PAGE_SIZE - 1))) { return true; }
-        if (proc_vm_demand_at(space, f->far) && proc_user_range(p, f->far, 1, (f->esr & 0x40) != 0)) { return true; }
+        unsigned allowance = fault.write ? 1024 : 0;
+        if (proc_stack_pending(p, fault.address, allowance) && proc_stack_grow(p, page)) { return true; }
+        if (proc_vm_demand_at(space, fault.address) && proc_user_range(p, fault.address, 1, fault.write)) {
+            return true;
+        }
     }
     p->has_exception = true;
     p->esr = arch_frame_syndrome(f);
@@ -1247,14 +1219,13 @@ bool proc_dispatch_exception(struct exception_frame *f, unsigned events, bool ir
     proc_view_owner = space->owner;
     vfs_identity(space->uid, space->gid);
     /* Classify before dispatch: scheduling may replace the frame. */
-    unsigned ec = (unsigned)(f->esr >> 26) & 63;
-    uint64_t slot = f->vector == 9         ? PROC_LATENCY_IRQ
-        : f->vector != 8                   ? PROC_LATENCY_FAULT
-        : ec == 0x15 && !(f->esr & 0xffff) ? ARCH_SYSCALL_NUMBER(f)
-        : ec == 0x24                       ? PROC_LATENCY_DATA_ABORT
-        : ec == 0x20                       ? PROC_LATENCY_INSTRUCTION_ABORT
-        : ec == 0x07                       ? PROC_LATENCY_FP_TRAP
-                                           : PROC_LATENCY_FAULT;
+    enum arch_trap trap = arch_frame_trap(f);
+    uint64_t slot = trap == ARCH_TRAP_IRQ     ? PROC_LATENCY_IRQ
+        : trap == ARCH_TRAP_SYSCALL           ? ARCH_SYSCALL_NUMBER(f)
+        : trap == ARCH_TRAP_DATA_ABORT        ? PROC_LATENCY_DATA_ABORT
+        : trap == ARCH_TRAP_INSTRUCTION_ABORT ? PROC_LATENCY_INSTRUCTION_ABORT
+        : trap == ARCH_TRAP_FP                ? PROC_LATENCY_FP_TRAP
+                                              : PROC_LATENCY_FAULT;
     struct process *faulting = proc_task_at(proc_current);
     uint64_t started = timer_ticks();
     bool handled = proc_settle_copy_fault(f, dispatch_user_exception(f, events, irq_ok));
@@ -1269,12 +1240,13 @@ bool proc_dispatch_exception(struct exception_frame *f, unsigned events, bool ir
 
 bool process_exception(struct exception_frame *f, unsigned events, bool irq_ok)
 {
-    if (!proc_running || !proc_task_at(proc_current) || (f->spsr & 15) != 0 || (f->vector != 8 && f->vector != 9)) {
+    if (!proc_running || !proc_task_at(proc_current) || !arch_frame_to_user(f) ||
+        arch_frame_trap(f) == ARCH_TRAP_OTHER) {
         return false;
     }
     if (proc_boot_slice) {
         if (process_slice_syscall(proc_boot_slice, f)) { return true; }
-        if (f->vector == 9 && irq_ok) {
+        if (arch_frame_trap(f) == ARCH_TRAP_IRQ && irq_ok) {
             if (!events) { return true; }
             smp_user_kick();
             if (!(events & IRQ_PROCESS_DEADLINE) && timer_ticks() - proc_boot_slice->begin < proc_boot_slice->quantum) {
@@ -1293,7 +1265,7 @@ bool process_exception(struct exception_frame *f, unsigned events, bool irq_ok)
     }
     struct process *incoming = proc_task_at(proc_current);
     if (incoming->debug_step) { incoming->debug_pending = !arch_frame_stepping(f); }
-    debug_hw(false, 0);
+    arch_debug_program(false, 0);
     /* All lower-EL kernel work uses the verified identity root. This also
      * makes allocator/DMA policy checks valid and keeps active user tables
      * out of the child teardown path. User copies walk explicit private maps. */
