@@ -1329,15 +1329,67 @@ static bool slice_syscall(struct smp_user_slice *slice, struct exception_frame *
 
 /* Calls made inside multicore rounds: answered on the calling CPU, or ended
  * the slice so the boot CPU finishes them at the round boundary. */
-static uint64_t slice_calls[2][UOS_SYS_LAST + 1];
+static uint64_t slice_calls[2][UOS_SYS_LAST + 1], broker_violations, broker_violation_call;
+
+/* The calls the boot CPU broker still owns (task 531): every call not
+ * listed here always ends the slice and is finished by the boot CPU. The
+ * listed ones may run on the calling CPU when their slice path allows.
+ * A call the table says the broker owns that nevertheless ran locally is
+ * counted as a violation, so the table cannot silently drift. */
+bool proc_broker_owns(uint64_t number)
+{
+    switch (number) {
+        case UOS_SYS_ARGC:
+        case UOS_SYS_CRYPTO_FEATURES:
+        case UOS_SYS_GETPID:
+        case UOS_SYS_GETTID:
+        case UOS_SYS_POLICY_GET:
+        case UOS_SYS_TIME_MS:
+        case UOS_SYS_TIME_US:
+        case UOS_SYS_SCHED_CONTROL:
+        case UOS_SYS_ARG:
+        case UOS_SYS_GETCWD:
+        case UOS_SYS_ENV_ENTRY:
+        case UOS_SYS_CREDENTIALS:
+        case UOS_SYS_ENV_GET:
+        case UOS_SYS_MEMORY_INFO:
+        case UOS_SYS_MEMORY_PRESSURE:
+        case UOS_SYS_STDIN:
+        case UOS_SYS_WRITE:
+        case UOS_SYS_NUMBERED_FD:
+        case UOS_SYS_STAT:
+        case UOS_SYS_REPLACE:
+        case UOS_SYS_MKDIR:
+        case UOS_SYS_REMOVE:
+        case UOS_SYS_SEEK:
+        case UOS_SYS_WRITE_FILE:
+        case UOS_SYS_PWRITE:
+        case UOS_SYS_FSTAT:
+        case UOS_SYS_READ:
+        case UOS_SYS_PREAD: return false;
+        default: return true;
+    }
+}
 
 bool process_slice_syscall(struct smp_user_slice *slice, struct exception_frame *f)
 {
     bool syscall = arch_frame_trap(f) == ARCH_TRAP_SYSCALL;
     uint64_t number = syscall ? ARCH_SYSCALL_NUMBER(f) : UOS_SYS_LAST + 1;
     bool handled = slice_syscall(slice, f);
-    if (number <= UOS_SYS_LAST) { __atomic_fetch_add(&slice_calls[handled][number], 1, __ATOMIC_RELAXED); }
+    if (number <= UOS_SYS_LAST) {
+        __atomic_fetch_add(&slice_calls[handled][number], 1, __ATOMIC_RELAXED);
+        if (handled && proc_broker_owns(number)) {
+            __atomic_store_n(&broker_violation_call, number, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&broker_violations, 1, __ATOMIC_RELAXED);
+        }
+    }
     return handled;
+}
+
+uint64_t proc_broker_violations(uint64_t *last_call)
+{
+    *last_call = __atomic_load_n(&broker_violation_call, __ATOMIC_RELAXED);
+    return __atomic_load_n(&broker_violations, __ATOMIC_RELAXED);
 }
 
 void proc_slice_call_counts(uint64_t number, uint64_t *local, uint64_t *brokered)
@@ -1348,6 +1400,7 @@ void proc_slice_call_counts(uint64_t number, uint64_t *local, uint64_t *brokered
 
 void proc_slice_calls_reset(void)
 {
+    __atomic_store_n(&broker_violations, 0, __ATOMIC_RELAXED);
     for (unsigned i = 0; i <= UOS_SYS_LAST; ++i) {
         __atomic_store_n(&slice_calls[0][i], 0, __ATOMIC_RELAXED);
         __atomic_store_n(&slice_calls[1][i], 0, __ATOMIC_RELAXED);

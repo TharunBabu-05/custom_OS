@@ -1,0 +1,5 @@
+{
+  "reference": "scripts/test-broker-share-qemu.py",
+  "measured_permille": [456, 457, 459],
+  "max_brokered_permille": 470
+}

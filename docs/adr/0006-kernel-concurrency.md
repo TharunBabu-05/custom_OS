@@ -103,7 +103,9 @@ before it is enabled by default, and a Pi capture before it is called "works".
   per-process descriptor lock (task 529); the round boundary is the grace
   period after which a closed file is released. VirtIO-net completions
   arrive by interrupt in QEMU and wake the network worker at once (task
-  530); the Pi's RP1 Ethernet driver still polls.
+  530); the Pi's RP1 Ethernet driver still polls. The broker lists the
+  calls it owns, and CI holds a reference workload's brokered share to a
+  budget that may only go down (task 531).
 
 ## Alternatives considered
 

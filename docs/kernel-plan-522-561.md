@@ -273,6 +273,21 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   a lock per protocol table; packet processing still runs on the boot CPU
   between rounds, with the existing hashed per-socket locks for worker
   reads and writes.
+- **531 (2026-12-24): first part done.** The broker keeps an explicit table
+  of the calls it owns (`proc_broker_owns()`: 115 call numbers, 28 shared
+  ones may run on the calling CPU), and a shared-table check counts every
+  owned call that still ran locally. `kernellatency` reports the table and
+  the brokered share. `scripts/test-broker-share-qemu.py` runs four
+  `FORKCHK.ELF storm` processes (100 forks each) at once on four CPUs, plus
+  boot-file reads and `THRCHK.ELF fdrace`. It checks that memory, heap
+  objects, kernel stacks, ASIDs and open files return to the baseline,
+  that there are no table violations, and that the brokered share stays at
+  or below [`docs/kernel-broker-budget.json`](kernel-broker-budget.json)
+  (470 per mille; three runs measured 456–459). Dropping READ from the
+  shared list makes the test fail with 135 violations. Still open: `fork`,
+  `exec`, `exit`, `wait` and signal delivery on the calling CPU under a
+  process-table lock, and cross-CPU signals by IPI. Each call moved will
+  lower the budget.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

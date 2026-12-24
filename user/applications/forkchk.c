@@ -349,11 +349,27 @@ static int region_checks(void)
     return 0;
 }
 
+/* forkchk storm: fork 100 children one after another; each exits at once
+ * with a code the parent checks (task 531). Several at once on four CPUs
+ * check that pages, handles and ASIDs return to their baseline. */
+static int storm(void)
+{
+    enum { STORM = 100 };
+    for (unsigned i = 0; i < STORM; ++i) {
+        int64_t child = uos_fork();
+        if (!child) { child_exit(1 + i % 100); }
+        CHECK(child > 0 && uos_wait((uint64_t)child) == (int64_t)(1 + i % 100));
+    }
+    uos_puts("PASS: fork storm reaped 100 children with their exit codes.\n");
+    return 0;
+}
+
 int app_main(void)
 {
     if (uos_argc() == 2) {
         char mode[16];
         if (uos_arg(1, mode, sizeof(mode)) > 0) {
+            if (!strcmp(mode, "storm")) { return storm(); }
             if (!strcmp(mode, "budget")) { return budget_checks(); }
             if (!strcmp(mode, "regions")) { return region_checks(); }
         }

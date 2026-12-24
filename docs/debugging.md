@@ -170,6 +170,19 @@ the reason it was brokered (`busy`, `handle`, `mapped`, `source`, `lock`,
 `v7_window` for the checked v7 window, `ramfs`).
 `scripts/test-vfs-local-qemu.py` checks both on four CPUs (task 528).
 
+`proc_broker_owns()` in `kernel/process/sched_broker.c` is the table of
+calls the broker owns: only the call numbers it lists as shared may run on
+the calling CPU. `Kernel latency broker owns=N shared=M violations=V`
+reports it, each `brokered svcN` line says `owner=broker` or
+`owner=shared`, and a call the table gives the broker that still ran
+locally counts as a violation (with `last=svcN`).
+`scripts/test-broker-share-qemu.py` (task 531) runs four fork storms,
+boot-file reads and a descriptor race on four CPUs, requires no
+violation, memory, heap, kernel stack, ASID and file counts back at their
+baseline, and a brokered share at or below
+[`docs/kernel-broker-budget.json`](kernel-broker-budget.json), which may
+only go down.
+
 ## Lock validator
 
 `-DebugMemory` kernels check every `smp_lock` acquisition (task 527).

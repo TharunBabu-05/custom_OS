@@ -1,0 +1,164 @@
+"""Hold the boot CPU broker to its table and budget (kernel plan task 531).
+
+The handoff-test kernel boots on four CPUs. In the multicore shell four
+`FORKCHK.ELF storm` processes each fork and reap 100 children at once,
+then `wc` and `cmp` read boot files and `THRCHK.ELF fdrace` races
+descriptors. Afterwards:
+
+- allocated memory, heap objects, kernel stacks, ASIDs and open files
+  are back at the baseline taken after a warm-up storm;
+- no call the broker's table says it owns ran on a worker CPU
+  (`Kernel latency broker ... violations=0`);
+- the share of brokered calls is no higher than the budget in
+  docs/kernel-broker-budget.json, which may only go down.
+"""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+DIAG = runpy.run_path(str(ROOT / "scripts/test-qemu-diagnostics.py"))
+Console = DIAG["Console"]
+BUDGET = ROOT / "docs/kernel-broker-budget.json"
+
+
+class Transcript:
+    """Keeps every console line; finished programs can share one."""
+
+    def __init__(self):
+        self.lines = []
+
+    def capture(self, stream, emit):
+        for line in stream:
+            self.lines.append(line.decode(errors="replace").rstrip())
+            emit(line)
+
+    def assertion(self, marker):
+        pass
+
+    def missing(self, eof):
+        pass
+
+    def command(self, command):
+        pass
+
+
+def boot(kernel, disk):
+    args = [str(DIAG["QEMU"]), "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76", "-smp", "4",
+            "-m", "256", "-display", "none", "-monitor", "none", "-net", "none", "-serial", "stdio", "-kernel",
+            str(kernel), "-append", "ouros.startup=monitor", "-drive", f"file={disk},if=none,format=raw,id=media",
+            "-device", "qemu-xhci,id=xhci,p3=0", "-device", "usb-storage,bus=xhci.0,drive=media"]
+    return subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def values(line):
+    return {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", line)}
+
+
+def exact(guest, marker, seconds=180):
+    end = time.monotonic() + seconds
+    while guest.wait(marker, max(1, end - time.monotonic())).strip() != marker:
+        pass
+
+
+def baseline(guest):
+    guest.send("meminfo")
+    allocated = guest.wait("Allocated:").split()[1]
+    guest.send("heapinfo")
+    objects = int(re.search(r"objects=(\d+)", guest.wait("objects=")).group(1))
+    stacks = values(guest.check("kstackinfo", "Kernel stacks:"))
+    asids = values(guest.check("asidinfo", "EL0 ASIDs"))
+    files = guest.check("fileinfo", "Open files: ").split("Open files: ")[1].split("/")[0]
+    return {"allocated": allocated, "heap_objects": objects, "live_stacks": stacks["live"],
+            "asids_in_use": asids["in_use"], "open_files": int(files)}
+
+
+def storms(guest, log, count):
+    # Only type into an idle shell: keys sent while a foreground program
+    # owns the terminal can be lost.
+    for _ in range(count):
+        guest.send("bg 120 /boot/FORKCHK.ELF storm")
+        guest.wait("job pid=", 30)
+        time.sleep(0.3)
+    guest.send("waitall")
+    end = time.monotonic() + 240
+    while sum(line.count(" exit=") for line in log.lines if "job pid=" in line) < count:
+        guest.wait(" exit=", max(1, end - time.monotonic()))
+    time.sleep(0.5)
+    passed = sum(line.count("PASS: fork storm reaped 100 children") for line in log.lines)
+    failed = [line for line in log.lines if "FAIL" in line]
+    assert passed >= count and not failed, (passed, failed, log.lines[-20:])
+    log.lines.clear()
+
+
+def run(kernel, image):
+    with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
+        disk = Path(directory) / "broker.img"
+        shutil.copyfile(image, disk)
+        log = Transcript()
+        with boot(kernel, disk) as process:
+            guest = Console(process, log)
+            try:
+                guest.wait("Kernel monitor ready")
+                time.sleep(0.3)
+                guest.check("irqinit", "GICv2 initialization")
+                guest.check("timerstart", "Periodic physical timer started")
+                guest.check("storageinit", "/boot: FAT32")
+                guest.check("smpstart", "Secondary CPUs online=3")
+                guest.check("smpirq on", "Secondary SGI routes ready")
+                guest.check("proclimits 16 3", "Process capacity: foreground=16 services=3")
+                guest.check("appsmpshell", "OurOS EL0 shell", 20)
+                time.sleep(0.5)
+                storms(guest, log, 1)  # warm the block cache and shared ELF pages
+                guest.send("exit")
+                guest.wait("App resources restored", 60)
+                before = baseline(guest)
+                guest.check("kernellatency reset", "Kernel latency counters reset.")
+                guest.check("appsmpshell", "OurOS EL0 shell", 20)
+                time.sleep(0.5)
+                storms(guest, log, 4)
+                guest.send("wc /boot/SHELL.ELF && cmp /boot/SHELL.ELF /boot/SHELL.ELF && echo read-done")
+                exact(guest, "read-done")
+                guest.send("/boot/THRCHK.ELF fdrace")
+                guest.wait("PASS: fdrace four threads", 120)
+                guest.wait("child exit=0", 30)
+                time.sleep(0.5)
+                guest.send("exit")
+                guest.wait("App resources restored", 60)
+                after = baseline(guest)
+                assert after == before, (before, after)
+                mark = len(log.lines)
+                guest.check("kernellatency", "Kernel latency broker owns=")
+                guest.check("fileinfo", "Open files: ")
+                report = log.lines[mark:]
+                calls = values(next(line for line in report if "Kernel latency slice calls" in line))
+                table = values(next(line for line in report if "Kernel latency broker owns=" in line))
+                assert table["violations"] == 0, next(line for line in report if "broker owns=" in line)
+                budget = json.loads(BUDGET.read_text())
+                share = calls["brokered_permille"]
+                assert calls["local"] + calls["brokered"] > 1000, calls
+                assert share <= budget["max_brokered_permille"], (calls, budget)
+                print(f"PASS: four fork storms of 100 children on four CPUs left memory {after['allocated']}, "
+                      f"{after['heap_objects']} heap objects, {after['asids_in_use']} ASIDs and "
+                      f"{after['open_files']} open files at the baseline; the broker owns {table['owns']} call "
+                      f"numbers with no violation, and {share} per mille of {calls['local'] + calls['brokered']} "
+                      f"slice calls were brokered (budget {budget['max_brokered_permille']}).", flush=True)
+            finally:
+                process.kill()
+                process.wait()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("image", type=Path)
+    parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.bin")
+    options = parser.parse_args()
+    run(options.kernel.resolve(), options.image.resolve())

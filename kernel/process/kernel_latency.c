@@ -74,6 +74,20 @@ static void slice_call_info(void)
     console_write(" brokered_permille=");
     console_u64(local + brokered ? brokered * 1000 / (local + brokered) : 0);
     console_write("\n");
+    unsigned owned = 0;
+    for (uint64_t n = 0; n <= UOS_SYS_LAST; ++n) { owned += proc_broker_owns(n); }
+    uint64_t last, violations = proc_broker_violations(&last);
+    console_write("Kernel latency broker owns=");
+    console_u64(owned);
+    console_write(" shared=");
+    console_u64(UOS_SYS_LAST + 1 - owned);
+    console_write(" violations=");
+    console_u64(violations);
+    if (violations) {
+        console_write(" last=svc");
+        console_u64(last);
+    }
+    console_write("\n");
     /* Every call number that was brokered at least once, most brokered first. */
     bool shown[UOS_SYS_LAST + 1] = {0};
     for (;;) {
@@ -92,6 +106,7 @@ static void slice_call_info(void)
         proc_slice_call_counts(best, &l, &b);
         console_write("Kernel latency brokered svc");
         console_u64(best);
+        console_write(proc_broker_owns(best) ? " owner=broker" : " owner=shared");
         console_write(" brokered=");
         console_u64(b);
         console_write(" local=");
