@@ -161,7 +161,7 @@ static void poll_publish(struct process *p, uint64_t address, struct uos_poll_fd
 
 static int64_t poll_call(struct process *p, const struct exception_frame *f)
 {
-    uint64_t address = f->x[0], count = f->x[1], ms = f->x[2];
+    uint64_t address = ARCH_SYSCALL_ARG(f, 0), count = ARCH_SYSCALL_ARG(f, 1), ms = ARCH_SYSCALL_ARG(f, 2);
     if (count > UINT32_MAX || count > SIZE_MAX / sizeof(struct uos_poll_fd) || ms > UOS_WAIT_MAX_MS) {
         return UOS_ERROR;
     }
@@ -248,9 +248,9 @@ void proc_poll_refresh(struct process *p, uint64_t now, bool expired)
             unsigned ready = local_socket_ready(p->numbered[slot].token);
             unsigned wanted = (reading ? UOS_EVENT_READ : UOS_EVENT_WRITE | UOS_EVENT_WRITE_CLOSED) | UOS_EVENT_HANGUP;
             if (ready & wanted) {
-                p->context.elr -= 4;
+                arch_frame_restart_syscall(&p->context);
                 /* Preserve syscall arguments for the resumed SVC. */
-                proc_wait_complete(p, (int64_t)p->context.x[0]);
+                proc_wait_complete(p, (int64_t)ARCH_SYSCALL_ARG(&p->context, 0));
             } else if (expired) {
                 proc_wait_complete(p, UOS_ETIMEDOUT);
             }
@@ -275,8 +275,8 @@ void proc_poll_refresh(struct process *p, uint64_t now, bool expired)
 
 int64_t proc_event_call(struct process *p, const struct exception_frame *f)
 {
-    if (f->x[3] == UOS_EVENT_POLL) { return poll_call(p, f); }
-    uint64_t address = f->x[0], count = f->x[1], ms = f->x[2];
+    if (ARCH_SYSCALL_ARG(f, 3) == UOS_EVENT_POLL) { return poll_call(p, f); }
+    uint64_t address = ARCH_SYSCALL_ARG(f, 0), count = ARCH_SYSCALL_ARG(f, 1), ms = ARCH_SYSCALL_ARG(f, 2);
     if (!count || count > UOS_EVENT_MAX || ms > UOS_WAIT_MAX_MS) { return UOS_ERROR; }
     struct uos_event events[UOS_EVENT_MAX];
     size_t bytes = (size_t)count * sizeof(events[0]);

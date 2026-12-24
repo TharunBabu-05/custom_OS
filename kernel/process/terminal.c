@@ -252,7 +252,7 @@ static void terminal_interrupt(struct process *p)
         proc_user_range(p, p->input_address, 1, true)) {
         char empty = '\0';
         proc_user_copy(p, p->input_address, &empty, 1, true);
-        p->context.x[0] = 0;
+        ARCH_SYSCALL_RESULT(&p->context) = 0;
         p->input_address = 0;
         proc_set_status(p, READY);
         input_clear();
@@ -307,7 +307,7 @@ static void pipeline_suspend(void)
     proc_channel.attached = false;
     proc_channel.managed = true;
     proc_shell->wait_child = SERVICE_SLOT_BASE;
-    proc_shell->context.x[0] = (uint64_t)UOS_ESTOPPED;
+    ARCH_SYSCALL_RESULT(&proc_shell->context) = (uint64_t)UOS_ESTOPPED;
     proc_set_status(proc_shell, READY);
     input_clear();
     console_write("^Z\n");
@@ -323,7 +323,7 @@ static bool terminal_suspend(void)
     if (!proc_live(job) || job->parent != proc_shell->slot || job->stdin_handle) { return false; }
     proc_job_signal(job, true);
     proc_shell->wait_child = SERVICE_SLOT_BASE;
-    proc_shell->context.x[0] = (uint64_t)UOS_ESTOPPED;
+    ARCH_SYSCALL_RESULT(&proc_shell->context) = (uint64_t)UOS_ESTOPPED;
     proc_set_status(proc_shell, READY);
     input_clear();
     console_write("^Z\n");
@@ -476,7 +476,7 @@ static void terminal_deliver(struct process *p, int ch)
         if ((proc_tty_mode(p) & (UOS_TTY_ICANON | UOS_TTY_ECHO)) == UOS_TTY_ECHO && key >= 32 && key <= 126) {
             console_putc((char)key);
         }
-        p->context.x[0] = (uint64_t)(key == CONSOLE_RX_ERROR ? UOS_ERROR : key == '\r' ? '\n' : key);
+        ARCH_SYSCALL_RESULT(&p->context) = (uint64_t)(key == CONSOLE_RX_ERROR ? UOS_ERROR : key == '\r' ? '\n' : key);
         deadline_remove(&p->wake);
         proc_set_status(p, READY);
         return;
@@ -506,16 +506,16 @@ static void terminal_deliver(struct process *p, int ch)
         if (a == TERM_RX_REJECT || echo) {
             console_write(a == TERM_RX_REJECT ? "\nSerial receive error; input discarded.\n" : "\n");
         }
-        p->context.x[0] = (uint64_t)(a == TERM_EOF ? UOS_EOF : UOS_ERROR);
+        ARCH_SYSCALL_RESULT(&p->context) = (uint64_t)(a == TERM_EOF ? UOS_EOF : UOS_ERROR);
         if (a == TERM_LINE) {
             /* The blocked process cannot change its mappings while waiting.
              * Recheck before the final copy so future mapping changes fail closed. */
             if (proc_user_range(p, p->input_address, input_line.length + 1, true)) {
                 proc_user_copy(p, p->input_address, input_line.bytes, input_line.length + 1, true);
-                p->context.x[0] = input_line.length;
+                ARCH_SYSCALL_RESULT(&p->context) = input_line.length;
                 ++p->lines;
             } else {
-                p->context.x[0] = (uint64_t)UOS_EFAULT;
+                ARCH_SYSCALL_RESULT(&p->context) = (uint64_t)UOS_EFAULT;
             }
         }
         proc_set_status(p, READY);

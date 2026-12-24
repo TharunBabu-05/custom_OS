@@ -329,7 +329,8 @@ proc_ipc_message_call(struct process *p, bool sending, uint64_t link, uint64_t p
 
 int64_t proc_ipc_call(struct process *p, const struct exception_frame *f)
 {
-    uint64_t call = f->x[8], a = f->x[0], b = f->x[1], c = f->x[2];
+    uint64_t call = ARCH_SYSCALL_NUMBER(f), a = ARCH_SYSCALL_ARG(f, 0), b = ARCH_SYSCALL_ARG(f, 1),
+             c = ARCH_SYSCALL_ARG(f, 2);
     if (call == UOS_SYS_IPC_SEND) { return proc_ipc_message_call(p, true, 0, 0, a, b); }
     if (call == UOS_SYS_IPC_RECV) { return proc_ipc_message_call(p, false, 0, a, b, c); }
     if (c > UOS_WAIT_MAX_MS) { return UOS_ERROR; }
@@ -340,10 +341,10 @@ int64_t proc_ipc_call(struct process *p, const struct exception_frame *f)
 
 int64_t proc_port_call(struct process *p, const struct exception_frame *f)
 {
-    uint64_t a = f->x[0], b = f->x[1];
-    switch (f->x[8]) {
+    uint64_t a = ARCH_SYSCALL_ARG(f, 0), b = ARCH_SYSCALL_ARG(f, 1);
+    switch (ARCH_SYSCALL_NUMBER(f)) {
         case UOS_SYS_PORT_LISTEN: return proc_ipc_open(p, a, b, 0, true);
-        case UOS_SYS_PORT_CONNECT: return proc_ipc_open(p, a, b, f->x[2], false);
+        case UOS_SYS_PORT_CONNECT: return proc_ipc_open(p, a, b, ARCH_SYSCALL_ARG(f, 2), false);
         case UOS_SYS_PORT_CLOSE: return proc_numbered_ipc_token(p, a) ? UOS_EBADF : proc_ipc_close(p, a);
         case UOS_SYS_PORT_LIST: return ipc_list(p, a);
         case UOS_SYS_PORT_ACCEPT: {
@@ -609,8 +610,8 @@ static int64_t pi_call(struct process *p, uint64_t address, uint64_t timeout, bo
 
 int64_t proc_word_call(struct process *p, const struct exception_frame *f)
 {
-    uint64_t address = f->x[0], value = f->x[1], timeout = f->x[2];
-    bool wake = f->x[8] == UOS_SYS_WORD_WAKE;
+    uint64_t address = ARCH_SYSCALL_ARG(f, 0), value = ARCH_SYSCALL_ARG(f, 1), timeout = ARCH_SYSCALL_ARG(f, 2);
+    bool wake = ARCH_SYSCALL_NUMBER(f) == UOS_SYS_WORD_WAKE;
     if (value == UOS_FUTEX_PI) { return pi_call(p, address, timeout, wake); }
     if (value > UINT32_MAX || (!wake && timeout > UOS_WAIT_MAX_MS)) { return UOS_ERROR; }
     struct shared_word word;
@@ -624,9 +625,7 @@ int64_t proc_word_call(struct process *p, const struct exception_frame *f)
     /* The boot CPU serializes compare/enqueue with every wake and revoke,
      * including the syscalls brokered by secondary CPUs. */
     const uint32_t *backing = (const uint32_t *)(uintptr_t)mapping.physical;
-    uint32_t observed;
-    /* Handoff runs on Armv8.0 as well as CPUs with RCpc acquire loads. */
-    __asm__ volatile("ldar %w0, %1" : "=r"(observed) : "Q"(*backing) : "memory");
+    uint32_t observed = arch_load_acquire32(backing);
     if (observed != (uint32_t)value) { return UOS_EAGAIN; }
     if (proc_ready_signals(p)) { return UOS_EINTR; }
     if (!timeout) { return UOS_ETIMEDOUT; }

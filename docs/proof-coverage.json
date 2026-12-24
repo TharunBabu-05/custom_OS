@@ -56,7 +56,7 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "33b3cbc600744bd15f9e7b79eb013f7cb49177cc79451742a038bcaf1a8ae897",
+      "source_sha256": "3cfb4ae7df83815b3cf908c6845d0a870f7958f5de1dac72f31eb8b7377e4185",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -67,7 +67,7 @@
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "99a49d0bba049731bd8bea8301eaa6ced33f65e5adde5c2a3020c97dcdf3e7f9",
+      "source_sha256": "7e8b28d0b55c788fd5bee0e6739962fad9befa258e58675fdf668b8071de414c",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "2508580781541a4f54629dd5418aeb4b57f7ccb21396070e866330c4e45c9af0",
+      "source_sha256": "8a3446a2e8c69862c330259211c9fe0343bdf78cda8aaf6abd3b5c4dfafe988c",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,7 +89,7 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "468f6b888cb59433b0f70e9637fee9ec011c68b64496f9c8de79c0c34249d632",
+      "source_sha256": "92317a180ec41eaea49a731cbbe027496f00ab182708139574b36fd6bba434cd",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -122,7 +122,7 @@
     },
     "ELF runtime and native tools": {
       "maturity": "partial",
-      "source_sha256": "0a2516a2abf52a9f2db3d9773134bad758c5a68c0f9e3dfe91a967c79e214849",
+      "source_sha256": "45e053412c7b3617ebcf75e029523c97537f4565810d67f8c1127c66552833cd",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

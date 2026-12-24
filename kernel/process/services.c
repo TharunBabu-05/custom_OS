@@ -189,7 +189,7 @@ unsigned process_revoke_uid(unsigned uid)
 {
     if (!uid) { return 0; }
     uint64_t flags = irq_save();
-    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(proc_kernel_root));
+    proc_kernel_root = arch_address_space_current();
     unsigned revoked = 0;
     for (struct supervised_service *s = proc_services; s; s = s->next) {
         if (s->uid == uid) {
@@ -300,7 +300,7 @@ static bool service_lock(uint64_t *flags)
         irq_restore(*flags);
         return false;
     }
-    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(proc_kernel_root));
+    proc_kernel_root = arch_address_space_current();
     return true;
 }
 

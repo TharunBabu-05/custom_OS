@@ -215,7 +215,7 @@ void proc_pipeline_refresh(void)
                 }
                 /* Resume at the SVC on its scheduled lane. The scheduler
                  * observes readiness only after all workers have quiesced. */
-                p->context.elr -= 4;
+                arch_frame_restart_syscall(&p->context);
                 proc_set_status(p, READY);
                 ++p->wakes;
                 continue;
@@ -223,7 +223,7 @@ void proc_pipeline_refresh(void)
             bool blocked;
             int64_t result = pipe_transfer(p, p->status == PIPE_READ_WAIT, &blocked);
             if (!blocked) {
-                p->context.x[0] = (uint64_t)result;
+                ARCH_SYSCALL_RESULT(&p->context) = (uint64_t)result;
                 proc_set_status(p, READY);
                 p->pipe_bytes = 0;
                 proc_zero(p->pipe_buffer, sizeof(p->pipe_buffer));
@@ -260,7 +260,7 @@ void proc_pipeline_refresh(void)
         leader->code = result;
     } else if (proc_live(parent)) {
         parent->wait_child = SERVICE_SLOT_BASE;
-        parent->context.x[0] = (uint64_t)result;
+        ARCH_SYSCALL_RESULT(&parent->context) = (uint64_t)result;
         proc_set_status(parent, READY);
         proc_input_clear_on(parent->vt);
     }
@@ -327,8 +327,8 @@ _Static_assert(
 
 int64_t proc_descriptor_call(struct process *p, struct exception_frame *f)
 {
-    uint64_t handle = f->x[0], arg = f->x[1], value = f->x[2];
-    if (f->x[8] == UOS_SYS_FD_LIST) {
+    uint64_t handle = ARCH_SYSCALL_ARG(f, 0), arg = ARCH_SYSCALL_ARG(f, 1), value = ARCH_SYSCALL_ARG(f, 2);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_FD_LIST) {
         if (!proc_user_range(p, handle, sizeof(struct uos_fd_table), true)) { return UOS_EFAULT; }
         struct kfile_entry entries[KFILE_LIMIT];
         struct uos_fd_table out = {0};
@@ -343,7 +343,7 @@ int64_t proc_descriptor_call(struct process *p, struct exception_frame *f)
         return 0;
     }
     if (handle == p->stdin_handle || handle == p->stdout_handle) { return UOS_EBADF; }
-    if (f->x[8] == UOS_SYS_FD_DUP) {
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_FD_DUP) {
         if (arg > (UOS_READ | UOS_WRITE) || (value && value != UOS_CLOEXEC)) { return UOS_ERROR; }
         if (!proc_descriptor_room(p)) { return UOS_ENOSPC; }
         uint64_t duplicate;
@@ -540,7 +540,8 @@ static int64_t numbered_object_open(struct process *p, uint64_t operation, uint6
 
 int64_t proc_numbered_control(struct process *p, const struct exception_frame *f)
 {
-    uint64_t operation = f->x[0], slot = f->x[1], arg = f->x[2], flags = f->x[3];
+    uint64_t operation = ARCH_SYSCALL_ARG(f, 0), slot = ARCH_SYSCALL_ARG(f, 1), arg = ARCH_SYSCALL_ARG(f, 2),
+             flags = ARCH_SYSCALL_ARG(f, 3);
     if (operation == UOS_NFD_WATCH) {
         if (!arg || arg >= RAMFS_PATH_MAX || flags > UINT32_MAX) { return UOS_ERROR; }
         if (!proc_user_range(p, slot, (size_t)arg, false)) { return UOS_EFAULT; }
@@ -612,13 +613,13 @@ int64_t proc_numbered_control(struct process *p, const struct exception_frame *f
         if ((fd.kind == FD_INPUT || fd.kind == FD_OUTPUT || fd.kind == FD_CONSOLE) &&
             !proc_descriptor_pipe(p, fd.kind) && proc_terminal_can_read(p) &&
             (fd.kind != FD_OUTPUT || !p->stdout_handle)) {
-            if (arg == UOS_IOCTL_TTY_MODE && !flags && !f->x[4]) {
+            if (arg == UOS_IOCTL_TTY_MODE && !flags && !ARCH_SYSCALL_ARG(f, 4)) {
                 return proc_terminal_control(p, UOS_TERMINAL_GET_MODE, 0);
             }
-            if (arg == UOS_IOCTL_TTY_SET_MODE && !f->x[4]) {
+            if (arg == UOS_IOCTL_TTY_SET_MODE && !ARCH_SYSCALL_ARG(f, 4)) {
                 return proc_terminal_control(p, UOS_TERMINAL_SET_MODE, flags);
             }
-            if (arg == UOS_IOCTL_TTY_SIZE && f->x[4] == sizeof(struct uos_tty_size)) {
+            if (arg == UOS_IOCTL_TTY_SIZE && ARCH_SYSCALL_ARG(f, 4) == sizeof(struct uos_tty_size)) {
                 if (!proc_user_range(p, flags, sizeof(struct uos_tty_size), true)) { return UOS_EFAULT; }
                 unsigned columns = 80, rows = 24;
                 (void)framebuffer_console_size(&columns, &rows);
@@ -629,7 +630,7 @@ int64_t proc_numbered_control(struct process *p, const struct exception_frame *f
         }
         if (fd.kind == FD_LOCAL) {
             struct uos_tty_size size;
-            if (arg == UOS_IOCTL_PTY_PEER && !f->x[4]) {
+            if (arg == UOS_IOCTL_PTY_PEER && !ARCH_SYSCALL_ARG(f, 4)) {
                 unsigned peer = numbered_free(p);
                 if (peer == UOS_NUMBERED_FD_MAX) { return UOS_ENOSPC; }
                 int64_t result =
@@ -637,12 +638,16 @@ int64_t proc_numbered_control(struct process *p, const struct exception_frame *f
                 if (result >= 0) { p->numbered[peer].flags |= NUMBERED_PTY; }
                 return result;
             }
-            if (arg == UOS_IOCTL_TTY_MODE && !flags && !f->x[4]) { return local_socket_pty_mode(fd.token, 0, false); }
-            if (arg == UOS_IOCTL_TTY_SET_MODE && flags <= UOS_TTY_DEFAULT && !f->x[4]) {
+            if (arg == UOS_IOCTL_TTY_MODE && !flags && !ARCH_SYSCALL_ARG(f, 4)) {
+                return local_socket_pty_mode(fd.token, 0, false);
+            }
+            if (arg == UOS_IOCTL_TTY_SET_MODE && flags <= UOS_TTY_DEFAULT && !ARCH_SYSCALL_ARG(f, 4)) {
                 return local_socket_pty_mode(fd.token, (unsigned)flags, true);
             }
-            if (arg == UOS_IOCTL_PTY_EOF && !f->x[4]) { return local_socket_pty_ioctl(fd.token, (unsigned)arg, NULL); }
-            if ((arg != UOS_IOCTL_TTY_SIZE && arg != UOS_IOCTL_PTY_RESIZE) || f->x[4] != sizeof(size)) {
+            if (arg == UOS_IOCTL_PTY_EOF && !ARCH_SYSCALL_ARG(f, 4)) {
+                return local_socket_pty_ioctl(fd.token, (unsigned)arg, NULL);
+            }
+            if ((arg != UOS_IOCTL_TTY_SIZE && arg != UOS_IOCTL_PTY_RESIZE) || ARCH_SYSCALL_ARG(f, 4) != sizeof(size)) {
                 return UOS_ENOTTY;
             }
             bool read = arg == UOS_IOCTL_TTY_SIZE;
@@ -663,7 +668,8 @@ int64_t proc_numbered_control(struct process *p, const struct exception_frame *f
             size_t bytes = arg == UOS_IOCTL_TUN_ATTACH ? sizeof(data.config)
                 : arg == UOS_IOCTL_TUN_DETACH          ? 0
                                                        : sizeof(data.packet);
-            if (f->x[4] != bytes || (bytes && !proc_user_range(p, flags, bytes, arg == UOS_IOCTL_TUN_READ))) {
+            if (ARCH_SYSCALL_ARG(f, 4) != bytes ||
+                (bytes && !proc_user_range(p, flags, bytes, arg == UOS_IOCTL_TUN_READ))) {
                 return UOS_EFAULT;
             }
             proc_zero(&data, sizeof(data));
@@ -675,7 +681,9 @@ int64_t proc_numbered_control(struct process *p, const struct exception_frame *f
         }
         if (arg == UOS_IOCTL_HV) {
             struct uos_hv_call io;
-            if (f->x[4] != sizeof(io) || !proc_user_range(p, flags, sizeof(io), true)) { return UOS_EFAULT; }
+            if (ARCH_SYSCALL_ARG(f, 4) != sizeof(io) || !proc_user_range(p, flags, sizeof(io), true)) {
+                return UOS_EFAULT;
+            }
             proc_user_copy(p, flags, &io, sizeof(io), false);
             uint64_t source_slot = io.a;
             if (io.op == HV_LOAD_SEGMENT) {
@@ -695,7 +703,9 @@ int64_t proc_numbered_control(struct process *p, const struct exception_frame *f
             struct uos_fuse_message message;
             bool fetch = arg == UOS_IOCTL_FUSE_NEXT, reply = arg == UOS_IOCTL_FUSE_REPLY;
             size_t bytes = fetch || reply ? sizeof(message) : 0;
-            if (f->x[4] != bytes || (bytes && !proc_user_range(p, flags, bytes, fetch))) { return UOS_EFAULT; }
+            if (ARCH_SYSCALL_ARG(f, 4) != bytes || (bytes && !proc_user_range(p, flags, bytes, fetch))) {
+                return UOS_EFAULT;
+            }
             if (reply) { proc_user_copy(p, flags, &message, bytes, false); }
             enum fs_result r = kfile_ioctl(proc_numbered_owner(p->owner), fd.token, (unsigned)arg, &message, bytes);
             if (r != FS_OK) { return proc_numbered_error(r); }
@@ -704,7 +714,9 @@ int64_t proc_numbered_control(struct process *p, const struct exception_frame *f
         }
         if (arg == UOS_IOCTL_CANVAS_REGION) {
             struct canvas_region region;
-            if (f->x[4] != sizeof(region) || !proc_user_range(p, flags, sizeof(region), false)) { return UOS_EFAULT; }
+            if (ARCH_SYSCALL_ARG(f, 4) != sizeof(region) || !proc_user_range(p, flags, sizeof(region), false)) {
+                return UOS_EFAULT;
+            }
             proc_user_copy(p, flags, &region, sizeof(region), false);
             enum fs_result result =
                 kfile_ioctl(proc_numbered_owner(p->owner), fd.token, (unsigned)arg, &region, sizeof(region));
@@ -712,14 +724,16 @@ int64_t proc_numbered_control(struct process *p, const struct exception_frame *f
         }
         if (arg == UOS_IOCTL_AUDIO_CAPTURE) {
             uint32_t enable = 0;
-            if (f->x[4] != sizeof(enable) || !proc_user_range(p, flags, sizeof(enable), false)) { return UOS_EFAULT; }
+            if (ARCH_SYSCALL_ARG(f, 4) != sizeof(enable) || !proc_user_range(p, flags, sizeof(enable), false)) {
+                return UOS_EFAULT;
+            }
             proc_user_copy(p, flags, &enable, sizeof(enable), false);
             enum fs_result r =
                 kfile_ioctl(proc_numbered_owner(p->owner), fd.token, (unsigned)arg, &enable, sizeof(enable));
             return r == FS_OK ? 0 : proc_numbered_error(r);
         }
-        if (f->x[4] > sizeof(struct uos_audio_info)) { return UOS_ENOTTY; }
-        size_t bytes = (size_t)f->x[4];
+        if (ARCH_SYSCALL_ARG(f, 4) > sizeof(struct uos_audio_info)) { return UOS_ENOTTY; }
+        size_t bytes = (size_t)ARCH_SYSCALL_ARG(f, 4);
         if (!proc_user_range(p, flags, bytes, true)) { return UOS_EFAULT; }
         uint64_t data[(sizeof(struct uos_audio_info) + sizeof(uint64_t) - 1) / sizeof(uint64_t)] = {0};
         enum fs_result r = kfile_ioctl(proc_numbered_owner(p->owner), fd.token, (unsigned)arg, data, bytes);
@@ -1023,7 +1037,7 @@ proc_descriptor_transfer(struct process *p, uint64_t slot, uint64_t address, uin
 
 int64_t proc_timer_call(struct process *p, const struct exception_frame *f)
 {
-    uint64_t operation = f->x[0], token = f->x[1], argument = f->x[2];
+    uint64_t operation = ARCH_SYSCALL_ARG(f, 0), token = ARCH_SYSCALL_ARG(f, 1), argument = ARCH_SYSCALL_ARG(f, 2);
     uint64_t now = proc_ticks_us(timer_ticks(), timer_frequency());
     user_timers_expire(now, proc_timer_signal);
     if (operation != UOS_TIMER_OPEN && proc_numbered_timer_token(p, token)) { return UOS_EBADF; }
@@ -1034,12 +1048,14 @@ int64_t proc_timer_call(struct process *p, const struct exception_frame *f)
         case UOS_TIMER_NOTIFY: return argument <= 1 ? user_timer_notify(p->owner, token, argument != 0) : UOS_ERROR;
         case UOS_TIMER_ARM_REL:
         case UOS_TIMER_ARM_ABS:
-            if (argument > UINT64_MAX / 1000 || f->x[3] > UOS_TIMER_MAX_MS) { return UOS_ERROR; }
+            if (argument > UINT64_MAX / 1000 || ARCH_SYSCALL_ARG(f, 3) > UOS_TIMER_MAX_MS) { return UOS_ERROR; }
             return user_timer_arm(
-                p->owner, token, now - now % 1000, argument * 1000, f->x[3] * 1000, operation == UOS_TIMER_ARM_ABS);
+                p->owner, token, now - now % 1000, argument * 1000, ARCH_SYSCALL_ARG(f, 3) * 1000,
+                operation == UOS_TIMER_ARM_ABS);
         case UOS_TIMER_ARM_REL_US:
         case UOS_TIMER_ARM_ABS_US:
-            return user_timer_arm(p->owner, token, now, argument, f->x[3], operation == UOS_TIMER_ARM_ABS_US);
+            return user_timer_arm(
+                p->owner, token, now, argument, ARCH_SYSCALL_ARG(f, 3), operation == UOS_TIMER_ARM_ABS_US);
         case UOS_TIMER_INFO:
         case UOS_TIMER_INFO_US: {
             struct uos_timer_info_us info;

@@ -282,7 +282,7 @@ bool proc_settle_copy_fault(struct exception_frame *f, bool handled)
         proc_close_process_files(victim->owner);
     }
     /* The exception would resume the stopped process: pick another one. */
-    if (handled && !(f->spsr & 15) && proc_current == copy_fault_slot) { return proc_schedule(f, false); }
+    if (handled && arch_frame_to_user(f) && proc_current == copy_fault_slot) { return proc_schedule(f, false); }
     return handled;
 }
 
@@ -1109,7 +1109,8 @@ static int64_t vm_finish(struct process *p, struct vm_region *region, uint64_t o
 
 static int64_t vm_create(struct process *p, const struct exception_frame *f)
 {
-    uint64_t peer_pid = f->x[0], pages = f->x[1], rights = f->x[2], out = f->x[3];
+    uint64_t peer_pid = ARCH_SYSCALL_ARG(f, 0), pages = ARCH_SYSCALL_ARG(f, 1), rights = ARCH_SYSCALL_ARG(f, 2),
+             out = ARCH_SYSCALL_ARG(f, 3);
     if (!pages || pages > USER_VM_REGION_PAGES || (peer_pid ? !vm_rights_valid(rights) : rights != 0)) {
         return UOS_ERROR;
     }
@@ -1126,7 +1127,7 @@ static int64_t vm_create(struct process *p, const struct exception_frame *f)
 
 static int64_t vm_create_demand(struct process *p, const struct exception_frame *f)
 {
-    uint64_t pages = f->x[0], rights = f->x[1], out = f->x[2];
+    uint64_t pages = ARCH_SYSCALL_ARG(f, 0), rights = ARCH_SYSCALL_ARG(f, 1), out = ARCH_SYSCALL_ARG(f, 2);
     if (!pages || pages > USER_VM_REGION_PAGES || !vm_rights_valid(rights)) { return UOS_ERROR; }
     if (!proc_user_range(p, out, sizeof(uint64_t), true)) { return UOS_EFAULT; }
     struct vm_region *region = vm_reserve(p, (unsigned)pages, (unsigned)pages * 4096, (unsigned)rights);
@@ -1140,7 +1141,8 @@ static int64_t vm_create_demand(struct process *p, const struct exception_frame 
 
 static int64_t vm_boot_file(struct process *p, const struct exception_frame *f)
 {
-    uint64_t handle = f->x[0], offset = f->x[1], bytes = f->x[2], out = f->x[3];
+    uint64_t handle = ARCH_SYSCALL_ARG(f, 0), offset = ARCH_SYSCALL_ARG(f, 1), bytes = ARCH_SYSCALL_ARG(f, 2),
+             out = ARCH_SYSCALL_ARG(f, 3);
     if (!bytes || bytes > USER_VM_REGION_PAGES * 4096ULL) { return UOS_ERROR; }
     if (!proc_user_range(p, out, sizeof(uint64_t), true)) { return UOS_EFAULT; }
     struct kfile_status file;
@@ -1170,7 +1172,8 @@ static int64_t vm_boot_file(struct process *p, const struct exception_frame *f)
 
 static int64_t vm_file(struct process *p, const struct exception_frame *f)
 {
-    uint64_t handle = f->x[0], offset = f->x[1], bytes = f->x[2], rights = f->x[3], out = f->x[4];
+    uint64_t handle = ARCH_SYSCALL_ARG(f, 0), offset = ARCH_SYSCALL_ARG(f, 1), bytes = ARCH_SYSCALL_ARG(f, 2),
+             rights = ARCH_SYSCALL_ARG(f, 3), out = ARCH_SYSCALL_ARG(f, 4);
     if (!bytes || bytes > USER_VM_REGION_PAGES * 4096ULL || !vm_rights_valid(rights)) { return UOS_ERROR; }
     if (!proc_user_range(p, out, sizeof(uint64_t), true)) { return UOS_EFAULT; }
     struct kfile_status file;
@@ -1255,21 +1258,23 @@ static int64_t vm_info(struct process *p, uint64_t pid, uint64_t out)
 
 int64_t proc_vm_call(struct process *p, struct exception_frame *f)
 {
-    if (f->x[8] == UOS_SYS_VM_CREATE) { return vm_create(p, f); }
-    if (f->x[8] == UOS_SYS_VM_RESERVE) { return vm_create_demand(p, f); }
-    if (f->x[8] == UOS_SYS_VM_BOOT_FILE) { return vm_boot_file(p, f); }
-    if (f->x[8] == UOS_SYS_VM_FILE) { return vm_file(p, f); }
-    if (f->x[8] == UOS_SYS_VM_INFO) { return vm_info(p, f->x[0], f->x[1]); }
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_VM_CREATE) { return vm_create(p, f); }
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_VM_RESERVE) { return vm_create_demand(p, f); }
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_VM_BOOT_FILE) { return vm_boot_file(p, f); }
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_VM_FILE) { return vm_file(p, f); }
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_VM_INFO) {
+        return vm_info(p, ARCH_SYSCALL_ARG(f, 0), ARCH_SYSCALL_ARG(f, 1));
+    }
     struct vm_region *region = NULL;
     for (unsigned i = 0; i < USER_VM_REGIONS; ++i) {
-        if (f->x[0] && proc_regions[i].token == f->x[0]) {
+        if (ARCH_SYSCALL_ARG(f, 0) && proc_regions[i].token == ARCH_SYSCALL_ARG(f, 0)) {
             region = &proc_regions[i];
             break;
         }
     }
     if (!region) { return UOS_ENOENT; }
     bool creator = region->creator == p->owner, peer = region->peer == p->owner;
-    if (f->x[8] == UOS_SYS_VM_MAP) {
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_VM_MAP) {
         if (!peer || region->peer_mapped || !proc_ipc_peer(p, proc_visible_pid(p, proc_ipc_owner(region->creator)))) {
             return UOS_ENOENT;
         }
@@ -1277,7 +1282,7 @@ int64_t proc_vm_call(struct process *p, struct exception_frame *f)
         if (address > 0) { region->peer_mapped = true; }
         return address;
     }
-    if (f->x[8] == UOS_SYS_VM_REVOKE) {
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_VM_REVOKE) {
         if (!creator || !region->peer) { return UOS_ENOENT; }
         if (region->peer_mapped) {
             struct process *mapped = proc_task(region->peer, true);
@@ -1287,8 +1292,8 @@ int64_t proc_vm_call(struct process *p, struct exception_frame *f)
         return 0;
     }
     if (!creator && !(peer && region->peer_mapped)) { return UOS_ENOENT; }
-    if (f->x[8] == UOS_SYS_VM_PROTECT) {
-        uint64_t rights = f->x[1];
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_VM_PROTECT) {
+        uint64_t rights = ARCH_SYSCALL_ARG(f, 1);
         if (!vm_rights_valid(rights)) { return UOS_ERROR; }
         if (rights & ~(uint64_t)(creator ? region->owner_rights : region->peer_rights)) { return UOS_EACCES; }
         if (!vm_change(p, region, false, vm_page_kind((unsigned)rights))) { return UOS_ERROR; }
@@ -1316,15 +1321,15 @@ static bool thread_stack_overlaps(const struct process *owner, uint64_t base, ui
 
 int64_t proc_general_vm_call(struct process *p, const struct exception_frame *f)
 {
-    uint64_t address = f->x[0], bytes = f->x[1];
+    uint64_t address = ARCH_SYSCALL_ARG(f, 0), bytes = ARCH_SYSCALL_ARG(f, 1);
     uint64_t proc_length = bytes <= USER_MMAP_SIZE ? (bytes + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1) : 0;
-    if ((f->x[8] == UOS_SYS_MPROTECT || f->x[8] == UOS_SYS_MUNMAP) && proc_length && user_mmap_address(address) &&
-        thread_stack_overlaps(p, address, proc_length)) {
+    if ((ARCH_SYSCALL_NUMBER(f) == UOS_SYS_MPROTECT || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_MUNMAP) && proc_length &&
+        user_mmap_address(address) && thread_stack_overlaps(p, address, proc_length)) {
         return UOS_EBUSY;
     }
-    switch (f->x[8]) {
+    switch (ARCH_SYSCALL_NUMBER(f)) {
         case UOS_SYS_MMAP: {
-            uint64_t flags = f->x[3], owner = p->owner, handle = f->x[4];
+            uint64_t flags = ARCH_SYSCALL_ARG(f, 3), owner = p->owner, handle = ARCH_SYSCALL_ARG(f, 4);
             if ((flags & UOS_MAP_JIT) && exec_signature_required()) { return UOS_EACCES; }
             if (flags & UOS_MAP_NUMBERED) {
                 if (flags & UOS_MAP_ANON) { return UOS_ERROR; }
@@ -1334,15 +1339,15 @@ int64_t proc_general_vm_call(struct process *p, const struct exception_frame *f)
                 flags &= ~(uint64_t)UOS_MAP_NUMBERED;
             }
             return user_vm_map(
-                &p->vm, p->tables.root.entries, address, bytes, f->x[2], flags, owner, handle, f->x[5],
-                (p->permissions & UOS_ALLOW_FILE_WRITE) != 0);
+                &p->vm, p->tables.root.entries, address, bytes, ARCH_SYSCALL_ARG(f, 2), flags, owner, handle,
+                ARCH_SYSCALL_ARG(f, 5), (p->permissions & UOS_ALLOW_FILE_WRITE) != 0);
         }
         case UOS_SYS_MPROTECT: {
-            if ((f->x[2] & UOS_PROT_EXEC) && exec_signature_required()) { return UOS_EACCES; }
-            int64_t result = user_vm_protect(&p->vm, p->asid, address, bytes, f->x[2]);
-            if (!result && !f->x[2]) {
+            if ((ARCH_SYSCALL_ARG(f, 2) & UOS_PROT_EXEC) && exec_signature_required()) { return UOS_EACCES; }
+            int64_t result = user_vm_protect(&p->vm, p->asid, address, bytes, ARCH_SYSCALL_ARG(f, 2));
+            if (!result && !ARCH_SYSCALL_ARG(f, 2)) {
                 proc_word_unmapped(p, address, proc_length);
-            } else if (!result && !(f->x[2] & UOS_WRITE)) {
+            } else if (!result && !(ARCH_SYSCALL_ARG(f, 2) & UOS_WRITE)) {
                 proc_pi_revoke(p, address, proc_length);
             }
             return result;
@@ -1373,30 +1378,33 @@ struct uos_memory_pressure proc_pressure_snapshot(const struct process *p)
 
 int64_t proc_memory_call(struct process *p, struct exception_frame *f)
 {
-    if (f->x[8] == UOS_SYS_MEMORY_PRESSURE) {
-        if (!proc_user_range(p, f->x[0], sizeof(struct uos_memory_pressure), true)) { return UOS_EFAULT; }
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_MEMORY_PRESSURE) {
+        if (!proc_user_range(p, ARCH_SYSCALL_ARG(f, 0), sizeof(struct uos_memory_pressure), true)) {
+            return UOS_EFAULT;
+        }
         struct uos_memory_pressure info = proc_pressure_snapshot(p);
-        proc_user_copy(p, f->x[0], &info, sizeof(info), true);
+        proc_user_copy(p, ARCH_SYSCALL_ARG(f, 0), &info, sizeof(info), true);
         return 0;
     }
-    if (f->x[8] == UOS_SYS_MEMORY_INFO) {
-        if (!proc_user_range(p, f->x[0], sizeof(struct uos_memory_info), true)) { return UOS_EFAULT; }
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_MEMORY_INFO) {
+        if (!proc_user_range(p, ARCH_SYSCALL_ARG(f, 0), sizeof(struct uos_memory_info), true)) { return UOS_EFAULT; }
         struct uos_memory_info info = proc_memory_snapshot(p);
-        proc_user_copy(p, f->x[0], &info, sizeof(info), true);
+        proc_user_copy(p, ARCH_SYSCALL_ARG(f, 0), &info, sizeof(info), true);
         return 0;
     }
     struct user_heap_ops ops = {heap_allocate_page, heap_release_page, proc_heap_publish, p};
     enum user_heap_result r;
     uint64_t address = 0;
     uint64_t refused = p->pressure.quota_failures;
-    if (f->x[8] == UOS_SYS_ALLOC_PAGES) {
-        if (!f->x[0] || f->x[0] > USER_HEAP_PAGES) { return UOS_ERROR; }
-        r = user_heap_allocate(&p->heap, p->maps, &p->map_count, (unsigned)f->x[0], &ops, &address);
-    } else if (f->x[8] == UOS_SYS_RESIZE_PAGES) {
-        if (!f->x[1] || f->x[1] > USER_HEAP_PAGES) { return UOS_ERROR; }
-        r = user_heap_resize(&p->heap, p->maps, &p->map_count, f->x[0], (unsigned)f->x[1], &ops);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_ALLOC_PAGES) {
+        if (!ARCH_SYSCALL_ARG(f, 0) || ARCH_SYSCALL_ARG(f, 0) > USER_HEAP_PAGES) { return UOS_ERROR; }
+        r = user_heap_allocate(&p->heap, p->maps, &p->map_count, (unsigned)ARCH_SYSCALL_ARG(f, 0), &ops, &address);
+    } else if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_RESIZE_PAGES) {
+        if (!ARCH_SYSCALL_ARG(f, 1) || ARCH_SYSCALL_ARG(f, 1) > USER_HEAP_PAGES) { return UOS_ERROR; }
+        r = user_heap_resize(
+            &p->heap, p->maps, &p->map_count, ARCH_SYSCALL_ARG(f, 0), (unsigned)ARCH_SYSCALL_ARG(f, 1), &ops);
     } else {
-        r = user_heap_free(&p->heap, p->maps, &p->map_count, f->x[0], &ops);
+        r = user_heap_free(&p->heap, p->maps, &p->map_count, ARCH_SYSCALL_ARG(f, 0), &ops);
     }
     if (r == USER_HEAP_CORRUPT) {
         proc_child_cleanup_failed = true;
@@ -1412,6 +1420,6 @@ int64_t proc_memory_call(struct process *p, struct exception_frame *f)
             break;
         default: break;
     }
-    if (r == USER_HEAP_OK && f->x[8] != UOS_SYS_ALLOC_PAGES) { proc_word_heap_trimmed(p); }
+    if (r == USER_HEAP_OK && ARCH_SYSCALL_NUMBER(f) != UOS_SYS_ALLOC_PAGES) { proc_word_heap_trimmed(p); }
     return r == USER_HEAP_OK ? (int64_t)address : UOS_ERROR;
 }

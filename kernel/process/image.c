@@ -60,15 +60,7 @@ bool proc_image_entropy(uint64_t *value)
         platform_random_bytes(value, sizeof(*value)) == BLOCK_OK) {
         return true;
     }
-    uint64_t isar;
-    __asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar));
-    if (!(isar >> 60)) { return false; }
-    for (unsigned i = 0; i < 16; ++i) {
-        unsigned valid;
-        __asm__ volatile("mrs %0, S3_3_C2_C4_0; cset %w1, ne" : "=r"(*value), "=r"(valid)::"cc");
-        if (valid) { return true; }
-    }
-    return false;
+    return arch_random64(value);
 }
 
 static bool relocation_store(void *context, uint64_t address, uint64_t value)
@@ -339,8 +331,8 @@ static bool proc_load_at(
     attest_elf(absolute, digest, verified);
     proc_copy(p->image_sha256, digest, sizeof(p->image_sha256));
     proc_allocate_asid(p);
-    p->context = (struct exception_frame){.elr = entry, .spsr = 0x340};
-    if (plan.interpreter_bytes) { p->context.x[0] = plan.entry; }
+    arch_frame_init_user(&p->context, entry);
+    if (plan.interpreter_bytes) { ARCH_CALL_ARG(&p->context, 0) = plan.entry; }
     /* A new image never inherits FP/SIMD contents from an earlier occupant. */
     p->fp_used = false;
     proc_zero(&p->fp, sizeof(p->fp));
@@ -570,13 +562,14 @@ static bool inherit_stream(struct process *from, struct process *to, bool input)
 
 int64_t proc_spawn(struct process *p, const struct exception_frame *f)
 {
-    uint64_t call = f->x[8], address = f->x[0], seconds = f->x[1], streams = f->x[2];
+    uint64_t call = ARCH_SYSCALL_NUMBER(f), address = ARCH_SYSCALL_ARG(f, 0), seconds = ARCH_SYSCALL_ARG(f, 1),
+             streams = ARCH_SYSCALL_ARG(f, 2);
     bool limited = call == UOS_SYS_SPAWN_LIMITED;
     bool extended = limited || call == UOS_SYS_SPAWN_EX;
-    uint64_t permissions = limited ? f->x[4] : p->permissions;
+    uint64_t permissions = limited ? ARCH_SYSCALL_ARG(f, 4) : p->permissions;
     if (permissions > UOS_POLICY_ALL) { return UOS_ERROR; }
     if (permissions & ~(uint64_t)p->permissions) { return UOS_EACCES; }
-    uint64_t flags_arg = extended ? f->x[3] : 0;
+    uint64_t flags_arg = extended ? ARCH_SYSCALL_ARG(f, 3) : 0;
     bool inherit = (flags_arg & UOS_SPAWN_INHERIT_STREAMS) != 0;
     bool debug = (flags_arg & UOS_SPAWN_DEBUG) != 0;
     if (debug &&
@@ -662,25 +655,27 @@ int64_t proc_spawn(struct process *p, const struct exception_frame *f)
 
 int64_t proc_pipeline_start(struct process *p, struct exception_frame *f)
 {
-    bool chain = f->x[8] == UOS_SYS_PIPE_CHAIN;
-    bool inherit = chain && (f->x[4] & UOS_PIPE_INHERIT_STREAMS);
-    uint64_t count = chain ? f->x[1] : 2;
-    if (count < 2 || count > UOS_PIPE_STAGES || (chain && f->x[4] > (UOS_PIPE_APPEND | UOS_PIPE_INHERIT_STREAMS)) ||
-        proc_channel.proc_active || proc_current >= SERVICE_SLOT_BASE || p->pipe_stage ||
-        (!inherit && p->parent != SERVICE_SLOT_BASE) || proc_has_children() || !f->x[2] || f->x[2] > 30) {
+    bool chain = ARCH_SYSCALL_NUMBER(f) == UOS_SYS_PIPE_CHAIN;
+    bool inherit = chain && (ARCH_SYSCALL_ARG(f, 4) & UOS_PIPE_INHERIT_STREAMS);
+    uint64_t count = chain ? ARCH_SYSCALL_ARG(f, 1) : 2;
+    if (count < 2 || count > UOS_PIPE_STAGES ||
+        (chain && ARCH_SYSCALL_ARG(f, 4) > (UOS_PIPE_APPEND | UOS_PIPE_INHERIT_STREAMS)) || proc_channel.proc_active ||
+        proc_current >= SERVICE_SLOT_BASE || p->pipe_stage || (!inherit && p->parent != SERVICE_SLOT_BASE) ||
+        proc_has_children() || !ARCH_SYSCALL_ARG(f, 2) || ARCH_SYSCALL_ARG(f, 2) > 30) {
         return UOS_ERROR;
     }
-    bool append = chain ? (f->x[4] & UOS_PIPE_APPEND) != 0 : f->x[8] == UOS_SYS_PIPE_APPEND;
-    if (append && !f->x[3]) { return UOS_ERROR; }
+    bool append =
+        chain ? (ARCH_SYSCALL_ARG(f, 4) & UOS_PIPE_APPEND) != 0 : ARCH_SYSCALL_NUMBER(f) == UOS_SYS_PIPE_APPEND;
+    if (append && !ARCH_SYSCALL_ARG(f, 3)) { return UOS_ERROR; }
     struct app_args args[UOS_PIPE_STAGES];
     if (chain) {
         size_t bytes = (size_t)count * sizeof(args[0]);
-        if (!proc_user_range(p, f->x[0], bytes, false)) { return UOS_EFAULT; }
-        proc_user_copy(p, f->x[0], args, bytes, false);
+        if (!proc_user_range(p, ARCH_SYSCALL_ARG(f, 0), bytes, false)) { return UOS_EFAULT; }
+        proc_user_copy(p, ARCH_SYSCALL_ARG(f, 0), args, bytes, false);
     } else {
         for (unsigned i = 0; i < 2; ++i) {
-            if (!proc_user_range(p, f->x[i], sizeof(args[i]), false)) { return UOS_EFAULT; }
-            proc_user_copy(p, f->x[i], &args[i], sizeof(args[i]), false);
+            if (!proc_user_range(p, ARCH_SYSCALL_ARG(f, i), sizeof(args[i]), false)) { return UOS_EFAULT; }
+            proc_user_copy(p, ARCH_SYSCALL_ARG(f, i), &args[i], sizeof(args[i]), false);
         }
     }
     for (unsigned i = 0; i < count; ++i) {
@@ -688,8 +683,8 @@ int64_t proc_pipeline_start(struct process *p, struct exception_frame *f)
     }
     struct uos_stdio io = {0};
     char output[RAMFS_PATH_MAX];
-    if (f->x[3]) {
-        int64_t result = streams_copy(p, f->x[3], &io, output, append, p->permissions);
+    if (ARCH_SYSCALL_ARG(f, 3)) {
+        int64_t result = streams_copy(p, ARCH_SYSCALL_ARG(f, 3), &io, output, append, p->permissions);
         if (result) { return result; }
     }
     unsigned flags = KFILE_WRITE | KFILE_CREATE | (append ? KFILE_APPEND : KFILE_EXCL);
@@ -724,7 +719,7 @@ int64_t proc_pipeline_start(struct process *p, struct exception_frame *f)
         (inherit && (!inherit_stream(p, first, true) || !inherit_stream(p, last, false)))) {
         goto fail;
     }
-    uint64_t deadline = timer_ticks() + timer_frequency() * f->x[2];
+    uint64_t deadline = timer_ticks() + timer_frequency() * ARCH_SYSCALL_ARG(f, 2);
     for (unsigned i = 0; i < count; ++i) {
         struct process *stage = proc_task_at(slots[i]);
         stage->parent = proc_current;

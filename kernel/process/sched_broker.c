@@ -222,8 +222,8 @@ void proc_set_status(struct process *p, enum status status)
 
 int64_t proc_scheduling_call(struct process *p, struct exception_frame *f)
 {
-    uint64_t pid = f->x[0], arg = f->x[1];
-    if (f->x[8] == UOS_SYS_SCHED_SET) {
+    uint64_t pid = ARCH_SYSCALL_ARG(f, 0), arg = ARCH_SYSCALL_ARG(f, 1);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SCHED_SET) {
         struct process *child = proc_owned_child(pid);
         if (!child || !proc_live(child)) { return UOS_ECHILD; }
         if (arg != UOS_SCHED_LOW && arg != UOS_SCHED_NORMAL && arg != UOS_SCHED_HIGH) { return UOS_ERROR; }
@@ -264,14 +264,14 @@ static struct process *cpu_schedule_target(struct process *p, uint64_t pid)
 
 int64_t proc_cpu_sched_control(struct process *p, const struct exception_frame *f)
 {
-    uint64_t action = f->x[0], argument = f->x[2];
+    uint64_t action = ARCH_SYSCALL_ARG(f, 0), argument = ARCH_SYSCALL_ARG(f, 2);
     if (action > UOS_SCHED_SNAPSHOT) { return UOS_ERROR; }
     if (action == UOS_SCHED_SNAPSHOT) {
         if (p->namespaces.ipc) { return UOS_EACCES; }
         namespace_publish_mounts();
         return (int64_t)proc_cpu_snapshot(process_pid(p), 0, false);
     }
-    struct process *target = cpu_schedule_target(p, f->x[1]);
+    struct process *target = cpu_schedule_target(p, ARCH_SYSCALL_ARG(f, 1));
     if (!target) { return UOS_ECHILD; }
     unsigned online = proc_runnable.online ? proc_runnable.online : 1;
     if (action == UOS_SCHED_CPU_GET) {
@@ -376,7 +376,7 @@ bool proc_wait_arm(struct process *p, enum status status, uint64_t when)
 
 void proc_wait_complete(struct process *p, int64_t result)
 {
-    p->context.x[0] = (uint64_t)result;
+    ARCH_SYSCALL_RESULT(&p->context) = (uint64_t)result;
     proc_set_status(p, READY);
     deadline_remove(&p->wake);
     p->proc_ipc_peer = p->wait_address = p->ipc_image = p->ipc_wait_link = 0;
@@ -455,7 +455,7 @@ static void expire_waits(struct deadline_queue *queue, uint64_t now)
                 ++p->wakes;
                 break;
             case INPUT_WAIT:
-                if (p->context.x[0] == (uint64_t)UOS_ETIMEDOUT &&
+                if (ARCH_SYSCALL_ARG(&p->context, 0) == (uint64_t)UOS_ETIMEDOUT &&
                     proc_foreground_slot(p) == proc_terminal_owner_on(p->vt)) {
                     proc_vt_inputs[p->vt].keys = (struct terminal_keys){0};
                 }
@@ -616,7 +616,7 @@ void proc_debug_suspend(struct process *p, unsigned reason)
 bool proc_trace_return(struct process *p, const struct exception_frame *frame)
 {
     if (p->syscall_trace != TRACE_RUNNING || p->status != READY || p->suspended_at) { return false; }
-    p->trace_event.result = (int64_t)frame->x[0];
+    p->trace_event.result = (int64_t)ARCH_SYSCALL_ARG(frame, 0);
     p->trace_event.elapsed_us = proc_ticks_us(timer_ticks() - p->trace_begin, timer_frequency());
     p->syscall_trace = TRACE_ARMED;
     proc_debug_suspend(p, UOS_DEBUG_SYSCALL_OUT);
@@ -686,7 +686,7 @@ bool proc_reschedule(struct exception_frame *frame, bool timer, bool deadline)
     struct process *old = proc_task_at(proc_current);
     uint64_t owner = old->owner;
     old->context = *frame;
-    old->context.spsr = (frame->spsr & 0xf0000000ULL) | 0x340;
+    arch_frame_keep_user_status(&old->context, frame);
     proc_save_user_registers(old);
     proc_refresh();
     if (proc_service_slice || !proc_foreground_live()) { goto kernel; }
@@ -712,8 +712,7 @@ bool proc_reschedule(struct exception_frame *frame, bool timer, bool deadline)
         return true;
     }
 kernel:
-    frame->elr = (uintptr_t)process_arch_return;
-    frame->spsr = mmu_kernel_return_pstate();
+    arch_frame_return_to_kernel(frame, (uintptr_t)process_arch_return);
     return true;
 }
 
@@ -735,27 +734,29 @@ unsigned proc_scalar_syscall(
     struct exception_frame *f, uint64_t pid, uint64_t tid, unsigned argc, unsigned permissions, uint64_t hz)
 {
     if (f->vector != 8 || (f->esr >> 26) != 0x15 || (f->esr & 0xffff)) { return 0; }
-    switch (f->x[8]) {
-        case UOS_SYS_TIME_MS: f->x[0] = proc_ticks_ms(timer_ticks(), hz ? hz : timer_frequency()); return SCALAR_TIME;
+    switch (ARCH_SYSCALL_NUMBER(f)) {
+        case UOS_SYS_TIME_MS:
+            ARCH_SYSCALL_RESULT(f) = proc_ticks_ms(timer_ticks(), hz ? hz : timer_frequency());
+            return SCALAR_TIME;
         case UOS_SYS_TIME_US: {
             uint64_t count = timer_ticks(), frequency = hz ? hz : timer_frequency();
             if (!frequency || frequency > UINT32_MAX || count / frequency >= (uint64_t)INT64_MAX / 1000000) {
-                f->x[0] = (uint64_t)UOS_ERROR;
+                ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
             } else {
-                f->x[0] = proc_ticks_us(count, frequency);
+                ARCH_SYSCALL_RESULT(f) = proc_ticks_us(count, frequency);
             }
             return SCALAR_TIME;
         }
-        case UOS_SYS_CRYPTO_FEATURES: f->x[0] = crypto_ce_features(); return SCALAR_POLICY;
-        case UOS_SYS_GETPID: f->x[0] = pid; return SCALAR_PID;
+        case UOS_SYS_CRYPTO_FEATURES: ARCH_SYSCALL_RESULT(f) = crypto_ce_features(); return SCALAR_POLICY;
+        case UOS_SYS_GETPID: ARCH_SYSCALL_RESULT(f) = pid; return SCALAR_PID;
         case UOS_SYS_GETTID:
-            if (f->x[0]) { return 0; }
-            f->x[0] = tid;
+            if (ARCH_SYSCALL_ARG(f, 0)) { return 0; }
+            ARCH_SYSCALL_RESULT(f) = tid;
             return SCALAR_PID;
-        case UOS_SYS_ARGC: f->x[0] = argc; return SCALAR_ARGC;
+        case UOS_SYS_ARGC: ARCH_SYSCALL_RESULT(f) = argc; return SCALAR_ARGC;
         case UOS_SYS_POLICY_GET:
-            if (f->x[0]) { return 0; }
-            f->x[0] = permissions;
+            if (ARCH_SYSCALL_ARG(f, 0)) { return 0; }
+            ARCH_SYSCALL_RESULT(f) = permissions;
             return SCALAR_POLICY;
         default: return 0;
     }
@@ -785,21 +786,15 @@ void process_slice_fp_exit(struct smp_user_slice *slice)
 static bool slice_user_access(uint64_t address, size_t bytes, bool write)
 {
     if (!bytes) { return true; }
-    if (address >= 1ULL << 39 || bytes > (1ULL << 39) - address) { return false; }
+    if (address >= ARCH_USER_ADDRESS_LIMIT || bytes > ARCH_USER_ADDRESS_LIMIT - address) { return false; }
     for (uint64_t page = address & ~4095ULL; page <= ((address + bytes - 1) & ~4095ULL); page += 4096) {
-        uint64_t par;
-        if (write) {
-            __asm__ volatile("at s1e0w, %1\n isb\n mrs %0, par_el1" : "=r"(par) : "r"(page) : "memory");
-        } else {
-            __asm__ volatile("at s1e0r, %1\n isb\n mrs %0, par_el1" : "=r"(par) : "r"(page) : "memory");
-        }
-        if (par & 1) { return false; }
+        if (!arch_user_page_accessible(page, write)) { return false; }
     }
     return true;
 }
 
 /* The translation checks above precede these copies. Unprivileged accesses
- * retain EL0 permissions even when the exception handler runs with PAN set. */
+ * keep user permissions even when the kernel runs with PAN set. */
 static void slice_usercopy(uint64_t address, void *buffer, size_t bytes, bool write)
 {
     unsigned char *p = buffer;
@@ -807,9 +802,9 @@ static void slice_usercopy(uint64_t address, void *buffer, size_t bytes, bool wr
         uint64_t word;
         if (write) {
             proc_copy(&word, p, 8);
-            __asm__ volatile("sttr %0,[%1]" ::"r"(word), "r"(address) : "memory");
+            arch_user_store64(address, word);
         } else {
-            __asm__ volatile("ldtr %0,[%1]" : "=r"(word) : "r"(address) : "memory");
+            word = arch_user_load64(address);
             proc_copy(p, &word, 8);
         }
         address += 8;
@@ -817,13 +812,10 @@ static void slice_usercopy(uint64_t address, void *buffer, size_t bytes, bool wr
         bytes -= 8;
     }
     while (bytes--) {
-        uint32_t byte;
         if (write) {
-            byte = *p;
-            __asm__ volatile("sttrb %w0,[%1]" ::"r"(byte), "r"(address) : "memory");
+            arch_user_store8(address, *p);
         } else {
-            __asm__ volatile("ldtrb %w0,[%1]" : "=r"(byte) : "r"(address) : "memory");
-            *p = (unsigned char)byte;
+            *p = arch_user_load8(address);
         }
         ++p;
         ++address;
@@ -835,20 +827,21 @@ static bool slice_string_out(struct exception_frame *f, uint64_t address, uint64
 {
     size_t n = proc_length(text);
     if (capacity > 512 || capacity <= n) {
-        f->x[0] = (uint64_t)UOS_ERROR;
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
         return true;
     }
     if (!slice_user_access(address, n + 1, true)) { return false; }
     slice_usercopy(address, (void *)text, n + 1, true);
-    f->x[0] = n;
+    ARCH_SYSCALL_RESULT(f) = n;
     return true;
 }
 
 static bool slice_env_get(const struct app_environment *env, struct exception_frame *f)
 {
-    uint64_t a = f->x[0], n = f->x[1], out = f->x[2], capacity = f->x[3];
+    uint64_t a = ARCH_SYSCALL_ARG(f, 0), n = ARCH_SYSCALL_ARG(f, 1), out = ARCH_SYSCALL_ARG(f, 2),
+             capacity = ARCH_SYSCALL_ARG(f, 3);
     if (!n || n >= APP_ENV_NAME_BYTES || !capacity || capacity > APP_ENV_VALUE_BYTES) {
-        f->x[0] = (uint64_t)UOS_ERROR;
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
         return true;
     }
     if (!slice_user_access(a, (size_t)n, false) || !slice_user_access(out, (size_t)capacity, true)) { return false; }
@@ -857,7 +850,7 @@ static bool slice_env_get(const struct app_environment *env, struct exception_fr
     slice_usercopy(a, name, (size_t)n, false);
     for (unsigned i = 0; i < n; ++i) {
         if (!name[i]) {
-            f->x[0] = (uint64_t)UOS_ERROR;
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
             return true;
         }
     }
@@ -865,7 +858,9 @@ static bool slice_env_get(const struct app_environment *env, struct exception_fr
     enum app_env_result result = app_env_get(env, name, value, (size_t)capacity, &bytes);
     if (result == APP_ENV_OK) { slice_usercopy(out, value, bytes + 1, true); }
     proc_zero(value, sizeof(value));
-    f->x[0] = result == APP_ENV_OK ? bytes : result == APP_ENV_MISSING ? (uint64_t)UOS_ENOENT : (uint64_t)UOS_ERROR;
+    ARCH_SYSCALL_RESULT(f) = result == APP_ENV_OK ? bytes
+        : result == APP_ENV_MISSING               ? (uint64_t)UOS_ENOENT
+                                                  : (uint64_t)UOS_ERROR;
     return true;
 }
 
@@ -875,7 +870,7 @@ static unsigned slice_local_syscall(struct smp_user_slice *slice, struct excepti
     const void *snapshot;
     size_t bytes;
     unsigned kind;
-    switch (f->x[8]) {
+    switch (ARCH_SYSCALL_NUMBER(f)) {
         case UOS_SYS_ENV_GET:
             if (slice->environment && slice_env_get(slice->environment, f)) { return LOCAL_ENV_GET; }
             ++slice->local_brokered;
@@ -892,12 +887,12 @@ static unsigned slice_local_syscall(struct smp_user_slice *slice, struct excepti
             break;
         default: return 0;
     }
-    if (!snapshot || !slice_user_access(f->x[0], bytes, true)) {
+    if (!snapshot || !slice_user_access(ARCH_SYSCALL_ARG(f, 0), bytes, true)) {
         ++slice->local_brokered;
         return 0;
     }
-    slice_usercopy(f->x[0], (void *)snapshot, bytes, true);
-    f->x[0] = 0;
+    slice_usercopy(ARCH_SYSCALL_ARG(f, 0), (void *)snapshot, bytes, true);
+    ARCH_SYSCALL_RESULT(f) = 0;
     return kind;
 }
 
@@ -907,21 +902,21 @@ static unsigned slice_pipe_syscall(struct smp_user_slice *slice, struct exceptio
     uint64_t slot, address, bytes;
     unsigned kind;
     bool reading;
-    switch (f->x[8]) {
+    switch (ARCH_SYSCALL_NUMBER(f)) {
         case UOS_SYS_STDIN:
         case UOS_SYS_WRITE:
-            reading = f->x[8] == UOS_SYS_STDIN;
+            reading = ARCH_SYSCALL_NUMBER(f) == UOS_SYS_STDIN;
             slot = reading ? 0 : 1;
-            address = f->x[0];
-            bytes = f->x[1];
+            address = ARCH_SYSCALL_ARG(f, 0);
+            bytes = ARCH_SYSCALL_ARG(f, 1);
             kind = reading ? LOCAL_PIPE_STDIN : LOCAL_PIPE_STDOUT;
             break;
         case UOS_SYS_NUMBERED_FD:
-            if (f->x[0] != UOS_NFD_READ && f->x[0] != UOS_NFD_WRITE) { return 0; }
-            reading = f->x[0] == UOS_NFD_READ;
-            slot = f->x[1];
-            address = f->x[2];
-            bytes = f->x[3];
+            if (ARCH_SYSCALL_ARG(f, 0) != UOS_NFD_READ && ARCH_SYSCALL_ARG(f, 0) != UOS_NFD_WRITE) { return 0; }
+            reading = ARCH_SYSCALL_ARG(f, 0) == UOS_NFD_READ;
+            slot = ARCH_SYSCALL_ARG(f, 1);
+            address = ARCH_SYSCALL_ARG(f, 2);
+            bytes = ARCH_SYSCALL_ARG(f, 3);
             kind = reading ? LOCAL_PIPE_READ : LOCAL_PIPE_WRITE;
             break;
         default: return 0;
@@ -960,7 +955,7 @@ static unsigned slice_pipe_syscall(struct smp_user_slice *slice, struct exceptio
     } else {
         slice->pipe_bytes_written += actual;
     }
-    f->x[0] = actual;
+    ARCH_SYSCALL_RESULT(f) = actual;
     return kind;
 brokered:
     ++slice->local_brokered;
@@ -973,12 +968,14 @@ static unsigned slice_socket_syscall(struct smp_user_slice *slice, struct except
 {
     static struct smp_lock locks[16];
     const struct process *p = slice->descriptor_process;
-    bool legacy = f->x[8] == UOS_SYS_STDIN || f->x[8] == UOS_SYS_WRITE;
-    bool reading = legacy ? f->x[8] == UOS_SYS_STDIN : f->x[0] == UOS_NFD_READ;
-    uint64_t slot = legacy ? (reading ? 0 : 1) : f->x[1];
-    uint64_t address = legacy ? f->x[0] : f->x[2], bytes = legacy ? f->x[1] : f->x[3];
+    bool legacy = ARCH_SYSCALL_NUMBER(f) == UOS_SYS_STDIN || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_WRITE;
+    bool reading = legacy ? ARCH_SYSCALL_NUMBER(f) == UOS_SYS_STDIN : ARCH_SYSCALL_ARG(f, 0) == UOS_NFD_READ;
+    uint64_t slot = legacy ? (reading ? 0 : 1) : ARCH_SYSCALL_ARG(f, 1);
+    uint64_t address = legacy ? ARCH_SYSCALL_ARG(f, 0) : ARCH_SYSCALL_ARG(f, 2),
+             bytes = legacy ? ARCH_SYSCALL_ARG(f, 1) : ARCH_SYSCALL_ARG(f, 3);
     if (!p || proc_poll_tables ||
-        (!legacy && (f->x[8] != UOS_SYS_NUMBERED_FD || (!reading && f->x[0] != UOS_NFD_WRITE))) ||
+        (!legacy &&
+         (ARCH_SYSCALL_NUMBER(f) != UOS_SYS_NUMBERED_FD || (!reading && ARCH_SYSCALL_ARG(f, 0) != UOS_NFD_WRITE))) ||
         slot >= UOS_NUMBERED_FD_MAX) {
         return 0;
     }
@@ -1001,7 +998,7 @@ static unsigned slice_socket_syscall(struct smp_user_slice *slice, struct except
             return 0;
         }
         if (reading && result > 0) { slice_usercopy(address, data, (size_t)result, true); }
-        f->x[0] = (uint64_t)result;
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)result;
         return LOCAL_STREAM;
     }
     if (legacy || !(slice->permissions & UOS_ALLOW_NETWORK)) { return 0; }
@@ -1029,24 +1026,24 @@ static unsigned slice_socket_syscall(struct smp_user_slice *slice, struct except
     }
     smp_lock_release(lock, cpu);
     if (reading && result > 0) { slice_usercopy(address, buffer, (size_t)result, true); }
-    f->x[0] = (uint64_t)result;
+    ARCH_SYSCALL_RESULT(f) = (uint64_t)result;
     return udp ? LOCAL_UDP : LOCAL_TCP;
 }
 
 static unsigned slice_namespace_syscall(struct smp_user_slice *slice, struct exception_frame *f)
 {
     const struct process *p = slice->descriptor_process;
-    uint64_t call = f->x[8], size = f->x[1];
+    uint64_t call = ARCH_SYSCALL_NUMBER(f), size = ARCH_SYSCALL_ARG(f, 1);
     bool create = call == UOS_SYS_REPLACE;
     bool stat = call == UOS_SYS_STAT;
-    if ((!stat && !create && call != UOS_SYS_MKDIR && (call != UOS_SYS_REMOVE || f->x[2])) || !p || !slice->process ||
-        slice->process->thread_stack || p->uid || process_root(p) ||
+    if ((!stat && !create && call != UOS_SYS_MKDIR && (call != UOS_SYS_REMOVE || ARCH_SYSCALL_ARG(f, 2))) || !p ||
+        !slice->process || slice->process->thread_stack || p->uid || process_root(p) ||
         (!stat && !(slice->permissions & UOS_ALLOW_FILE_WRITE)) || size < 6 || size >= RAMFS_PATH_MAX ||
-        !slice_user_access(f->x[0], (size_t)size, false)) {
+        !slice_user_access(ARCH_SYSCALL_ARG(f, 0), (size_t)size, false)) {
         return 0;
     }
     char path[RAMFS_PATH_MAX];
-    slice_usercopy(f->x[0], path, (size_t)size, false);
+    slice_usercopy(ARCH_SYSCALL_ARG(f, 0), path, (size_t)size, false);
     for (size_t i = 0; i < size; ++i) {
         if (!path[i]) { return 0; }
     }
@@ -1054,33 +1051,37 @@ static unsigned slice_namespace_syscall(struct smp_user_slice *slice, struct exc
     if (!proc_ancestor("/tmp", path)) { return 0; }
     if (stat) {
         struct uos_entry entry;
-        if (!slice_user_access(f->x[2], sizeof(entry), true) || !kfile_slice_path_stat(path, &entry)) {
+        if (!slice_user_access(ARCH_SYSCALL_ARG(f, 2), sizeof(entry), true) || !kfile_slice_path_stat(path, &entry)) {
             ++slice->local_brokered;
             return 0;
         }
-        slice_usercopy(f->x[2], &entry, sizeof(entry), true);
-        f->x[0] = 0;
+        slice_usercopy(ARCH_SYSCALL_ARG(f, 2), &entry, sizeof(entry), true);
+        ARCH_SYSCALL_RESULT(f) = 0;
         return LOCAL_PATH_STAT;
     }
     size_t bytes = 0;
     char data[512];
     if (create) {
-        if (f->x[3] > sizeof(data) || !slice_user_access(f->x[2], (size_t)f->x[3], false)) { return 0; }
-        bytes = (size_t)f->x[3];
-        slice_usercopy(f->x[2], data, bytes, false);
+        if (ARCH_SYSCALL_ARG(f, 3) > sizeof(data) ||
+            !slice_user_access(ARCH_SYSCALL_ARG(f, 2), (size_t)ARCH_SYSCALL_ARG(f, 3), false)) {
+            return 0;
+        }
+        bytes = (size_t)ARCH_SYSCALL_ARG(f, 3);
+        slice_usercopy(ARCH_SYSCALL_ARG(f, 2), data, bytes, false);
     }
     enum fs_result result;
     if (!kfile_slice_namespace(path, call, data, bytes, p->file_mask, slice->file_timestamp, &result)) { return 0; }
-    f->x[0] = result == FS_OK ? bytes : (uint64_t)UOS_ERROR;
+    ARCH_SYSCALL_RESULT(f) = result == FS_OK ? bytes : (uint64_t)UOS_ERROR;
     return LOCAL_NAMESPACE;
 }
 
 static unsigned slice_file_syscall(struct smp_user_slice *slice, struct exception_frame *f)
 {
-    uint64_t call = f->x[8];
+    uint64_t call = ARCH_SYSCALL_NUMBER(f);
     const struct process *p = call == UOS_SYS_NUMBERED_FD ? slice->descriptor_process : slice->process;
     if (!p) { return 0; }
-    uint64_t owner = p->owner, token = f->x[0], address = f->x[1], bytes = f->x[2];
+    uint64_t owner = p->owner, token = ARCH_SYSCALL_ARG(f, 0), address = ARCH_SYSCALL_ARG(f, 1),
+             bytes = ARCH_SYSCALL_ARG(f, 2);
     bool ramfs_allowed = slice->descriptor_process && !slice->descriptor_process->uid;
     bool positioned = call == UOS_SYS_PREAD;
     unsigned kind = positioned ? LOCAL_PREAD : LOCAL_READ;
@@ -1091,19 +1092,19 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice, struct exceptio
             !kfile_slice_seek(owner, token, (int64_t)address, (enum kfile_whence)bytes, &offset, &result)) {
             goto brokered;
         }
-        f->x[0] = result == FS_OK ? offset : (uint64_t)UOS_ERROR;
+        ARCH_SYSCALL_RESULT(f) = result == FS_OK ? offset : (uint64_t)UOS_ERROR;
         return LOCAL_FILE_SEEK;
     }
-    bool numbered_write = call == UOS_SYS_NUMBERED_FD && f->x[0] == UOS_NFD_WRITE;
+    bool numbered_write = call == UOS_SYS_NUMBERED_FD && ARCH_SYSCALL_ARG(f, 0) == UOS_NFD_WRITE;
     if (numbered_write) {
-        uint64_t slot = f->x[1];
+        uint64_t slot = ARCH_SYSCALL_ARG(f, 1);
         if (slot >= UOS_NUMBERED_FD_MAX || p->numbered[nospec_index(slot, UOS_NUMBERED_FD_MAX)].kind != FD_FILE ||
             (p->numbered[nospec_index(slot, UOS_NUMBERED_FD_MAX)].flags & NUMBERED_NO_WRITE)) {
             return 0;
         }
         token = proc_descriptor_file(p, p->numbered[nospec_index(slot, UOS_NUMBERED_FD_MAX)], &owner);
-        address = f->x[2];
-        bytes = f->x[3];
+        address = ARCH_SYSCALL_ARG(f, 2);
+        bytes = ARCH_SYSCALL_ARG(f, 3);
     }
     if (numbered_write || call == UOS_SYS_WRITE_FILE || call == UOS_SYS_PWRITE) {
         unsigned char buffer[512];
@@ -1113,24 +1114,25 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice, struct exceptio
         }
         slice_usercopy(address, buffer, (size_t)bytes, false);
         if (!kfile_slice_write(
-                owner, token, buffer, (size_t)bytes, f->x[3], call == UOS_SYS_PWRITE, slice->file_timestamp)) {
+                owner, token, buffer, (size_t)bytes, ARCH_SYSCALL_ARG(f, 3), call == UOS_SYS_PWRITE,
+                slice->file_timestamp)) {
             goto brokered;
         }
-        f->x[0] = bytes;
+        ARCH_SYSCALL_RESULT(f) = bytes;
         return LOCAL_FILE_WRITE;
     }
-    bool numbered_stat = call == UOS_SYS_NUMBERED_FD && f->x[0] == UOS_NFD_FSTAT;
+    bool numbered_stat = call == UOS_SYS_NUMBERED_FD && ARCH_SYSCALL_ARG(f, 0) == UOS_NFD_FSTAT;
     if (call == UOS_SYS_FSTAT || numbered_stat) {
         bool no_write = false;
         if (numbered_stat) {
-            uint64_t slot = f->x[1];
+            uint64_t slot = ARCH_SYSCALL_ARG(f, 1);
             if (slot >= UOS_NUMBERED_FD_MAX || p->numbered[nospec_index(slot, UOS_NUMBERED_FD_MAX)].kind != FD_FILE ||
-                f->x[3]) {
+                ARCH_SYSCALL_ARG(f, 3)) {
                 goto brokered;
             }
             struct numbered_fd fd = p->numbered[nospec_index(slot, UOS_NUMBERED_FD_MAX)];
             token = proc_descriptor_file(p, fd, &owner);
-            address = f->x[2];
+            address = ARCH_SYSCALL_ARG(f, 2);
             no_write = (fd.flags & NUMBERED_NO_WRITE) != 0;
         }
         struct kfile_status stat;
@@ -1139,20 +1141,20 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice, struct exceptio
         out = (struct uos_file_info){.bytes = stat.bytes, .offset = stat.offset, .flags = stat.flags};
         if (no_write) { out.flags &= ~UOS_WRITE; }
         slice_usercopy(address, &out, sizeof(out), true);
-        f->x[0] = 0;
+        ARCH_SYSCALL_RESULT(f) = 0;
         return LOCAL_FSTAT;
     }
     if (call == UOS_SYS_STDIN || call == UOS_SYS_NUMBERED_FD) {
         bool legacy = call == UOS_SYS_STDIN;
-        if (!legacy && f->x[0] != UOS_NFD_READ) { return 0; }
-        uint64_t slot = legacy ? 0 : f->x[1];
+        if (!legacy && ARCH_SYSCALL_ARG(f, 0) != UOS_NFD_READ) { return 0; }
+        uint64_t slot = legacy ? 0 : ARCH_SYSCALL_ARG(f, 1);
         if (slot >= UOS_NUMBERED_FD_MAX) { goto brokered; }
         struct numbered_fd fd = p->numbered[nospec_index(slot, UOS_NUMBERED_FD_MAX)];
         if (fd.kind != FD_FILE && fd.kind != FD_INPUT) { goto brokered; }
         if (proc_descriptor_pipe(p, fd.kind)) { return 0; }
         token = proc_descriptor_file(p, fd, &owner);
-        address = legacy ? f->x[0] : f->x[2];
-        bytes = legacy ? f->x[1] : f->x[3];
+        address = legacy ? ARCH_SYSCALL_ARG(f, 0) : ARCH_SYSCALL_ARG(f, 2);
+        bytes = legacy ? ARCH_SYSCALL_ARG(f, 1) : ARCH_SYSCALL_ARG(f, 3);
         kind = legacy ? LOCAL_STDIN : LOCAL_NUMBERED_READ;
     } else if (call != UOS_SYS_READ && !positioned) {
         return 0;
@@ -1160,11 +1162,12 @@ static unsigned slice_file_syscall(struct smp_user_slice *slice, struct exceptio
     unsigned char buffer[512];
     size_t actual;
     if (bytes > sizeof(buffer) || !token || !slice_user_access(address, (size_t)bytes, true) ||
-        !kfile_cached_read(owner, token, buffer, (size_t)bytes, f->x[3], positioned, ramfs_allowed, &actual)) {
+        !kfile_cached_read(
+            owner, token, buffer, (size_t)bytes, ARCH_SYSCALL_ARG(f, 3), positioned, ramfs_allowed, &actual)) {
         goto brokered;
     }
     slice_usercopy(address, buffer, actual, true);
-    f->x[0] = actual;
+    ARCH_SYSCALL_RESULT(f) = actual;
     return kind;
 brokered:
     ++slice->local_brokered;
@@ -1174,26 +1177,31 @@ brokered:
 static unsigned slice_string_syscall(struct smp_user_slice *slice, struct exception_frame *f)
 {
     if (f->vector != 8 || (f->esr >> 26) != 0x15 || (f->esr & 0xffff) || !slice->args || !slice->cwd) { return 0; }
-    if (f->x[8] == UOS_SYS_ARG) {
-        if (f->x[0] >= slice->args->count) {
-            f->x[0] = (uint64_t)UOS_ERROR;
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_ARG) {
+        if (ARCH_SYSCALL_ARG(f, 0) >= slice->args->count) {
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
             return SCALAR_ARG;
         }
-        return slice_string_out(f, f->x[1], f->x[2], slice->args->bytes + slice->args->offset[f->x[0]]) ? SCALAR_ARG
-                                                                                                        : 0;
+        return slice_string_out(
+                   f, ARCH_SYSCALL_ARG(f, 1), ARCH_SYSCALL_ARG(f, 2),
+                   slice->args->bytes + slice->args->offset[ARCH_SYSCALL_ARG(f, 0)])
+            ? SCALAR_ARG
+            : 0;
     }
-    if (f->x[8] == UOS_SYS_GETCWD) { return slice_string_out(f, f->x[0], f->x[1], slice->cwd) ? SCALAR_CWD : 0; }
-    if (f->x[8] == UOS_SYS_ENV_ENTRY && slice->environment) {
-        uint64_t i = f->x[0], address = f->x[1];
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_GETCWD) {
+        return slice_string_out(f, ARCH_SYSCALL_ARG(f, 0), ARCH_SYSCALL_ARG(f, 1), slice->cwd) ? SCALAR_CWD : 0;
+    }
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_ENV_ENTRY && slice->environment) {
+        uint64_t i = ARCH_SYSCALL_ARG(f, 0), address = ARCH_SYSCALL_ARG(f, 1);
         if (i >= APP_ENV_LIMIT) {
-            f->x[0] = (uint64_t)UOS_ERROR;
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
             return SCALAR_ENV_ENTRY;
         }
         if (!slice_user_access(address, sizeof(struct app_env_entry), true)) { return 0; }
-        f->x[0] = 0;
+        ARCH_SYSCALL_RESULT(f) = 0;
         if (i < slice->environment->count) {
             slice_usercopy(address, (void *)&slice->environment->entries[i], sizeof(struct app_env_entry), true);
-            f->x[0] = 1;
+            ARCH_SYSCALL_RESULT(f) = 1;
         }
         return SCALAR_ENV_ENTRY;
     }
@@ -1213,19 +1221,19 @@ bool process_slice_syscall(struct smp_user_slice *slice, struct exception_frame 
     }
     unsigned kind =
         proc_scalar_syscall(f, slice->caller_pid, slice->tid, slice->argc, slice->permissions, slice->counter_hz);
-    if (!kind && f->vector == 8 && f->esr == UINT64_C(0x56000000) && f->x[8] == UOS_SYS_SCHED_CONTROL &&
-        f->x[0] == UOS_SCHED_SNAPSHOT && !slice->isolated && !proc_inventory_dirty) {
+    if (!kind && f->vector == 8 && f->esr == UINT64_C(0x56000000) && ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SCHED_CONTROL &&
+        ARCH_SYSCALL_ARG(f, 0) == UOS_SCHED_SNAPSHOT && !slice->isolated && !proc_inventory_dirty) {
         unsigned cpu = smp_current_worker() ? smp_current_slot() + 1 : 0;
-        f->x[0] = proc_cpu_snapshot(slice->pid, cpu, true);
+        ARCH_SYSCALL_RESULT(f) = proc_cpu_snapshot(slice->pid, cpu, true);
         kind = SCALAR_RCU;
     }
     if (!kind && slice->process) { kind = slice_string_syscall(slice, f); }
     if (!kind && slice->process && !slice->debug_child && f->vector == 8 && f->esr == UINT64_C(0x56000000) &&
-        f->x[8] == UOS_SYS_CREDENTIALS && f->x[0] == UOS_CREDENTIAL_INFO) {
+        ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CREDENTIALS && ARCH_SYSCALL_ARG(f, 0) == UOS_CREDENTIAL_INFO) {
         struct uos_credentials info = {.uid = slice->uid, .gid = slice->gid, .capabilities = slice->permissions};
-        if (slice_user_access(f->x[1], sizeof(info), true)) {
-            slice_usercopy(f->x[1], &info, sizeof(info), true);
-            f->x[0] = 0;
+        if (slice_user_access(ARCH_SYSCALL_ARG(f, 1), sizeof(info), true)) {
+            slice_usercopy(ARCH_SYSCALL_ARG(f, 1), &info, sizeof(info), true);
+            ARCH_SYSCALL_RESULT(f) = 0;
             kind = SCALAR_CREDENTIALS;
         }
     }
@@ -1524,7 +1532,7 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
                         ++stream_parks;
                         ++p->sleeps;
                     } else {
-                        frames[i].x[0] = (uint64_t)UOS_ERROR;
+                        ARCH_SYSCALL_RESULT(&frames[i]) = (uint64_t)UOS_ERROR;
                     }
                     ++p->calls;
                 } else if (slices[i].io_wait_bytes) {
@@ -1551,7 +1559,7 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
                 if (proc_live(p)) {
                     p->context = frames[i];
                     proc_save_user_registers(p);
-                    p->context.spsr = (p->context.spsr & 0xf0000000ULL) | 0x340;
+                    arch_frame_keep_user_status(&p->context, &p->context);
                     if (p->status == READY && !p->suspended_at) { proc_enqueue_ready(p); }
                 }
             }

@@ -56,10 +56,9 @@ struct uos_fault_info proc_stop_info(const struct process *p)
         case FAULTED:
             out.reason = p->has_exception ? UOS_STOP_FAULT : UOS_STOP_KERNEL;
             if (p->has_exception) {
-                unsigned ec = (unsigned)(p->esr >> 26);
                 out.pc = p->pc;
                 out.esr = p->esr;
-                if ((ec == 0x20 || ec == 0x24) && !(p->esr & (1ULL << 10))) {
+                if (arch_syndrome_has_address(p->esr)) {
                     out.flags = UOS_FAULT_FAR_VALID;
                     out.far = p->far;
                 }
@@ -219,7 +218,7 @@ void proc_children_refresh(void)
         } else if (p->status == CHILD_WAIT && p->wait_posix && !proc_live(child) && !child->thread_stack &&
                    (p->wait_child == i || p->wait_child == NO_TASK)) {
             bool owned_terminal = proc_terminal_owner_on(p->vt) == i;
-            p->context.x[0] = (uint64_t)collect_waitpid(p, child, p->wait_status_address);
+            ARCH_SYSCALL_RESULT(&p->context) = (uint64_t)collect_waitpid(p, child, p->wait_status_address);
             p->wait_posix = false;
             p->wait_status_address = 0;
             p->wait_child = SERVICE_SLOT_BASE;
@@ -228,7 +227,7 @@ void proc_children_refresh(void)
         } else if (p->status == (child->thread_stack ? THREAD_JOIN : CHILD_WAIT) && p->wait_child == i &&
                    !proc_live(child)) {
             bool owned_terminal = proc_terminal_owner_on(p->vt) == i;
-            p->context.x[0] = (uint64_t)proc_collect_child(child);
+            ARCH_SYSCALL_RESULT(&p->context) = (uint64_t)proc_collect_child(child);
             p->wait_child = SERVICE_SLOT_BASE;
             proc_set_status(p, READY);
             if (owned_terminal) { proc_input_clear_on(p->vt); }
@@ -355,7 +354,7 @@ int64_t proc_fork_process(struct process *p, const struct exception_frame *f, un
     child->stack_top = p->stack_top;
     child->thread_pointer = p->thread_pointer;
     child->context = *f;
-    child->context.x[0] = 0;
+    ARCH_SYSCALL_RESULT(&child->context) = 0;
     if (proc_fp_hw == p) {
         fp_save(&p->fp);
         ++proc_fp_saves;
@@ -380,20 +379,23 @@ fail:
 int64_t proc_clone_namespaces(struct process *p, const struct exception_frame *f)
 {
     const unsigned supported = UOS_CLONE_NEWPID | UOS_CLONE_NEWNS | UOS_CLONE_NEWNET;
-    uint64_t flags = f->x[4], bytes = f->x[1];
-    if (!flags || (flags & ~(uint64_t)supported) || f->x[2] || f->x[3] || f->x[5]) { return UOS_ERROR; }
+    uint64_t flags = ARCH_SYSCALL_ARG(f, 4), bytes = ARCH_SYSCALL_ARG(f, 1);
+    if (!flags || (flags & ~(uint64_t)supported) || ARCH_SYSCALL_ARG(f, 2) || ARCH_SYSCALL_ARG(f, 3) ||
+        ARCH_SYSCALL_ARG(f, 5)) {
+        return UOS_ERROR;
+    }
     if ((flags & UOS_CLONE_NEWPID) && p->namespaces.depth == PID_NAMESPACE_DEPTH) { return UOS_ENOSPC; }
     char root[RAMFS_PATH_MAX];
     if (flags & UOS_CLONE_NEWNS) {
         if (!bytes || bytes >= RAMFS_PATH_MAX) { return UOS_ERROR; }
-        if (!proc_user_range(p, f->x[0], (size_t)bytes, false)) { return UOS_EFAULT; }
+        if (!proc_user_range(p, ARCH_SYSCALL_ARG(f, 0), (size_t)bytes, false)) { return UOS_EFAULT; }
         char requested[RAMFS_PATH_MAX];
-        proc_user_copy(p, f->x[0], requested, (size_t)bytes, false);
+        proc_user_copy(p, ARCH_SYSCALL_ARG(f, 0), requested, (size_t)bytes, false);
         requested[bytes] = 0;
         if (proc_length(requested) != bytes) { return UOS_ERROR; }
         enum fs_result result = proc_namespace_root(p, requested, root);
         if (result != FS_OK) { return proc_numbered_error(result); }
-    } else if (bytes || f->x[0]) {
+    } else if (bytes || ARCH_SYSCALL_ARG(f, 0)) {
         return UOS_ERROR;
     }
     return proc_fork_process(p, f, (unsigned)flags, root);
@@ -410,10 +412,11 @@ static bool thread_pc(const struct process *p, uint64_t address)
 int64_t proc_thread_create(struct process *p, const struct exception_frame *f)
 {
     if (p->slot >= SERVICE_SLOT_BASE || p->pipe_stage) { return UOS_EACCES; }
-    if (f->x[8] == UOS_SYS_CLONE && (f->x[4] != (UOS_CLONE_VM | UOS_CLONE_FILES | UOS_CLONE_THREAD) || f->x[5])) {
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CLONE &&
+        (ARCH_SYSCALL_ARG(f, 4) != (UOS_CLONE_VM | UOS_CLONE_FILES | UOS_CLONE_THREAD) || ARCH_SYSCALL_ARG(f, 5))) {
         return UOS_ERROR;
     }
-    uint64_t entry = f->x[0], return_pc = f->x[3];
+    uint64_t entry = ARCH_SYSCALL_ARG(f, 0), return_pc = ARCH_SYSCALL_ARG(f, 3);
     if (!thread_pc(p, entry) || !thread_pc(p, return_pc)) { return UOS_EFAULT; }
     unsigned slot = proc_free_foreground_slot();
     if (slot == NO_TASK || proc_thread_count(p) >= UOS_THREADS_MAX || proc_pid_sequence >= (1ULL << 60) - 1) {
@@ -450,13 +453,13 @@ int64_t proc_thread_create(struct process *p, const struct exception_frame *f)
     proc_copy(thread->cwd, p->cwd, sizeof(thread->cwd));
     proc_assign_namespace_pids(thread, false);
     thread->sp = base + THREAD_STACK_BYTES - 16;
-    thread->thread_pointer = f->x[2];
+    thread->thread_pointer = ARCH_SYSCALL_ARG(f, 2);
     thread->deadline = p->deadline;
     thread->quantum_ticks = p->quantum_ticks;
     proc_inherit_cpu_policy(thread, p);
-    thread->context = (struct exception_frame){.elr = entry, .spsr = 0x340};
-    thread->context.x[0] = f->x[1];
-    thread->context.x[30] = return_pc;
+    arch_frame_init_user(&thread->context, entry);
+    ARCH_CALL_ARG(&thread->context, 0) = ARCH_SYSCALL_ARG(f, 1);
+    arch_frame_set_return_address(&thread->context, return_pc);
     proc_copy(thread->path, p->path, sizeof(thread->path));
     proc_copy(thread->image_sha256, p->image_sha256, sizeof(thread->image_sha256));
     if (slot >= proc_total) { proc_total = slot + 1; }
@@ -715,7 +718,7 @@ int proc_run(
     struct heap_stats heap = heap_get_stats();
     unsigned handles = kfile_count();
     struct background_resources original_background = background_usage();
-    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(proc_kernel_root));
+    proc_kernel_root = arch_address_space_current();
     proc_zero(proc_reports, sizeof(proc_reports));
     ++proc_epoch;
     proc_total = 0;
@@ -981,8 +984,7 @@ bool process_test(void)
     r = process_run(permissions, 3);
     good = r == 1 && proc_last_clean && good;
     for (unsigned i = 0; i < 3; ++i) {
-        unsigned ec = (unsigned)(proc_reports[i].fault.esr >> 26), fsc = (unsigned)proc_reports[i].fault.esr & 63;
-        if (proc_reports[i].status != FAULTED || ec != (i == 2 ? 0x20u : 0x24u) || fsc < 13 || fsc > 15) {
+        if (proc_reports[i].status != FAULTED || !arch_syndrome_permission_fault(proc_reports[i].fault.esr, i == 2)) {
             good = false;
         }
     }

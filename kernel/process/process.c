@@ -182,11 +182,10 @@ bool proc_ancestor(const char *parent, const char *path)
     return n == 1 || !path[n] || path[n] == '/';
 }
 
-void proc_save_user_registers(struct process *p)
-{ __asm__ volatile("mrs %0, sp_el0; mrs %1, tpidr_el0" : "=r"(p->sp), "=r"(p->thread_pointer)); }
+void proc_save_user_registers(struct process *p) { arch_user_registers_save(&p->sp, &p->thread_pointer); }
 
 void proc_restore_user_registers(uint64_t sp, uint64_t thread_pointer)
-{ __asm__ volatile("msr sp_el0, %0; msr tpidr_el0, %1" ::"r"(sp), "r"(thread_pointer) : "memory"); }
+{ arch_user_registers_restore(sp, thread_pointer); }
 
 bool proc_active(const struct process *p) { return p && p->status >= READY && p->status < EXITED; }
 
@@ -663,39 +662,40 @@ static int64_t process_snapshot(struct process *p, uint64_t address, uint64_t by
 
 int64_t process_control(struct process *p, struct exception_frame *f)
 {
-    if (f->x[8] == UOS_SYS_PROCESSES) {
-        return f->x[1] == sizeof(struct uos_process_page) ? process_snapshot_page(p, f->x[0], f->x[2])
-                                                          : process_snapshot(p, f->x[0], f->x[1]);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_PROCESSES) {
+        return ARCH_SYSCALL_ARG(f, 1) == sizeof(struct uos_process_page)
+            ? process_snapshot_page(p, ARCH_SYSCALL_ARG(f, 0), ARCH_SYSCALL_ARG(f, 2))
+            : process_snapshot(p, ARCH_SYSCALL_ARG(f, 0), ARCH_SYSCALL_ARG(f, 1));
     }
-    struct process *child = proc_owned_child(f->x[0]);
+    struct process *child = proc_owned_child(ARCH_SYSCALL_ARG(f, 0));
     if (!child) { return UOS_ECHILD; }
-    if (f->x[8] == UOS_SYS_CHILD_CORE) {
-        if (f->x[2] != sizeof(struct uos_child_core) || f->x[3]) { return UOS_ERROR; }
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CHILD_CORE) {
+        if (ARCH_SYSCALL_ARG(f, 2) != sizeof(struct uos_child_core) || ARCH_SYSCALL_ARG(f, 3)) { return UOS_ERROR; }
         if (proc_live(child) || proc_pipeline_job(child)) { return UOS_EAGAIN; }
         if (!child->has_exception || child->status != FAULTED) { return UOS_ENOENT; }
-        if (!proc_user_range(p, f->x[1], sizeof(struct uos_child_core), true)) { return UOS_EFAULT; }
+        if (!proc_user_range(p, ARCH_SYSCALL_ARG(f, 1), sizeof(struct uos_child_core), true)) { return UOS_EFAULT; }
         struct uos_child_core core = {
             .version = UOS_CORE_VERSION,
-            .architecture = UOS_CORE_AARCH64,
-            .register_count = 31,
+            .architecture = ARCH_CORE_ID,
+            .register_count = ARCH_FRAME_REGISTERS,
             .fault = proc_stop_info(child),
             .stack_pointer = child->sp,
-            .status = child->context.spsr};
+            .status = arch_frame_status(&child->context)};
         core.fault.pid = proc_visible_pid(p, child);
-        proc_copy(core.registers, child->context.x, sizeof(child->context.x));
+        proc_copy(core.registers, arch_frame_registers(&child->context), ARCH_FRAME_REGISTERS * sizeof(uint64_t));
         proc_copy(core.image_sha256, child->image_sha256, sizeof(core.image_sha256));
-        proc_user_copy(p, f->x[1], &core, sizeof(core), true);
+        proc_user_copy(p, ARCH_SYSCALL_ARG(f, 1), &core, sizeof(core), true);
         return 0;
     }
-    if (f->x[8] == UOS_SYS_CHILD_FAULT) {
-        if (!proc_user_range(p, f->x[1], sizeof(struct uos_fault_info), true)) { return UOS_EFAULT; }
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CHILD_FAULT) {
+        if (!proc_user_range(p, ARCH_SYSCALL_ARG(f, 1), sizeof(struct uos_fault_info), true)) { return UOS_EFAULT; }
         if (proc_live(child) || proc_pipeline_job(child)) { return UOS_EAGAIN; }
         struct uos_fault_info out = proc_stop_info(child);
         out.pid = proc_visible_pid(p, child);
-        proc_user_copy(p, f->x[1], &out, sizeof(out), true);
+        proc_user_copy(p, ARCH_SYSCALL_ARG(f, 1), &out, sizeof(out), true);
         return 0;
     }
-    if (f->x[8] == UOS_SYS_CHILD_CANCEL) {
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CHILD_CANCEL) {
         /* Preserve completed outcomes. Reaping remains explicit: retaining the
          * slot keeps poll idempotent and old PIDs cannot name a reused slot. */
         if (proc_pipeline_job(child)) {
@@ -707,7 +707,7 @@ int64_t process_control(struct process *p, struct exception_frame *f)
         }
         return 0;
     }
-    if (!proc_user_range(p, f->x[1], sizeof(struct uos_child_info), true)) { return UOS_EFAULT; }
+    if (!proc_user_range(p, ARCH_SYSCALL_ARG(f, 1), sizeof(struct uos_child_info), true)) { return UOS_EFAULT; }
     struct uos_child_info result = {0};
     result.pid = proc_visible_pid(p, child);
     result.state = public_state(child);
@@ -717,7 +717,7 @@ int64_t process_control(struct process *p, struct exception_frame *f)
         result.state = proc_channel.stopped ? UOS_PROCESS_STOPPED : UOS_PROCESS_READY;
     }
     if (result.finished) { result.exit_code = child->code; }
-    proc_user_copy(p, f->x[1], &result, sizeof(result), true);
+    proc_user_copy(p, ARCH_SYSCALL_ARG(f, 1), &result, sizeof(result), true);
     return 0;
 }
 
@@ -1047,21 +1047,24 @@ static bool debug_text(struct process *p, uint64_t address, struct user_translat
 
 int64_t proc_ptrace_call(struct process *p, const struct exception_frame *frame)
 {
-    unsigned op = (unsigned)frame->x[0];
-    uint64_t arg = frame->x[2], value = frame->x[3];
-    if (frame->x[0] > UOS_PTRACE_PEEKDATA || proc_remote_dispatch || proc_service_slice || p->thread_stack ||
-        p->permissions != UOS_POLICY_ALL) {
+    unsigned op = (unsigned)ARCH_SYSCALL_ARG(frame, 0);
+    uint64_t arg = ARCH_SYSCALL_ARG(frame, 2), value = ARCH_SYSCALL_ARG(frame, 3);
+    if (ARCH_SYSCALL_ARG(frame, 0) > UOS_PTRACE_PEEKDATA || proc_remote_dispatch || proc_service_slice ||
+        p->thread_stack || p->permissions != UOS_POLICY_ALL) {
         return UOS_EACCES;
     }
-    struct process *child = proc_child_of(p, frame->x[1]);
+    struct process *child = proc_child_of(p, ARCH_SYSCALL_ARG(frame, 1));
     if (!child || !child->debug_child || child->uid != p->uid) { return UOS_ECHILD; }
     if (op == UOS_PTRACE_STATUS) { return proc_live(child) ? child->debug_stop : UOS_EOF; }
     if (!proc_live(child) || !child->debug_stop || !child->suspended_at) { return UOS_EBUSY; }
     if (op == UOS_PTRACE_GETREGS) {
         if (!proc_user_range(p, arg, sizeof(struct uos_debug_regs), true)) { return UOS_EFAULT; }
         struct uos_debug_regs out = {
-            .pc = child->context.elr, .sp = child->sp, .pstate = child->context.spsr, .reason = child->debug_stop};
-        proc_copy(out.x, child->context.x, sizeof(out.x));
+            .pc = arch_frame_pc(&child->context),
+            .sp = child->sp,
+            .pstate = arch_frame_status(&child->context),
+            .reason = child->debug_stop};
+        proc_copy(out.x, arch_frame_registers(&child->context), sizeof(out.x));
         proc_user_copy(p, arg, &out, sizeof(out), true);
         return 0;
     }
@@ -1097,7 +1100,7 @@ int64_t proc_ptrace_call(struct process *p, const struct exception_frame *frame)
         bool entry = child->debug_stop == UOS_DEBUG_SYSCALL_IN;
         child->syscall_trace = op != UOS_PTRACE_SYSCALL ? TRACE_OFF : entry ? TRACE_RESUME : TRACE_ARMED;
         /* The entry stop saved the architectural return PC before the call ran. */
-        if (entry) { child->context.elr -= 4; }
+        if (entry) { arch_frame_restart_syscall(&child->context); }
         if (child->deadline) { child->deadline += timer_ticks() - child->suspended_at; }
         child->suspended_at = 0;
         child->debug_stop = 0;
@@ -1109,7 +1112,7 @@ int64_t proc_ptrace_call(struct process *p, const struct exception_frame *frame)
     struct user_translation row;
     if (!debug_text(child, arg, &row)) { return UOS_EFAULT; }
     if (op == UOS_PTRACE_SETPC) {
-        child->context.elr = arg;
+        arch_frame_set_pc(&child->context, arg);
         return 0;
     }
     if (op == UOS_PTRACE_PEEKTEXT) {
@@ -1168,8 +1171,8 @@ static bool dispatch_user_exception(struct exception_frame *f, unsigned events, 
     }
     if (p->syscall_trace && ec == 0x15 && !(f->esr & 0xffff)) {
         if (p->syscall_trace == TRACE_ARMED) {
-            p->trace_event = (struct uos_trace_event){.call = f->x[8]};
-            proc_copy(p->trace_event.args, f->x, sizeof(p->trace_event.args));
+            p->trace_event = (struct uos_trace_event){.call = ARCH_SYSCALL_NUMBER(f)};
+            proc_copy(p->trace_event.args, arch_syscall_args(f), sizeof(p->trace_event.args));
             proc_debug_suspend(p, UOS_DEBUG_SYSCALL_IN);
             return proc_schedule(f, false);
         }
@@ -1223,9 +1226,9 @@ static bool dispatch_user_exception(struct exception_frame *f, unsigned events, 
         if (proc_vm_demand_at(space, f->far) && proc_user_range(p, f->far, 1, (f->esr & 0x40) != 0)) { return true; }
     }
     p->has_exception = true;
-    p->esr = f->esr;
-    p->far = f->far;
-    p->pc = f->elr;
+    p->esr = arch_frame_syndrome(f);
+    p->far = arch_frame_fault_address(f);
+    p->pc = arch_frame_pc(f);
     p->context = *f;
     proc_save_user_registers(p);
     if (crash_enabled()) {
@@ -1247,7 +1250,7 @@ bool proc_dispatch_exception(struct exception_frame *f, unsigned events, bool ir
     unsigned ec = (unsigned)(f->esr >> 26) & 63;
     uint64_t slot = f->vector == 9         ? PROC_LATENCY_IRQ
         : f->vector != 8                   ? PROC_LATENCY_FAULT
-        : ec == 0x15 && !(f->esr & 0xffff) ? f->x[8]
+        : ec == 0x15 && !(f->esr & 0xffff) ? ARCH_SYSCALL_NUMBER(f)
         : ec == 0x24                       ? PROC_LATENCY_DATA_ABORT
         : ec == 0x20                       ? PROC_LATENCY_INSTRUCTION_ABORT
         : ec == 0x07                       ? PROC_LATENCY_FP_TRAP
@@ -1283,15 +1286,13 @@ bool process_exception(struct exception_frame *f, unsigned events, bool irq_ok)
         *proc_boot_slice->frame = *f;
         proc_boot_slice->end = timer_ticks();
         proc_boot_slice->irq_ok = irq_ok;
-        __asm__ volatile("mrs %0, sp_el0; mrs %1, tpidr_el0"
-                         : "=r"(proc_boot_slice->stack), "=r"(proc_boot_slice->thread_pointer));
+        arch_user_registers_save(&proc_boot_slice->stack, &proc_boot_slice->thread_pointer);
         mmu_switch_context(proc_kernel_root);
-        f->elr = (uintptr_t)process_arch_return;
-        f->spsr = mmu_kernel_return_pstate();
+        arch_frame_return_to_kernel(f, (uintptr_t)process_arch_return);
         return true;
     }
     struct process *incoming = proc_task_at(proc_current);
-    if (incoming->debug_step) { incoming->debug_pending = !(f->spsr & STEP_PSTATE); }
+    if (incoming->debug_step) { incoming->debug_pending = !arch_frame_stepping(f); }
     debug_hw(false, 0);
     /* All lower-EL kernel work uses the verified identity root. This also
      * makes allocator/DMA policy checks valid and keeps active user tables
@@ -1303,7 +1304,7 @@ bool process_exception(struct exception_frame *f, unsigned events, bool irq_ok)
     mmu_switch_context(proc_kernel_root);
     bool handled = proc_dispatch_exception(f, events, irq_ok);
     if (proc_poll_tables) { proc_poll_observe_all(timer_ticks()); }
-    while (handled && !(f->spsr & 15)) {
+    while (handled && arch_frame_to_user(f)) {
         struct process *p = proc_task_at(proc_current);
         if (proc_trace_return(p, f)) {
             handled = proc_schedule(f, false);
@@ -1323,7 +1324,7 @@ bool process_exception(struct exception_frame *f, unsigned events, bool irq_ok)
     }
     /* Resuming EL0 hands the FP/SIMD file to the scheduled process; a return
      * to the kernel loop saves the live owner and traps EL0 access again. */
-    if (handled && !(f->spsr & 15)) {
+    if (handled && arch_frame_to_user(f)) {
         proc_debug_prepare(proc_task_at(proc_current), f);
         mmu_switch_context(process_ttbr0(proc_task_at(proc_current)));
         proc_fp_switch_to(proc_task_at(proc_current));

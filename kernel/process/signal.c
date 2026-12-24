@@ -97,8 +97,8 @@ static uint64_t signal_mask_bits(void)
 
 static int64_t signal_options(struct process *p, const struct exception_frame *f)
 {
-    uint64_t updated = f->x[1], previous = f->x[2];
-    bool mask = f->x[3] == UOS_SIG_MASK;
+    uint64_t updated = ARCH_SYSCALL_ARG(f, 1), previous = ARCH_SYSCALL_ARG(f, 2);
+    bool mask = ARCH_SYSCALL_ARG(f, 3) == UOS_SIG_MASK;
     size_t bytes = mask ? sizeof(uint64_t) : sizeof(struct uos_sigstack);
     if ((updated && !proc_user_range(p, updated, bytes, false)) ||
         (previous && !proc_user_range(p, previous, bytes, true))) {
@@ -109,7 +109,7 @@ static int64_t signal_options(struct process *p, const struct exception_frame *f
         if (updated) {
             proc_user_copy(p, updated, &next, bytes, false);
             next &= signal_mask_bits();
-            switch (f->x[0]) {
+            switch (ARCH_SYSCALL_ARG(f, 0)) {
                 case UOS_SIG_BLOCK: p->blocked_signals |= (unsigned)next; break;
                 case UOS_SIG_UNBLOCK: p->blocked_signals &= ~(unsigned)next; break;
                 case UOS_SIG_SETMASK: p->blocked_signals = (unsigned)next; break;
@@ -143,12 +143,16 @@ static int64_t signal_options(struct process *p, const struct exception_frame *f
 
 int64_t proc_configure_signal(struct process *p, const struct exception_frame *f)
 {
-    if (f->x[3] == UOS_SIG_MASK || f->x[3] == UOS_SIG_STACK) { return signal_options(p, f); }
-    unsigned signal = (unsigned)f->x[0];
-    uint64_t updated = f->x[1], previous = f->x[2];
-    if (f->x[3] > UOS_SIG_EXTENDED || f->x[0] != signal || !process_signal(signal)) { return UOS_ERROR; }
+    if (ARCH_SYSCALL_ARG(f, 3) == UOS_SIG_MASK || ARCH_SYSCALL_ARG(f, 3) == UOS_SIG_STACK) {
+        return signal_options(p, f);
+    }
+    unsigned signal = (unsigned)ARCH_SYSCALL_ARG(f, 0);
+    uint64_t updated = ARCH_SYSCALL_ARG(f, 1), previous = ARCH_SYSCALL_ARG(f, 2);
+    if (ARCH_SYSCALL_ARG(f, 3) > UOS_SIG_EXTENDED || ARCH_SYSCALL_ARG(f, 0) != signal || !process_signal(signal)) {
+        return UOS_ERROR;
+    }
     signal = (unsigned)nospec_index(signal, UOS_SIGWINCH + 1);
-    size_t bytes = f->x[3] ? sizeof(struct uos_sigaction_ex) : sizeof(struct uos_sigaction);
+    size_t bytes = ARCH_SYSCALL_ARG(f, 3) ? sizeof(struct uos_sigaction_ex) : sizeof(struct uos_sigaction);
     if ((updated && !proc_user_range(p, updated, bytes, false)) ||
         (previous && !proc_user_range(p, previous, bytes, true))) {
         return UOS_EFAULT;
@@ -222,9 +226,9 @@ bool proc_deliver_signal(struct process *p, struct exception_frame *f)
         p->blocked_signals |= (unsigned)action.mask;
         if (!(action.flags & UOS_SA_NODEFER)) { p->blocked_signals |= 1u << signal; }
         p->sp = address;
-        f->elr = action.code.handler;
-        f->x[0] = signal;
-        f->x[30] = action.code.restorer;
+        arch_frame_set_pc(f, action.code.handler);
+        ARCH_CALL_ARG(f, 0) = signal;
+        arch_frame_set_return_address(f, action.code.restorer);
         return true;
     }
     return true;
@@ -237,7 +241,7 @@ bool proc_restore_signal(struct process *p, struct exception_frame *f)
     const struct signal_context *saved = &d->contexts[d->depth - 1];
     uint64_t address = saved->frame;
     struct uos_signal_frame frame;
-    if (f->x[0] != address || !proc_user_range(p, address, sizeof(frame), false)) { return false; }
+    if (ARCH_SYSCALL_ARG(f, 0) != address || !proc_user_range(p, address, sizeof(frame), false)) { return false; }
     proc_user_copy(p, address, &frame, sizeof(frame), false);
     if (frame.cookie != saved->cookie || frame.signal != saved->signal) { return false; }
     proc_fp_forget(p);
@@ -260,11 +264,11 @@ void proc_timer_signal(uint64_t owner)
 
 int64_t proc_signal_call(struct process *p, struct exception_frame *f)
 {
-    if (f->x[8] == UOS_SYS_SIGNAL_WAIT) {
-        if (f->x[1] == UOS_SIGNAL_SUSPEND) {
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SIGNAL_WAIT) {
+        if (ARCH_SYSCALL_ARG(f, 1) == UOS_SIGNAL_SUSPEND) {
             if (p->signal_suspended || !smp_lock_may_block(smp_current_slot())) { return UOS_EBUSY; }
             p->suspend_mask = p->blocked_signals;
-            p->blocked_signals = (unsigned)(f->x[0] & signal_mask_bits());
+            p->blocked_signals = (unsigned)(ARCH_SYSCALL_ARG(f, 0) & signal_mask_bits());
             p->signal_suspended = true;
             unsigned ready = proc_ready_signals(p);
             while (ready) {
@@ -276,24 +280,26 @@ int64_t proc_signal_call(struct process *p, struct exception_frame *f)
             ++p->sleeps;
             return 0;
         }
-        if (f->x[1]) { return UOS_ERROR; }
-        if (f->x[0] > UOS_WAIT_MAX_MS) { return UOS_ERROR; }
+        if (ARCH_SYSCALL_ARG(f, 1)) { return UOS_ERROR; }
+        if (ARCH_SYSCALL_ARG(f, 0) > UOS_WAIT_MAX_MS) { return UOS_ERROR; }
         unsigned ready = proc_ready_signals(p);
         if (ready) {
             unsigned signal = (unsigned)__builtin_ctz(ready);
             p->pending_signals &= ~(1u << signal);
             return signal;
         }
-        if (!f->x[0]) { return UOS_EAGAIN; }
-        if (!proc_wait_arm(p, SIGNAL_WAIT, proc_wait_until(f->x[0]))) { return UOS_ERROR; }
+        if (!ARCH_SYSCALL_ARG(f, 0)) { return UOS_EAGAIN; }
+        if (!proc_wait_arm(p, SIGNAL_WAIT, proc_wait_until(ARCH_SYSCALL_ARG(f, 0)))) { return UOS_ERROR; }
         ++p->sleeps;
         return 0;
     }
-    unsigned signal = (unsigned)f->x[1];
-    if ((uint64_t)signal != f->x[1] || (!process_signal(signal) && signal != UOS_SIGTSTP && signal != UOS_SIGCONT)) {
+    unsigned signal = (unsigned)ARCH_SYSCALL_ARG(f, 1);
+    if ((uint64_t)signal != ARCH_SYSCALL_ARG(f, 1) ||
+        (!process_signal(signal) && signal != UOS_SIGTSTP && signal != UOS_SIGCONT)) {
         return UOS_ERROR;
     }
-    struct process *child = proc_visible_pid(p, p) == f->x[0] ? p : proc_owned_child(f->x[0]);
+    struct process *child =
+        proc_visible_pid(p, p) == ARCH_SYSCALL_ARG(f, 0) ? p : proc_owned_child(ARCH_SYSCALL_ARG(f, 0));
     if (proc_pipeline_job(child)) {
         if (signal == UOS_SIGTSTP || signal == UOS_SIGCONT) {
             proc_pipeline_stop(signal == UOS_SIGTSTP);
