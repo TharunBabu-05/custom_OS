@@ -11,7 +11,7 @@ static struct irq_work_binding *binding(struct irq_work *work, unsigned intid)
 bool irq_work_bind(
     struct irq_work *work, unsigned intid, irq_source_ack acknowledge, irq_deferred_fn deferred, void *context)
 {
-    if (intid < 32 || intid >= 1020 || !acknowledge || !deferred || binding(work, intid)) { return false; }
+    if (intid < 32 || intid >= 1020 || !acknowledge || binding(work, intid)) { return false; }
     for (unsigned i = 0; i < IRQ_WORK_SLOTS; ++i) {
         if (!work->bindings[i].acknowledge) {
             work->bindings[i] = (struct irq_work_binding){
@@ -38,6 +38,10 @@ enum irq_work_result irq_work_receive(struct irq_work *work, unsigned intid)
         entry->quarantined = true;
         ++work->stuck;
         return IRQ_WORK_MASK;
+    }
+    if (!entry->deferred) {
+        ++work->serviced;
+        return IRQ_WORK_HANDLED;
     }
     if (entry->pending == IRQ_WORK_PENDING_MAX) {
         entry->quarantined = true;

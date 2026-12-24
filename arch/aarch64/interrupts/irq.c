@@ -327,14 +327,11 @@ bool irq_worker_open(
     if (!failed) { irq_restore(flags); }
     return ready;
 }
-static void peripheral_noop(void *context) { (void)context; }
-
 bool irq_peripheral_open(
     struct irq_peripheral_route *route, const char *owner, unsigned id, bool edge, bool (*ack)(void *),
     void (*deferred)(void *), void *context)
 {
     if (!route || !owner || !*owner || !ack || id < 32 || route->ticket) { return false; }
-    if (!deferred) { deferred = peripheral_noop; }
     uint64_t flags = irq_save();
     if (!running || failed || (flags & 0x80)) {
         irq_restore(flags);
@@ -531,6 +528,8 @@ bool irq_dispatch(unsigned *timer_events)
             enum irq_work_result result = irq_work_receive(&peripheral, id);
             if (result == IRQ_WORK_QUEUED) {
                 deferred_ready = true;
+                good = true;
+            } else if (result == IRQ_WORK_HANDLED) {
                 good = true;
             } else if (result == IRQ_WORK_MASK) {
                 good = gic_mask_line(&controller, id) == GIC_OK;

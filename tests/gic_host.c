@@ -421,8 +421,17 @@ static void deferred_work(void)
     assert(irq_work_receive(&work, 36) == IRQ_WORK_QUEUED);
     assert(irq_work_take(&work, &unused) == event_deferred && unused == &other);
     assert(irq_work_take(&work, &unused) == event_deferred && unused == &normal);
+    struct irq_work quiet = {0};
+    struct event_probe device = {0};
+    assert(irq_work_bind(&quiet, 40, event_ack, NULL, &device));
+    for (unsigned i = 0; i < 3 * IRQ_WORK_PENDING_MAX; ++i) {
+        assert(irq_work_receive(&quiet, 40) == IRQ_WORK_HANDLED);
+    }
+    assert(device.acks == 3 * IRQ_WORK_PENDING_MAX && !quiet.overflow && quiet.serviced == 3 * IRQ_WORK_PENDING_MAX);
+    assert(!irq_work_take(&quiet, &unused) && irq_work_unbind(&quiet, 40));
     puts(
         "PASS: bounded IRQ registrations, round-robin dispatch, unowned and stuck sources, overflow quarantine and safe reuse.");
+    puts("PASS: an acknowledge-only source is handled in the IRQ and never overflows its queue.");
 }
 static unsigned char *load(const char *path, size_t *length)
 {
