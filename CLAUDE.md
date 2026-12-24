@@ -20,6 +20,11 @@
   and Windows PowerShell's Remove-Item -Recurse follows it and wipes .dist.
 - Do not work in the same checkout while another agent is working in it.
 
+## Workflow
+- Work directly on the main branch. Do not create branches or worktrees. Only one AI
+  agent works on this repository at a time, so there is nothing to isolate.
+- Commit each finished task on main and push after each finished batch so CI checks it.
+
 ## Commits (CI enforces these)
 - Subject: `type(scope): summary`, at most 72 characters, no final period. Types:
   feat fix docs test chore refactor perf ci build style revert. The body says what
