@@ -4,6 +4,7 @@
 #include "console.h"
 #include "process.h"
 #include "smp.h"
+#include "smp_lock.h"
 #include "task.h"
 #include "flight.h"
 #include "cpu.h"
@@ -51,7 +52,9 @@ static void dispatch(struct exception_frame *f)
     if (f->vector == 9) {
         ++irq_count;
         unsigned events;
+        smp_lock_irq_enter(SMP_LOCK_BOOT);
         bool good = irq_dispatch(&events);
+        smp_lock_irq_exit(SMP_LOCK_BOOT);
         if (process_exception(f, events, good)) {
             dispatching = false;
             return;
@@ -67,7 +70,9 @@ static void dispatch(struct exception_frame *f)
     if (f->vector == 5) {
         unsigned events = 0;
         ++irq_count;
+        smp_lock_irq_enter(SMP_LOCK_BOOT);
         bool good = irq_dispatch(&events);
+        smp_lock_irq_exit(SMP_LOCK_BOOT);
         if (!good) { f->spsr |= 0x80; }
         dispatching = false;
         if (good && (events & IRQ_PERIODIC_TICK)) { task_timer_preempt(); }

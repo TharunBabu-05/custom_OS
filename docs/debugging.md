@@ -155,3 +155,21 @@ ran inline because no kernel wait was possible (multicore slices, services,
 no timer), and whether one is running. `scripts/test-kernel-compute-qemu.py`
 runs SECCHK keyring and checks the counts and the `UOS_SYS_KEYCTL` blocking
 time in `kernellatency`.
+
+## Lock validator
+
+`-DebugMemory` kernels check every `smp_lock` acquisition (task 527).
+Locks with a named class (`smp_lock_acquire_class`) use it; any other lock
+gets a class of its own the first time it is taken. The first order seen
+between two classes is kept with the call site that created it. These
+print a `LOCKDEP:` line and are counted:
+
+- an acquisition in the reverse order (`order inversion`, with the site of
+  the held lock and of the first order);
+- a sleep or kernel wait while a lock is held;
+- a lock taken inside an IRQ handler (no lock is IRQ-safe today);
+- binding an atomic lock word that is not in cacheable memory (ADR 0002).
+
+`lockdep` prints the counts and the number of classes. `lockdepcheck`,
+`lockdepcheck sleep` and `lockdepcheck irq` seed one fault each and must
+report it. KASAN-lite reports now include the PC of the faulting access.

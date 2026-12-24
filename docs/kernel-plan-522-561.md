@@ -216,6 +216,15 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   the warm latency budget dropped from 5 ms to 2 ms. Still open: the per-CPU
   preemption count with IRQs enabled in kernel code, and exec signature,
   package verification and OurFS v7 scrub and repair as compute jobs.
+- **527 (2026-12-24): done on QEMU.** In -DebugMemory kernels every
+  `smp_lock` has a class (its named class, or one of its own allocated on
+  first use), the first order between two classes is recorded with its call
+  site, and a reversed order, a sleep while a lock is held (including a
+  kernel wait) and a lock taken inside an IRQ handler each print a
+  `LOCKDEP:` line with both call sites. A non-cacheable lock word is refused
+  (ADR 0002). `scripts/test-lockdep-qemu.py` runs a mixed workload with no
+  report, then checks three seeded faults. The workload found a real
+  use-after-free in the task 524 latency accounting, now fixed.
 - **561, first part (2026-12-24).** The in-kernel test runner:
   `ktest [SUITE]` runs suites from `kernel/ktest` (allocators, scheduler
   queues, RAMFS) in the kernel and natively on the host; see

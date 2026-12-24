@@ -411,6 +411,8 @@ jobs:
           & scripts/build.ps1 -Target handoff-test -KeepBuildFiles -DebugMemory
           python scripts/test-worker-io.py $image --kernel build/debug-memory/handoff-test/kernel.bin --check-locks
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-lockdep-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-shell-qemu.ps1 -Image $image -FilesystemNamespaces
           python scripts/test-qemu-storage-next.py --v5 $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

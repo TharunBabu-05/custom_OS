@@ -315,7 +315,7 @@ bool proc_free_task(unsigned slot)
 bool proc_kernel_wait(struct process *p, struct exception_frame *f)
 {
     if (proc_remote_dispatch || proc_boot_slice || proc_service_slice || !p->kstack_top ||
-        proc_task_at(proc_current) != p) {
+        proc_task_at(proc_current) != p || !smp_lock_may_block(smp_current_slot())) {
         return false;
     }
     p->context = *f;

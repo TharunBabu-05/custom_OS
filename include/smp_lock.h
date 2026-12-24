@@ -40,7 +40,12 @@ enum smp_lock_class {
 bool smp_lock_acquire_class(struct smp_lock *, unsigned, uint64_t, uint64_t, enum smp_lock_class);
 bool smp_lock_may_block(unsigned slot);
 bool smp_lock_debug_command(const char *line);
+/* IRQ handler context for the lock validator; no lock is IRQ-safe today. */
+void smp_lock_irq_enter(unsigned slot);
+void smp_lock_irq_exit(unsigned slot);
 #else
+static inline void smp_lock_irq_enter(unsigned slot) { (void)slot; }
+static inline void smp_lock_irq_exit(unsigned slot) { (void)slot; }
 #define smp_lock_acquire_class(lock, slot, start, budget, class_id) smp_lock_acquire(lock, slot, start, budget)
 static inline bool smp_lock_may_block(unsigned slot)
 {
