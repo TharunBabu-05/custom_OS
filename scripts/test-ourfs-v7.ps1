@@ -14,4 +14,9 @@ try {
     if ($LASTEXITCODE) { throw 'OurFS v7 scale test compilation failed' }
     & (Resolve-Path -LiteralPath $scale).Path
     if ($LASTEXITCODE) { throw 'OurFS v7 scale tests failed' }
+    $crash='build/journal-tests/ourfs-v7-crash.exe'
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Wmissing-prototypes -Iinclude tests/ourfs_v7_crash_host.c filesystem/ourfs_v7.c drivers/storage/block.c lib/sha256.c lib/compress.c -o $crash
+    if ($LASTEXITCODE) { throw 'OurFS v7 crash-consistency test compilation failed' }
+    & (Resolve-Path -LiteralPath $crash).Path
+    if ($LASTEXITCODE) { throw 'OurFS v7 crash-consistency tests failed' }
 } finally { Pop-Location }

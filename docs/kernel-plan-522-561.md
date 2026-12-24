@@ -225,6 +225,17 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   (ADR 0002). `scripts/test-lockdep-qemu.py` runs a mixed workload with no
   report, then checks three seeded faults. The workload found a real
   use-after-free in the task 524 latency accounting, now fixed.
+- **556 (2026-12-24): done for the filesystem library.**
+  `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
+  39-operation workload (create, append, rename, truncate, overwrite, move,
+  unlink in three directories), then rebuilds the disk a power cut would
+  leave at every point: all flushed writes plus all unflushed ones, and
+  eight random subsets of the unflushed ones. Each of the 4,745 images is
+  recovered (open, journal replay, resume), must pass `ourfs_v7_validate()`
+  and must hold the state after one whole operation, never older than the
+  last one whose writes were flushed. It runs with the v7 host tests in CI;
+  skipping the replay or losing a flushed epoch makes it fail. Mapped-file
+  writeback joins it with the page cache (task 533).
 - **561, first part (2026-12-24).** The in-kernel test runner:
   `ktest [SUITE]` runs suites from `kernel/ktest` (allocators, scheduler
   queues, RAMFS) in the kernel and natively on the host; see
