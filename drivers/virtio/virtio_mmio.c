@@ -55,6 +55,25 @@ static void store_address(uintptr_t base, unsigned off, const void *address)
     virtio_mmio_write(base, off, (uint32_t)a);
     virtio_mmio_write(base, off + 4, (uint32_t)(a >> 32));
 }
+void virtio_mmio_interrupts(struct virtio_mmio *t, unsigned queue, bool enabled)
+{
+    /* VIRTQ_AVAIL_F_NO_INTERRUPT: queues start with device interrupts off. */
+    t->queues[queue].available.flags = enabled ? 0 : 1;
+    virtio_barrier();
+}
+unsigned virtio_mmio_intid(const struct virtio_mmio *t)
+{
+#if defined(__aarch64__)
+    /* QEMU virt wires the transport at VIRTIO_MMIO_BASE + N * MMIO_STRIDE to
+     * SPI 16 + N, the same fixed layout this driver probes. */
+    if (!t || t->base < VIRTIO_MMIO_BASE || (t->base - VIRTIO_MMIO_BASE) % MMIO_STRIDE) { return 0; }
+    uintptr_t slot = (t->base - VIRTIO_MMIO_BASE) / MMIO_STRIDE;
+    return slot < MMIO_SLOTS ? 32 + 16 + (unsigned)slot : 0;
+#else
+    (void)t;
+    return 0;
+#endif
+}
 void virtio_mmio_ack(uintptr_t base)
 {
     uint32_t irq = virtio_mmio_read(base, VMMIO_IRQ_STATUS);

@@ -19,6 +19,7 @@
 #include "mmu.h"
 #include "resources.h"
 #include "ipv6.h"
+#include "irq.h"
 #include "dhcp6.h"
 #include "mdns.h"
 #include "tunnel.h"
@@ -29,6 +30,13 @@ enum { NET_HEADER = 12 };
 static struct virtio_mmio nic;
 static uint16_t rx_index, tx_index;
 static bool tx_pending, ready, sockets;
+/* Completions arrive by interrupt (task 530): the handler acknowledges the
+ * device and makes the network worker due at once. The 10 ms poll stays
+ * for protocol timers, and `qnet irq off` keeps the polled path. */
+static struct irq_peripheral_route nic_route;
+static bool irq_wanted = true;
+static uint64_t nic_irqs;
+static bool nic_irq_ack(void *context);
 static unsigned char mac[6];
 static struct dhcp_client dhcp;
 static struct dhcp_renewal renewal;
@@ -239,6 +247,20 @@ static void receive_completions(unsigned cpu, void *context)
         batch->entries[batch->count].id = id;
         batch->entries[batch->count++].size = size;
     }
+}
+
+static bool nic_irq_ack(void *context)
+{
+    (void)context;
+    virtio_mmio_ack(nic.base);
+    ++nic_irqs;
+    network_worker_kick(NETWORK_WORKER_DEFAULT);
+    return true;
+}
+
+static void nic_irq_close(void)
+{
+    if (nic_route.ticket && !irq_peripheral_close(&nic_route, true)) { outcome = BLOCK_IO; }
 }
 
 static enum block_result poll(void *ctx)
@@ -815,6 +837,7 @@ done:
     netprobe_close(&probe);
     ip_route_remove_interface(&routes, LOCAL_IFACE);
     ip_route_remove_interface(&routes, VIRTIO_IFACE);
+    nic_irq_close();
     if (!virtio_mmio_release(&nic)) { outcome = BLOCK_IO; }
 }
 static bool start(void)
@@ -845,7 +868,16 @@ static bool start(void)
     ipv6_init(&ipv6, &routes, VIRTIO_IFACE, mac);
     for (unsigned i = 0; i < VIRTIO_QUEUE_SIZE; ++i) { virtio_mmio_submit(&nic, 0, i, VIRTIO_BUFFER_SIZE, true); }
     virtio_mmio_write(nic.base, VMMIO_NOTIFY, 0);
+    nic_irqs = 0;
+    unsigned intid = irq_wanted ? virtio_mmio_intid(&nic) : 0;
+    if (intid && !irq_peripheral_open(&nic_route, "virtio-net", intid, true, nic_irq_ack, NULL, NULL)) {
+        console_write("virtio-net IRQ route unavailable; using the 10 ms poll.\n");
+    }
+    /* Receive completions interrupt; transmit completions are reaped when
+     * the worker sends, as before. */
+    if (nic_route.ticket) { virtio_mmio_interrupts(&nic, 0, true); }
     if (network_worker_start(run, NULL)) { return true; }
+    nic_irq_close();
     (void)virtio_mmio_release(&nic);
     return false;
 }
@@ -903,7 +935,15 @@ static bool resolver_command(const char *text)
 bool qemu_network_command(const char *line)
 {
     if (!command(line, "qnet")) { return false; }
-    if (command(line, "qnet up") && !line[7]) {
+    if ((command(line, "qnet irq on") && !line[11]) || (command(line, "qnet irq off") && !line[12])) {
+        bool on = !line[11];
+        if (network_worker_active()) {
+            console_write("virtio-net IRQ mode changes only while the link is down.\n");
+        } else {
+            irq_wanted = on;
+            console_write(on ? "virtio-net completions by IRQ.\n" : "virtio-net completions by 10 ms poll.\n");
+        }
+    } else if (command(line, "qnet up") && !line[7]) {
         if (!network_worker_active()) { static_prefix = 0; }
         console_write(
             start() ? "virtio-net DHCP started.\n" : "virtio-net unavailable. Check timer, device and virtio-rng.\n");
@@ -1212,6 +1252,8 @@ bool qemu_network_command(const char *line)
         console_u64(received);
         console_write(" tx=");
         console_u64(sent);
+        console_write(nic_route.ticket ? " irq=on irqs=" : " irq=off irqs=");
+        console_u64(nic_irqs);
         console_write(" echoes=");
         console_u64(probe.received_mask);
         console_write(" tcp_handles=");
@@ -1253,7 +1295,7 @@ bool qemu_network_command(const char *line)
         }
     } else {
         console_write(
-            "Usage: qnet up|static ADDRESS|down|ping ADDRESS|dns NAME [SERVER [PORT]]|mdns|radvd PREFIX|dhcp6\n");
+            "Usage: qnet up|static ADDRESS|down|irq on|irq off|ping ADDRESS|dns NAME [SERVER [PORT]]|mdns|radvd PREFIX|dhcp6\n");
         console_write("qnet dns6 NAME [SERVER [PORT]] | qnet ipv6 prefer slaac|dhcp\n");
         console_write("Static QEMU failover: qnet backup ADDRESS GATEWAY | qnet primary on/off | qnet route ADDRESS\n");
     }

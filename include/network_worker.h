@@ -12,6 +12,12 @@ bool network_worker_start(void (*entry)(void *), void *argument);
 bool network_worker_active(void);
 bool network_worker_pause(void);
 bool network_worker_due(void);
+/* IRQ-safe: make a waiting worker due now, without waiting for its poll
+ * interval. network_worker_kicked() says whether any kick is pending. */
+void network_worker_kick(enum network_worker_slot);
+/* After a socket write: queued data goes out now, not at the next poll. */
+void network_worker_kick_all(void);
+bool network_worker_kicked(void);
 void network_worker_service(void);
 bool network_worker_stop(void);
 /* One optional DMA backing page, held until hardware teardown is verified. */

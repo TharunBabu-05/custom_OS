@@ -14,7 +14,7 @@ struct network_worker {
     void (*entry)(void *);
     void *argument;
     uint64_t entry_flags, last_poll;
-    bool stopping;
+    bool stopping, kicked;
 };
 static struct network_worker workers[NETWORK_WORKER_COUNT], *running;
 static uint64_t dma_page;
@@ -110,7 +110,32 @@ bool network_worker_pause(void)
     return !w->stopping;
 }
 static bool due(const struct network_worker *w, uint64_t now, uint64_t interval)
-{ return w->state == WORKER_WAITING && now - w->last_poll >= interval; }
+{
+    return w->state == WORKER_WAITING &&
+        (__atomic_load_n(&w->kicked, __ATOMIC_ACQUIRE) || now - w->last_poll >= interval);
+}
+
+void network_worker_kick(enum network_worker_slot slot)
+{
+    if ((unsigned)slot < NETWORK_WORKER_COUNT) { __atomic_store_n(&workers[slot].kicked, true, __ATOMIC_RELEASE); }
+}
+
+void network_worker_kick_all(void)
+{
+    for (unsigned slot = 0; slot < NETWORK_WORKER_COUNT; ++slot) {
+        if (workers[slot].state == WORKER_WAITING) { __atomic_store_n(&workers[slot].kicked, true, __ATOMIC_RELEASE); }
+    }
+}
+
+bool network_worker_kicked(void)
+{
+    for (unsigned slot = 0; slot < NETWORK_WORKER_COUNT; ++slot) {
+        if (workers[slot].state == WORKER_WAITING && __atomic_load_n(&workers[slot].kicked, __ATOMIC_ACQUIRE)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 bool network_worker_due(void)
 {
@@ -128,6 +153,7 @@ void network_worker_service(void)
         struct network_worker *w = &workers[slot];
         if (due(w, now, interval)) {
             w->last_poll = now;
+            __atomic_store_n(&w->kicked, false, __ATOMIC_RELEASE);
             resume(w);
         }
     }
