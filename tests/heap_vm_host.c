@@ -22,6 +22,13 @@ bool page_alloc(uint64_t *physical)
     return false;
 }
 
+bool page_set_kind(uint64_t physical, unsigned count, enum page_kind kind, uint32_t owner)
+{
+    (void)physical;
+    (void)count;
+    (void)owner;
+    return kind == PAGE_KIND_TABLE || kind == PAGE_KIND_HEAP;
+}
 bool page_free(uint64_t physical)
 {
     uintptr_t base = (uintptr_t)ram;

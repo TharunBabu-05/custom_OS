@@ -110,34 +110,31 @@ static struct memory_range pools[PAGE_POOL_COUNT];
 static struct page_stats stats;
 static unsigned usable_count;
 enum { BUDDY_GENERAL = PAGE_POOL_COUNT, BUDDY_ORDER_SHIFT = 24, BUDDY_PREV_MASK = (1u << BUDDY_ORDER_SHIFT) - 1 };
-/* Encoded page numbers use zero as the end of a list. The upper byte of
- * previous stores order+1 only at the head of a free buddy block. */
-struct buddy_link {
+/* One record per managed page (task 532). Encoded page numbers use zero as
+ * the end of a list. The upper byte of previous stores order+1 only at the
+ * head of a free buddy block. A free page, or one cached in a per-CPU
+ * magazine, has no references and kind PAGE_KIND_FREE. */
+struct page_frame {
     uint32_t previous, next;
+    uint16_t refs;
+    uint8_t kind, flags;
+    uint32_t owner;
 };
 _Static_assert(
-    sizeof(struct buddy_link) == PMM_LINK_BYTES && PMM_ADDRESS_LIMIT / PAGE_SIZE <= BUDDY_PREV_MASK,
-    "buddy workspace and link encoding must cover the physical address cap");
+    sizeof(struct page_frame) == PMM_FRAME_BYTES && PMM_ADDRESS_LIMIT / PAGE_SIZE <= BUDDY_PREV_MASK,
+    "frame workspace and link encoding must cover the physical address cap");
 static struct buddy_bank {
     uint32_t first, end;
-    struct buddy_link *links;
+    struct page_frame *links;
 } banks[MEMORY_MAX_RAM];
 static unsigned bank_count;
 static uint32_t heads[PAGE_POOL_COUNT + 1][PMM_BUDDY_MAX_ORDER + 1];
 static unsigned orders[PAGE_POOL_COUNT + 1];
-enum { META_PAGES = 1024 };
-/* Ordinary allocations have one implicit reference. A metadata block covers
- * only a range containing shared pages and leaves when its last share ends. */
-static struct page_meta {
-    struct page_meta *next;
-    uint64_t first;
-    unsigned shared;
-    uint8_t extra[META_PAGES];
-} *page_metadata;
+static uint64_t shared_pages;
 static uint64_t down(uint64_t n) { return n & ~(PAGE_SIZE - 1); }
 static uint64_t up(uint64_t n) { return n > UINT64_MAX - (PAGE_SIZE - 1) ? UINT64_MAX : down(n + PAGE_SIZE - 1); }
 
-static struct buddy_link *link_at(uint32_t page)
+static struct page_frame *link_at(uint32_t page)
 {
     for (unsigned i = 0; i < bank_count; ++i) {
         if (page >= banks[i].first && page < banks[i].end) { return &banks[i].links[page - banks[i].first]; }
@@ -145,27 +142,78 @@ static struct buddy_link *link_at(uint32_t page)
     return NULL;
 }
 
+static const struct memory_range *managed_range(uint64_t physical, unsigned count);
+static enum page_kind pool_kind(uint32_t page)
+{
+    const struct memory_range *range = managed_range((uint64_t)page * PAGE_SIZE, 1);
+    return range == &pools[PAGE_POOL_DMA] ? PAGE_KIND_DMA
+        : range == &pools[PAGE_POOL_HEAP] ? PAGE_KIND_HEAP
+        : range == &pools[PAGE_POOL_USER] ? PAGE_KIND_USER
+                                          : PAGE_KIND_KERNEL;
+}
+
+static void frames_take(uint32_t first, unsigned count)
+{
+    for (uint32_t page = first; page < first + count; ++page) {
+        struct page_frame *frame = link_at(page);
+        if (frame) {
+            frame->refs = 1;
+            frame->kind = (uint8_t)pool_kind(page);
+            frame->flags = 0;
+            frame->owner = 0;
+        }
+    }
+}
+
+static void frames_drop(uint32_t first, unsigned count)
+{
+    for (uint32_t page = first; page < first + count; ++page) {
+        struct page_frame *frame = link_at(page);
+        if (frame) {
+            frame->refs = 0;
+            frame->kind = PAGE_KIND_FREE;
+            frame->owner = 0;
+        }
+    }
+}
+
+/* A free must hold exactly the one reference of an unshared page. */
+static bool frames_releasable(uint64_t physical, unsigned count)
+{
+    for (uint64_t page = physical / PAGE_SIZE; page < physical / PAGE_SIZE + count; ++page) {
+        const struct page_frame *frame = link_at((uint32_t)page);
+        if (!frame || frame->refs != 1) {
+            ++stats.bad_frees;
+            stats.last_bad_free = page * PAGE_SIZE;
+            return false;
+        }
+    }
+    return true;
+}
+
 static void buddy_push(unsigned zone, unsigned order, uint32_t page)
 {
     uint32_t *head = &heads[zone][order];
     if (*head) {
-        struct buddy_link *old = link_at(*head - 1);
+        struct page_frame *old = link_at(*head - 1);
         old->previous = (old->previous & ~BUDDY_PREV_MASK) | (page + 1);
     }
-    *link_at(page) = (struct buddy_link){(order + 1) << BUDDY_ORDER_SHIFT, *head};
+    struct page_frame *link = link_at(page);
+    link->previous = (order + 1) << BUDDY_ORDER_SHIFT;
+    link->next = *head;
     *head = page + 1;
     orders[zone] |= 1u << order;
 }
 
 static bool buddy_has(uint32_t page, unsigned order)
 {
-    const struct buddy_link *link = link_at(page);
+    const struct page_frame *link = link_at(page);
     return link && (link->previous >> BUDDY_ORDER_SHIFT) == order + 1;
 }
 
 static void buddy_remove(unsigned zone, unsigned order, uint32_t page)
 {
-    struct buddy_link *link = link_at(page);
+    struct page_frame *link = link_at(page);
     uint32_t previous = link->previous & BUDDY_PREV_MASK, next = link->next;
     if (previous) {
         link_at(previous - 1)->next = next;
@@ -173,10 +221,10 @@ static void buddy_remove(unsigned zone, unsigned order, uint32_t page)
         heads[zone][order] = next;
     }
     if (next) {
-        struct buddy_link *after = link_at(next - 1);
+        struct page_frame *after = link_at(next - 1);
         after->previous = (after->previous & ~BUDDY_PREV_MASK) | previous;
     }
-    *link = (struct buddy_link){0};
+    link->previous = link->next = 0;
     if (!heads[zone][order]) { orders[zone] &= ~(1u << order); }
 }
 
@@ -289,7 +337,7 @@ bool pages_init(const struct memory_map *map, void *workspace, size_t bytes)
     usable_count = 0;
     bank_count = 0;
     used = NULL;
-    page_metadata = NULL;
+    shared_pages = 0;
     for (unsigned i = 0; i < PAGE_POOL_COUNT; ++i) { pools[i] = (struct memory_range){0}; }
     size_t needed = memory_pmm_workspace_bytes(map);
     if (!workspace || ((uintptr_t)workspace & 7) || !needed || bytes < needed ||
@@ -312,14 +360,14 @@ bool pages_init(const struct memory_map *map, void *workspace, size_t bytes)
         orders[zone] = 0;
         for (unsigned order = 0; order <= PMM_BUDDY_MAX_ORDER; ++order) { heads[zone][order] = 0; }
     }
-    struct buddy_link *links = (void *)((unsigned char *)workspace + PMM_BITMAP_BYTES);
+    struct page_frame *links = (void *)((unsigned char *)workspace + PMM_BITMAP_BYTES);
     for (unsigned i = 0; i < map->ram_count; ++i) {
         uint64_t start = up(map->ram[i].base), end = down(map->ram[i].base + map->ram[i].size);
         if (end > PMM_ADDRESS_LIMIT) { end = PMM_ADDRESS_LIMIT; }
         if (start >= end) { continue; }
         uint32_t first = (uint32_t)(start / PAGE_SIZE), stop = (uint32_t)(end / PAGE_SIZE);
         banks[bank_count++] = (struct buddy_bank){first, stop, links};
-        for (uint32_t page = first; page < stop; ++page) { *links++ = (struct buddy_link){0}; }
+        for (uint32_t page = first; page < stop; ++page) { *links++ = (struct page_frame){0}; }
     }
     used = workspace;
     for (size_t i = 0; i < BITMAP_WORDS; ++i) { used[i] = UINT64_MAX; }
@@ -357,6 +405,7 @@ bool pages_init(const struct memory_map *map, void *workspace, size_t bytes)
 static bool account_allocation(uint32_t first, unsigned count, uint64_t *physical)
 {
     change_usage(first, first + count, true);
+    frames_take(first, count);
     stats.free_pages -= count;
     stats.allocated_pages += count;
     stats.buddy_pages_allocated += count;
@@ -389,6 +438,7 @@ static void buddy_release(const struct memory_range *range, uint64_t physical, u
         }
     }
     uint32_t first = (uint32_t)(physical / PAGE_SIZE);
+    frames_drop(first, count);
     change_usage(first, first + count, false);
     buddy_add_span(
         zone, first, first + count, (uint32_t)(range->base / PAGE_SIZE),
@@ -408,6 +458,7 @@ static bool pcp_alloc_local(uint64_t *physical)
         uint32_t *entry = &cache->entries[i], old = pcp_load(entry);
         if ((old & PCP_CACHED) && pcp_replace(entry, old, old & ~PCP_CACHED)) {
             *physical = (uint64_t)((old & ~PCP_CACHED) - 1) * PAGE_SIZE;
+            frames_take((old & ~PCP_CACHED) - 1, 1);
             pcp_count(&cache->alloc_hits);
             ok = true;
             break;
@@ -431,6 +482,7 @@ static int pcp_free_local(uint64_t physical)
         if (old & PCP_CACHED) {
             result = -1;
         } else if (pcp_replace(entry, old, old | PCP_CACHED)) {
+            frames_drop(id - 1, 1);
             pcp_count(&cache->free_hits);
             result = 1;
         }
@@ -449,6 +501,7 @@ static void pcp_refill(unsigned slot, uint64_t physical)
         if (i && !buddy_alloc(BUDDY_GENERAL, 0, &physical)) { break; }
         unsigned index = cache->next;
         uint32_t id = (uint32_t)(physical / PAGE_SIZE) + 1;
+        if (i) { frames_drop(id - 1, 1); }
         /* Replacing a live entry leaves that page with its caller and the
          * normal PMM ownership checks. It releases no physical memory. */
         __atomic_store_n(&cache->entries[index], id | (i ? PCP_CACHED : 0), __ATOMIC_RELEASE);
@@ -776,20 +829,21 @@ static const struct memory_range *allocated_range(uint64_t physical, unsigned co
 }
 static bool has_extra_references(uint64_t physical, unsigned count)
 {
-    uint64_t first = physical / PAGE_SIZE, stop = first + count;
-    for (const struct page_meta *meta = page_metadata; meta; meta = meta->next) {
-        uint64_t at = first > meta->first ? first : meta->first;
-        uint64_t end = meta->first + META_PAGES < stop ? meta->first + META_PAGES : stop;
-        for (; at < end; ++at) {
-            if (meta->extra[at - meta->first]) { return true; }
-        }
+    for (uint64_t page = physical / PAGE_SIZE; page < physical / PAGE_SIZE + count; ++page) {
+        const struct page_frame *frame = link_at((uint32_t)page);
+        if (frame && frame->refs > 1) { return true; }
     }
     return false;
 }
 static bool free_range(uint64_t physical, unsigned count)
 {
     const struct memory_range *range = allocated_range(physical, count);
-    if (!range || has_extra_references(physical, count)) { return false; }
+    if (!range) {
+        ++stats.bad_frees;
+        stats.last_bad_free = physical;
+        return false;
+    }
+    if (!frames_releasable(physical, count)) { return false; }
     if (!pcp_check_range(physical, count, true)) { return false; }
     buddy_release(range, physical, count);
     return true;
@@ -835,6 +889,13 @@ bool page_compact_run(uint64_t base, unsigned count, const struct page_move_ops 
     if (ok) {
         for (unsigned i = 0; i < needed; ++i) {
             ops->relocate(context, moves[i].source, moves[i].destination);
+            const struct page_frame *from = link_at((uint32_t)(moves[i].source / PAGE_SIZE));
+            struct page_frame *to = link_at((uint32_t)(moves[i].destination / PAGE_SIZE));
+            if (from && to) {
+                to->kind = from->kind;
+                to->flags = from->flags;
+                to->owner = from->owner;
+            }
             buddy_release(range, moves[i].source, 1);
         }
         buddy_take_span(BUDDY_GENERAL, (uint32_t)(base / PAGE_SIZE), (uint32_t)(end / PAGE_SIZE));
@@ -854,8 +915,13 @@ bool page_free_run(uint64_t physical, unsigned count)
 {
 #if defined(__aarch64__) && !__STDC_HOSTED__
     if (pcp_enabled && count == 1) {
-        int result = pcp_free_local(physical);
-        if (result) { return result > 0; }
+        const struct page_frame *frame = !(physical & (PAGE_SIZE - 1)) && physical < PMM_ADDRESS_LIMIT
+            ? link_at((uint32_t)(physical / PAGE_SIZE))
+            : NULL;
+        if (frame && frame->refs == 1) {
+            int result = pcp_free_local(physical);
+            if (result) { return result > 0; }
+        }
     }
 #endif
     struct page_guard guard = page_enter();
@@ -864,86 +930,110 @@ bool page_free_run(uint64_t physical, unsigned count)
     return ok;
 }
 bool page_free(uint64_t physical) { return page_free_run(physical, 1); }
-#if defined(__aarch64__) && !__STDC_HOSTED__
-static struct page_meta **metadata_slot(uint64_t page)
+/* Shared user pages (copy-on-write, shared ELF text, guest memory) hold one
+ * reference per holder. The last release frees the page. */
+static bool user_frame(uint64_t physical)
 {
-    uint64_t first = page - page % META_PAGES;
-    struct page_meta **slot = &page_metadata;
-    while (*slot && (*slot)->first != first) { slot = &(*slot)->next; }
-    return slot;
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    return mmu_user_page(physical);
+#else
+    (void)physical;
+    return true;
+#endif
+}
+/* Host tests use synthetic physical addresses that are not memory. */
+static void zero_released(uint64_t physical)
+{
+#if !__STDC_HOSTED__
+    (void)page_zero(physical);
+#else
+    (void)physical;
+#endif
+}
+static struct page_frame *live_frame(uint64_t physical)
+{
+    if (!allocated_range(physical, 1)) { return NULL; }
+    struct page_frame *frame = link_at((uint32_t)(physical / PAGE_SIZE));
+    return frame && frame->refs ? frame : NULL;
 }
 bool page_retain(uint64_t physical)
 {
-    if (!mmu_user_page(physical)) { return false; }
-    uint64_t page = physical / PAGE_SIZE;
-    struct page_meta *candidate = NULL;
+    if (!user_frame(physical)) { return false; }
     struct page_guard guard = page_enter();
-    if (!*metadata_slot(page)) {
-        /* Heap growth takes the page lock. Allocate outside that lock and
-         * check again before publishing the block. */
-        page_leave(guard);
-        candidate = kmalloc(sizeof(*candidate));
-        guard = page_enter();
-    }
-    struct page_meta **slot = metadata_slot(page);
-    bool ok = allocated_range(physical, 1) && (*slot || candidate) && pcp_check_range(physical, 1, true);
-    if (ok && !*slot) {
-        candidate->first = page - page % META_PAGES;
-        *slot = candidate;
-        candidate = NULL;
-    }
-    ok = ok && *slot && (*slot)->extra[page % META_PAGES] != UINT8_MAX;
+    struct page_frame *frame = live_frame(physical);
+    /* An untagged single page that the MMU accepts as a user page becomes
+     * one when it is first shared. Page tables, heap and DMA never do. */
+    bool ok = frame && (frame->kind == PAGE_KIND_USER || (frame->kind == PAGE_KIND_KERNEL && frame->refs == 1)) &&
+        frame->refs != UINT16_MAX && pcp_check_range(physical, 1, true);
     if (ok) {
-        struct page_meta *meta = *slot;
-        if (!meta->extra[page % META_PAGES]++) { ++meta->shared; }
+        frame->kind = PAGE_KIND_USER;
+        if (frame->refs++ == 1) { ++shared_pages; }
     }
     page_leave(guard);
-    (void)kfree(candidate);
     return ok;
 }
 unsigned page_references(uint64_t physical)
 {
     struct page_guard guard = page_enter();
-    uint64_t page = physical / PAGE_SIZE;
-    const struct page_meta *meta = *metadata_slot(page);
-    unsigned refs = allocated_range(physical, 1) ? 1 + (meta ? meta->extra[page % META_PAGES] : 0) : 0;
+    const struct page_frame *frame = live_frame(physical);
+    unsigned refs = frame ? frame->refs : 0;
     page_leave(guard);
     return refs;
 }
 bool page_release_user(uint64_t physical)
 {
-    if (!mmu_user_page(physical)) { return false; }
+    if (!user_frame(physical)) { return false; }
     struct page_guard guard = page_enter();
     const struct memory_range *range = allocated_range(physical, 1);
-    bool ok = range != NULL;
-    struct page_meta *retired = NULL;
-    if (ok) {
-        uint64_t page = physical / PAGE_SIZE;
-        struct page_meta **slot = metadata_slot(page), *meta = *slot;
-        if (meta && meta->extra[page % META_PAGES]) {
-            if (!--meta->extra[page % META_PAGES] && !--meta->shared) {
-                *slot = meta->next;
-                retired = meta;
-            }
-        } else if (pcp_check_range(physical, 1, true)) {
-            (void)page_zero(physical);
-            buddy_release(range, physical, 1);
-        } else {
-            ok = false;
-        }
+    struct page_frame *frame = range ? live_frame(physical) : NULL;
+    bool ok = frame && (frame->kind == PAGE_KIND_USER || frame->kind == PAGE_KIND_KERNEL);
+    if (ok && frame->refs > 1) {
+        if (--frame->refs == 1) { --shared_pages; }
+    } else if (ok && pcp_check_range(physical, 1, true)) {
+        zero_released(physical);
+        buddy_release(range, physical, 1);
+    } else {
+        ok = false;
+        ++stats.bad_frees;
+        stats.last_bad_free = physical;
     }
     page_leave(guard);
-    return kfree(retired) && ok;
+    return ok;
 }
 unsigned page_shared_count(void)
 {
     struct page_guard guard = page_enter();
-    unsigned count = 0;
-    for (const struct page_meta *meta = page_metadata; meta; meta = meta->next) { count += meta->shared; }
+    unsigned count = (unsigned)shared_pages;
     page_leave(guard);
     return count;
 }
-#endif
+bool page_set_kind(uint64_t physical, unsigned count, enum page_kind kind, uint32_t owner)
+{
+    if (kind == PAGE_KIND_FREE || (unsigned)kind >= PAGE_KIND_COUNT) { return false; }
+    struct page_guard guard = page_enter();
+    bool ok = allocated_range(physical, count) != NULL;
+    for (uint64_t page = physical / PAGE_SIZE; ok && page < physical / PAGE_SIZE + count; ++page) {
+        const struct page_frame *frame = link_at((uint32_t)page);
+        /* Shared pages are user pages; their kind cannot change. */
+        ok = frame && frame->refs == 1;
+    }
+    for (uint64_t page = physical / PAGE_SIZE; ok && page < physical / PAGE_SIZE + count; ++page) {
+        struct page_frame *frame = link_at((uint32_t)page);
+        frame->kind = (uint8_t)kind;
+        frame->owner = owner;
+    }
+    page_leave(guard);
+    return ok;
+}
+bool page_frame_info(uint64_t physical, struct page_frame_info *out)
+{
+    if (!out || (physical & (PAGE_SIZE - 1)) || physical >= PMM_ADDRESS_LIMIT) { return false; }
+    struct page_guard guard = page_enter();
+    const struct page_frame *frame = link_at((uint32_t)(physical / PAGE_SIZE));
+    if (frame) { *out = (struct page_frame_info){frame->refs, (enum page_kind)frame->kind, frame->owner}; }
+    page_leave(guard);
+    return frame != NULL;
+}
 struct page_stats pages_stats(void)
 {
     struct page_guard guard = page_enter();
@@ -979,7 +1069,7 @@ bool pages_audit(struct page_audit *out)
             }
             while (encoded) {
                 uint32_t page = encoded - 1;
-                const struct buddy_link *link = link_at(page);
+                const struct page_frame *link = link_at(page);
                 const struct memory_range *range = managed_range((uint64_t)page * PAGE_SIZE, count);
                 unsigned actual = BUDDY_GENERAL;
                 for (unsigned i = 0; i < PAGE_POOL_COUNT; ++i) {
@@ -995,7 +1085,7 @@ bool pages_audit(struct page_audit *out)
                     break;
                 }
                 for (uint32_t i = page; i < page + count; ++i) {
-                    const struct buddy_link *part = link_at(i);
+                    const struct page_frame *part = link_at(i);
                     if (!part || (used[i / 64] & (UINT64_C(1) << (i % 64))) ||
                         (i != page && part->previous >> BUDDY_ORDER_SHIFT)) {
                         ok = false;
@@ -1011,14 +1101,34 @@ bool pages_audit(struct page_audit *out)
         }
         if (seen_orders != orders[zone]) { ok = false; }
     }
+    /* Every frame must agree with the bitmap: free pages have no references,
+     * pages marked used either hold references and a kind or sit unused in a
+     * per-CPU magazine, and only user pages are shared. */
     for (unsigned i = 0; ok && i < usable_count + PAGE_POOL_COUNT; ++i) {
         struct memory_range range = i < usable_count ? usable[i] : pools[i - usable_count];
         uint64_t first = range.base / PAGE_SIZE, end = first + range.size / PAGE_SIZE;
-        for (uint64_t page = first; page < end; ++page) {
-            audit.bitmap_free_pages += !(used[page / 64] & (UINT64_C(1) << (page % 64)));
+        for (uint64_t page = first; ok && page < end; ++page) {
+            bool in_use = (used[page / 64] & (UINT64_C(1) << (page % 64))) != 0;
+            const struct page_frame *frame = link_at((uint32_t)page);
+            audit.bitmap_free_pages += !in_use;
+            if (!frame || frame->kind >= PAGE_KIND_COUNT || (!frame->refs) != (frame->kind == PAGE_KIND_FREE) ||
+                (!in_use && frame->refs) || (frame->refs > 1 && frame->kind != PAGE_KIND_USER)) {
+                ok = false;
+                break;
+            }
+            ++audit.kind_pages[frame->kind];
+            audit.shared_pages += frame->refs > 1;
+            audit.cached_frames += in_use && !frame->refs;
         }
     }
-    ok = ok && audit.buddy_free_pages == stats.free_pages && audit.bitmap_free_pages == stats.free_pages;
+    uint64_t cached = 0;
+#if defined(__aarch64__) && !__STDC_HOSTED__
+    for (unsigned slot = 0; pcp_enabled && slot < SMP_LOCK_SLOTS; ++slot) {
+        cached += pages_magazine_stats(slot).cached;
+    }
+#endif
+    ok = ok && audit.buddy_free_pages == stats.free_pages && audit.bitmap_free_pages == stats.free_pages &&
+        audit.shared_pages == shared_pages && audit.cached_frames == cached;
     if (ok) { *out = audit; }
     page_leave(guard);
     return ok;

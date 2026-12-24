@@ -176,6 +176,7 @@ static struct heap_metadata *add_metadata(void)
         ++stats.metadata_failures;
         return NULL;
     }
+    (void)page_set_kind(physical, 1, PAGE_KIND_HEAP, 0);
     if (!valid_backing(physical, PAGE_SIZE, NULL)) {
         stats.poisoned = true;
         ++stats.metadata_failures;
@@ -237,6 +238,7 @@ static bool take_backing(unsigned pages, bool prefer_virtual, uintptr_t *base, b
     uint64_t physical;
     if (allocate_backing(pages, &physical) ||
         (allocate_backing != page_alloc_run && page_alloc_run(pages, &physical))) {
+        (void)page_set_kind(physical, pages, PAGE_KIND_HEAP, 0);
         *base = (uintptr_t)physical;
         return true;
     }

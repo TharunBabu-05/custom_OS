@@ -7,7 +7,7 @@
 #include <windows.h>
 #include "memory.h"
 enum { TEST_RAM_PAGES = 65536 };
-static uint64_t workspace[(PMM_BITMAP_BYTES + TEST_RAM_PAGES * PMM_LINK_BYTES) / 8];
+static uint64_t workspace[(PMM_BITMAP_BYTES + TEST_RAM_PAGES * PMM_FRAME_BYTES) / 8];
 #define INIT(map) pages_init((map), workspace, sizeof(workspace))
 
 void *ouros_memcpy(void *destination, const void *source, size_t count);
@@ -460,7 +460,7 @@ static void workspace_cases(void)
     assert(memory_reserve(&m, 0x40000000, 0x20001, "unaligned guard"));
     assert(memory_reserve(&m, 0x40010000, 0x30000, "overlap"));
     size_t bytes = memory_pmm_workspace_bytes(&m);
-    assert(bytes == PMM_BITMAP_BYTES + 2 * PAGE_SIZE);
+    assert(bytes == PMM_BITMAP_BYTES + 4 * PMM_BITMAP_BYTES / PAGE_SIZE * PMM_FRAME_BYTES);
     uint64_t address = 0xdeadbeef;
     assert(memory_claim_pmm(&m, &address) && address == 0x40040000 && m.reserved_count == 3);
     assert(!strcmp(m.reserved[2].reason, "physical page allocator") && m.reserved[2].range.size == bytes);

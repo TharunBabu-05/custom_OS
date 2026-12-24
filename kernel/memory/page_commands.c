@@ -364,6 +364,28 @@ bool page_monitor_command(const char *line)
         console_write(" largest_order=");
         console_u64(report.largest_order);
         console_write("\n");
+        static const char *const kinds[PAGE_KIND_COUNT] = {"free", "kernel", "user", "table", "heap", "dma"};
+        console_write("Page frames");
+        for (unsigned kind = 0; kind < PAGE_KIND_COUNT; ++kind) {
+            console_write(" ");
+            console_write(kinds[kind]);
+            console_write("=");
+            console_u64(report.kind_pages[kind]);
+        }
+        struct page_stats pages = pages_stats();
+        console_write(" shared=");
+        console_u64(report.shared_pages);
+        console_write(" cached=");
+        console_u64(report.cached_frames);
+        console_write(" bad_frees=");
+        console_u64(pages.bad_frees);
+        if (pages.bad_frees) {
+            console_write(" last_bad_free=");
+            console_hex(pages.last_bad_free);
+        }
+        console_write(" frame_bytes=");
+        console_u64(PMM_FRAME_BYTES);
+        console_write("\n");
         for (unsigned i = 0; i <= PAGE_POOL_COUNT; ++i) {
             console_write("Buddy pool=");
             console_u64(i);

@@ -52,6 +52,58 @@ static void page_distinct(struct ktest *t)
     KTEST_CHECK(t, pages_audit(&audit));
 }
 
+/* Page frame records (task 532): tagging, use after free, double free. */
+static void page_frames(struct ktest *t)
+{
+    uint64_t page = 0, before = live_pages(), bad = pages_stats().bad_frees;
+    if (!KTEST_CHECK(t, page_alloc(&page))) { return; }
+    struct page_frame_info info;
+    KTEST_CHECK(t, page_frame_info(page, &info) && info.refs == 1 && info.kind != PAGE_KIND_FREE);
+    KTEST_CHECK(t, page_set_kind(page, 1, PAGE_KIND_TABLE, 7));
+    KTEST_CHECK(t, page_frame_info(page, &info) && info.kind == PAGE_KIND_TABLE && info.owner == 7);
+    KTEST_CHECK(t, !page_set_kind(page, 1, PAGE_KIND_FREE, 0));
+    KTEST_CHECK(t, !page_retain(page) && page_references(page) == 1);
+    KTEST_CHECK(t, page_free(page));
+    KTEST_CHECK(t, page_frame_info(page, &info) && !info.refs && info.kind == PAGE_KIND_FREE);
+    /* Use after free: a freed frame refuses every operation. */
+    KTEST_CHECK(t, !page_set_kind(page, 1, PAGE_KIND_USER, 0) && !page_retain(page) && !page_references(page));
+    KTEST_CHECK(t, !page_release_user(page));
+    KTEST_CHECK(t, !page_free(page));
+    KTEST_CHECK(t, pages_stats().bad_frees > bad); /* at least the double free */
+    KTEST_CHECK(t, live_pages() == before);
+    struct page_audit audit;
+    KTEST_CHECK(t, pages_audit(&audit));
+}
+
+/* Sharing a user page: retains, release order, overflow, freeing a shared page. */
+static void page_sharing(struct ktest *t)
+{
+    uint64_t page = 0, before = live_pages();
+    unsigned shared = page_shared_count();
+    if (!KTEST_CHECK(t, page_pool_alloc(PAGE_POOL_USER, 1, (struct memory_range){0, PMM_ADDRESS_LIMIT}, &page))) {
+        return;
+    }
+    if (!page_retain(page)) {
+        /* The MMU does not accept this page as a user page in this build. */
+        KTEST_CHECK(t, page_free(page));
+        return;
+    }
+    struct page_frame_info info;
+    KTEST_CHECK(t, page_references(page) == 2 && page_shared_count() == shared + 1);
+    KTEST_CHECK(t, page_frame_info(page, &info) && info.kind == PAGE_KIND_USER);
+    KTEST_CHECK(t, !page_free(page) && page_references(page) == 2);
+    KTEST_CHECK(t, !page_set_kind(page, 1, PAGE_KIND_HEAP, 0));
+    unsigned extra = 1;
+    while (page_retain(page)) { ++extra; }
+    KTEST_CHECK(t, page_references(page) == UINT16_MAX && extra == UINT16_MAX - 1);
+    while (extra--) { KTEST_CHECK(t, page_release_user(page)); }
+    KTEST_CHECK(t, page_references(page) == 1 && page_shared_count() == shared);
+    KTEST_CHECK(t, page_release_user(page) && !page_references(page));
+    KTEST_CHECK(t, live_pages() == before);
+    struct page_audit audit;
+    KTEST_CHECK(t, pages_audit(&audit) && audit.shared_pages == shared);
+}
+
 static void heap_sizes(struct ktest *t)
 {
     static const size_t sizes[] = {1, 15, 16, 100, 1000, 4000, 5000, 20000};
@@ -100,6 +152,7 @@ static void heap_resize(struct ktest *t)
 
 static const struct ktest_case cases[] = {{"page-single", page_single},   {"page-run", page_run},
                                           {"page-aligned", page_aligned}, {"page-distinct", page_distinct},
+                                          {"page-frames", page_frames},   {"page-sharing", page_sharing},
                                           {"heap-sizes", heap_sizes},     {"heap-resize", heap_resize}};
 
 KTEST_SUITE(ktest_memory_suite, "memory", cases);

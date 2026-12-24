@@ -21,6 +21,7 @@ static uint64_t physical_table(void)
 {
     uint64_t at;
     if (!page_alloc(&at)) { return 0; }
+    (void)page_set_kind(at, 1, PAGE_KIND_TABLE, 0);
     page_zero(at);
     return at;
 }
@@ -37,6 +38,7 @@ static uint64_t backing_page(unsigned rights, bool prefer_writeback)
     uint64_t at;
     if (((rights & HV_RAM_EXEC) || prefer_writeback) &&
         page_pool_alloc(PAGE_POOL_USER, 1, (struct memory_range){0, PMM_ADDRESS_LIMIT}, &at)) {
+        (void)page_set_kind(at, 1, PAGE_KIND_USER, 0);
         page_zero(at);
         return at;
     }
@@ -47,6 +49,7 @@ static uint64_t backing_page(unsigned rights, bool prefer_writeback)
         (void)page_free(at);
         return 0;
     }
+    (void)page_set_kind(at, 1, PAGE_KIND_USER, 0);
     page_zero(at);
     return at;
 }

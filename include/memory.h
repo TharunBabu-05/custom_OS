@@ -7,7 +7,7 @@
 #define PAGE_SIZE 4096ULL
 #define PMM_ADDRESS_LIMIT (32ULL * 1024 * 1024 * 1024)
 #define PMM_BITMAP_BYTES (PMM_ADDRESS_LIMIT / PAGE_SIZE / 8)
-enum { PMM_BUDDY_MAX_ORDER = 10, PMM_LINK_BYTES = 2 * sizeof(uint32_t) };
+enum { PMM_BUDDY_MAX_ORDER = 10, PMM_FRAME_BYTES = 16 };
 enum { MEMORY_MAX_RAM = 16, MEMORY_MAX_RESERVED = 64, MEMORY_MAX_USABLE = 128 };
 enum page_pool { PAGE_POOL_DMA, PAGE_POOL_HEAP, PAGE_POOL_USER, PAGE_POOL_COUNT };
 enum { PAGE_POOL_PAGES = 128, PAGE_POOL_USER_PAGES = 1024, PAGE_POOL_ALIGNMENT_PAGES = 64 };
@@ -33,6 +33,8 @@ struct page_stats {
     uint64_t buddy_pages_allocated, buddy_pages_released;
     unsigned usable_ranges, cached_pages;
     bool ready;
+    /* Refused frees: of a free page (double free) or of a shared page. */
+    uint64_t bad_frees, last_bad_free;
 };
 /* A bounded DTB v17 memory/reservation reader. Output changes only on success. */
 bool fdt_read_memory(const void *blob, size_t available, struct memory_map *out);
@@ -101,6 +103,25 @@ struct page_layout page_window_layout(struct memory_range window);
 struct page_layout page_pool_layout(enum page_pool);
 bool page_monitor_command(const char *line);
 bool page_free(uint64_t physical);
+/* Every managed page has a frame record (task 532): reference count, kind
+ * and owner, next to its buddy links. Allocation sets one reference and the
+ * kind of the page's pool; callers that know better retag the pages. */
+enum page_kind {
+    PAGE_KIND_FREE,
+    PAGE_KIND_KERNEL,
+    PAGE_KIND_USER,
+    PAGE_KIND_TABLE,
+    PAGE_KIND_HEAP,
+    PAGE_KIND_DMA,
+    PAGE_KIND_COUNT
+};
+struct page_frame_info {
+    unsigned refs;
+    enum page_kind kind;
+    uint32_t owner;
+};
+bool page_set_kind(uint64_t physical, unsigned count, enum page_kind kind, uint32_t owner);
+bool page_frame_info(uint64_t physical, struct page_frame_info *out);
 /* Reference-counted user backing. The allocation owns the initial reference.
  * Retain/release run from the kernel root. The last release clears the page. */
 bool page_retain(uint64_t physical);
@@ -116,6 +137,7 @@ struct page_audit {
     uint64_t free_blocks[PAGE_POOL_COUNT + 1][PMM_BUDDY_MAX_ORDER + 1];
     uint64_t buddy_free_pages, bitmap_free_pages;
     unsigned largest_order;
+    uint64_t kind_pages[PAGE_KIND_COUNT], shared_pages, cached_frames;
 };
 bool pages_audit(struct page_audit *out);
 void memory_boot_init(uintptr_t dtb, const char *board, uint64_t console, bool cache_requested, bool cache_user);

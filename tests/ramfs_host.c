@@ -41,6 +41,13 @@ bool page_free(uint64_t physical)
 /* These fixtures allocate small filesystem buffers from single pages. */
 bool page_alloc_run(unsigned count, uint64_t *physical) { return count == 1 && page_alloc(physical); }
 bool page_free_run(uint64_t physical, unsigned count) { return count == 1 && page_free(physical); }
+bool page_set_kind(uint64_t physical, unsigned count, enum page_kind kind, uint32_t owner)
+{
+    (void)physical;
+    (void)count;
+    (void)owner;
+    return kind == PAGE_KIND_HEAP;
+}
 static char console_output[256];
 static size_t output_length;
 void uart_putc(char c)

@@ -64,7 +64,7 @@ size_t memory_pmm_workspace_bytes(const struct memory_map *map)
         uint64_t end = (previous_end < PMM_ADDRESS_LIMIT ? previous_end : PMM_ADDRESS_LIMIT) / PAGE_SIZE;
         if (first < end) { pages += end - first; }
     }
-    return pages ? (size_t)((PMM_BITMAP_BYTES + pages * PMM_LINK_BYTES + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1)) : 0;
+    return pages ? (size_t)((PMM_BITMAP_BYTES + pages * PMM_FRAME_BYTES + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1)) : 0;
 }
 
 bool memory_claim_pmm(struct memory_map *map, uint64_t *physical)
