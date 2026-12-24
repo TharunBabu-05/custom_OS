@@ -17,8 +17,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { SECTOR = 512, DISK_SECTORS = 8192, LOG_MAX = 40000, ROUND_OPS = 13, ROUNDS = 3, OPS = ROUND_OPS * ROUNDS,
-       SUBSETS = 8, STATE_MAX = 1 << 18 };
+enum {
+    SECTOR = 512,
+    DISK_SECTORS = 8192,
+    LOG_MAX = 40000,
+    ROUND_OPS = 13,
+    ROUNDS = 3,
+    OPS = ROUND_OPS * ROUNDS,
+    SUBSETS = 8,
+    STATE_MAX = 1 << 18
+};
 
 struct event {
     uint32_t lba, epoch;
@@ -105,17 +113,9 @@ static enum block_result image_flush(void *context)
 }
 
 static struct block_device live_disk = {
-    .sectors = DISK_SECTORS,
-    .capacity_known = true,
-    .read = live_read,
-    .write = live_write,
-    .flush = live_flush};
+    .sectors = DISK_SECTORS, .capacity_known = true, .read = live_read, .write = live_write, .flush = live_flush};
 static struct block_device image_disk = {
-    .sectors = DISK_SECTORS,
-    .capacity_known = true,
-    .read = image_read,
-    .write = image_write,
-    .flush = image_flush};
+    .sectors = DISK_SECTORS, .capacity_known = true, .read = image_read, .write = image_write, .flush = image_flush};
 
 static struct ourfs_v7_mutation work;
 static unsigned char pattern[24000 + ROUNDS * 37];
@@ -173,7 +173,8 @@ static struct state capture(const struct ourfs_v7_volume *v)
     return s;
 }
 
-static bool equal_state(struct state a, struct state b) { return a.bytes == b.bytes && !memcmp(a.data, b.data, a.bytes); }
+static bool equal_state(struct state a, struct state b)
+{ return a.bytes == b.bytes && !memcmp(a.data, b.data, a.bytes); }
 
 static void operation(const struct ourfs_v7_volume *v, unsigned step)
 {
@@ -287,8 +288,9 @@ int main(void)
             bool matched = false;
             for (unsigned k = oldest; k <= newest && !matched; ++k) { matched = equal_state(got, states[k]); }
             if (!matched) {
-                fprintf(stderr, "FAIL: crash after write %u (variant %u) left a state outside operations %u-%u\n", cut,
-                        variant, oldest, newest);
+                fprintf(
+                    stderr, "FAIL: crash after write %u (variant %u) left a state outside operations %u-%u\n", cut,
+                    variant, oldest, newest);
                 return 1;
             }
             free(got.data);
@@ -296,8 +298,9 @@ int main(void)
             if (cut == event_count || cut == 0) { break; }
         }
     }
-    printf("PASS: OurFS v7 recovered %u crash images (%u writes, %u flushes, %u operations) to a whole operation's "
-           "state, never older than the last flushed one.\n",
-           points, event_count, flushes, OPS);
+    printf(
+        "PASS: OurFS v7 recovered %u crash images (%u writes, %u flushes, %u operations) to a whole operation's "
+        "state, never older than the last flushed one.\n",
+        points, event_count, flushes, OPS);
     return 0;
 }
