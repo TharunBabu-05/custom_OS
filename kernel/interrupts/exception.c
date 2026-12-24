@@ -98,14 +98,14 @@ static void dispatch(struct exception_frame *f)
     irq_fatal_stop();
     exception_frame_fatal(f);
 }
-void exception_dispatch(struct exception_frame *f)
+struct exception_frame *exception_dispatch(struct exception_frame *f)
 {
     if (f && f->vector == 8 && ((f->esr >> 26) & 63) == 0x15 &&
         (flight_active() || flight_hook_active(PROBE_SYSCALL))) {
         uint64_t begin = timer_ticks(), call = f->x[8];
         dispatch(f);
         flight_syscall(call, begin);
-        return;
+        return arch_exception_return(f);
     }
     if (f && (f->vector == 4 || f->vector == 8) && flight_active()) {
         unsigned ec = (f->esr >> 26) & 63;
@@ -114,6 +114,7 @@ void exception_dispatch(struct exception_frame *f)
         }
     }
     dispatch(f);
+    return arch_exception_return(f);
 }
 static bool same(const char *a, const char *b)
 {

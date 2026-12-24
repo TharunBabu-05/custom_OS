@@ -1267,7 +1267,7 @@ static void run_boot_slice(void *context)
     if (flight_active()) { flight_record(FLIGHT_SWITCH, slice->begin, 0, slice->pid, 0); }
     irq_process_deadline(slice->precise ? smp_slice_deadline(slice, slice->begin) : slice->deadline);
     process_slice_fp_enter(slice);
-    process_arch_enter(slice->frame, slice->stack, slice->thread_pointer);
+    arch_enter_user(slice->frame, slice->stack, slice->thread_pointer, slice->kernel_stack);
     process_slice_fp_exit(slice);
     irq_process_deadline(0);
     proc_boot_slice = NULL;
@@ -1411,6 +1411,7 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
             slices[count] = (struct smp_user_slice){
                 .frame = &frames[count],
                 .ttbr0 = ttbr0,
+                .kernel_stack = proc_kernel_stack(p),
                 .stack = p->sp,
                 .thread_pointer = p->thread_pointer,
                 .quantum = quantum,

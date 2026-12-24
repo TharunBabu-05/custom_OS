@@ -106,8 +106,10 @@ struct arch_fault {
  *     mmu_dma_buffer mmu_dma_compatible mmu_enabled mmu_kernel_return_pstate
  *   User page tables (user_mmu.h): user_mmu_build user_mmu_release
  *     user_mmu_lookup user_mmu_result_text
- *   User entry and kernel context switch (process_internal.h, task.h):
- *     process_arch_enter process_arch_return task_context_switch
+ *   User entry and kernel context switch (arch.h, process_internal.h, task.h):
+ *     arch_enter_user process_arch_return task_context_switch
+ *   Per-thread kernel stacks (arch.h): arch_kernel_stack_alloc
+ *     arch_kernel_stack_free arch_kernel_stack_select arch_kernel_stack_stats
  *   Hardware debug (arch.h): arch_debug_program arch_debug_watch_available
  *   FP/SIMD state (fpsimd.h): fp_save fp_load fp_zero fp_access
  *   Interrupts and timer (irq.h, cpu.h): irq_save irq_restore
@@ -119,6 +121,27 @@ struct arch_fault {
  *   Self-test fixtures (task.h, irq.h): task_context_selftest irq_test_registers
  * arch-interface: end
  */
+
+/* Enter user mode with frame, the user stack pointer and thread pointer.
+ * kernel_stack is the top of the thread's kernel stack, or 0 to take EL0
+ * exceptions on the caller's stack. Returns when an exception handler
+ * returns the frame to process_arch_return. */
+void arch_enter_user(
+    const struct exception_frame *frame, uint64_t stack, uint64_t thread_pointer, uint64_t kernel_stack);
+
+/* Per-thread kernel stacks with an unmapped guard. alloc returns false
+ * (and *top = 0) when they are disabled or exhausted; the thread then uses
+ * the per-CPU stack. free may be called on the current stack: the release
+ * waits until the CPU runs elsewhere. select names the stack of the thread
+ * the next return to user mode resumes on this CPU. */
+struct arch_kernel_stack_stats {
+    uint64_t allocated, freed, deepest;
+    unsigned live, peak, deferred, failures;
+};
+bool arch_kernel_stack_alloc(uint64_t *top);
+void arch_kernel_stack_free(uint64_t top);
+void arch_kernel_stack_select(uint64_t top);
+struct arch_kernel_stack_stats arch_kernel_stack_stats(void);
 
 /* Program single-step and the one EL0 store watchpoint for the process that
  * is about to run. step and watch are the wanted state; 0 turns them off. */

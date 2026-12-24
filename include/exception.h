@@ -4,7 +4,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "arch.h"
-void exception_dispatch(struct exception_frame *);
+/* Returns the frame vectors.S restores (see arch_exception_return). */
+struct exception_frame *exception_dispatch(struct exception_frame *);
+struct exception_frame *arch_exception_return(struct exception_frame *);
+bool arch_kernel_stack_command(const char *line);
 void exception_frame_fatal(const struct exception_frame *);
 bool exception_command(const char *);
 const char *exception_class(uint64_t esr);

@@ -6,6 +6,9 @@
 #define MMU_OUTPUT_MASK 0x0000fffffffff000ULL
 #define MMU_HEAP_BASE (509ULL << 30)
 #define MMU_HEAP_SIZE (1ULL << 30)
+/* Kernel stacks occupy the top 64 MiB of the heap arena (arch/aarch64/context/kernel_stack.c). */
+#define MMU_KSTACK_SIZE (64ULL << 20)
+#define MMU_KSTACK_BASE (MMU_HEAP_BASE + MMU_HEAP_SIZE - MMU_KSTACK_SIZE)
 enum { MMU_MAX_REGIONS = 64, MMU_TABLE_PAGES = 32 };
 enum mmu_kind { MMU_NONE, MMU_RW, MMU_RX, MMU_RO, MMU_DEVICE, MMU_WB, MMU_RX_WB };
 enum mmu_profile { MMU_QEMU, MMU_PI5, MMU_BCM283X };
@@ -68,6 +71,8 @@ bool mmu_heap_prepare(uint64_t root[512]);
 enum mmu_heap_result { MMU_HEAP_OK, MMU_HEAP_UNAVAILABLE, MMU_HEAP_CORRUPT };
 enum mmu_heap_result mmu_heap_map(unsigned pages, uintptr_t *base);
 enum mmu_heap_result mmu_heap_map_guarded(unsigned pages, uintptr_t *base);
+/* Map fresh pages at an exact address in the kernel stack region. */
+enum mmu_heap_result mmu_heap_map_at(uintptr_t base, unsigned pages);
 bool mmu_heap_unmap(uintptr_t base, unsigned pages);
 unsigned mmu_heap_table_pages(void);
 /* Global-map changes still require the flushing root switch. */

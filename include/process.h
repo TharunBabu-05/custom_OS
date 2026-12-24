@@ -93,4 +93,6 @@ bool process_slice_syscall(struct smp_user_slice *, struct exception_frame *);
 /* Load or trap EL0 FP/SIMD for a slice, then save it when the slice ends. */
 void process_slice_fp_enter(struct smp_user_slice *);
 void process_slice_fp_exit(struct smp_user_slice *);
+/* Print the process and thread that own the kernel stack with this top. */
+void process_report_kernel_stack(uint64_t top);
 #endif

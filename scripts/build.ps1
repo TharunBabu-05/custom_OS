@@ -3,7 +3,8 @@ param([ValidateSet('check','virt','rpi5','rpi_zero2w','handoff-test')][string]$T
       [ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBuildFiles,[switch]$Rebuild,
       [ValidateSet('Gcc','Clang')][string]$Compiler='Gcc',[string]$ClangDirectory,
       [switch]$DebugMemory,[string[]]$ExecPublicKey,[string[]]$PackageTrustPin,
-      [ValidateSet('diagnostic','release')][string]$KernelProfile='diagnostic')
+      [ValidateSet('diagnostic','release')][string]$KernelProfile='diagnostic',
+      [ValidateSet('auto','on','off')][string]$ThreadKernelStacks='auto')
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/compact-symbols.ps1"
 . "$PSScriptRoot/reproducible.ps1"
@@ -120,6 +121,11 @@ try {
         # commands. The release profile builds into its own directory and
         # leaves the self-test fixtures out of the kernel.
         if ($KernelProfile -eq 'diagnostic') { $common+='-DOUROS_SELFTESTS' } else { $out="$out-release" }
+        # Per-thread kernel stacks (kernel plan task 523). QEMU targets use them;
+        # Pi images keep the per-CPU stack until a Pi 5 capture exists.
+        if ($ThreadKernelStacks -eq 'on' -or ($ThreadKernelStacks -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
+            $common+='-DOUROS_THREAD_KERNEL_STACKS'
+        }
         New-Item -ItemType Directory -Force -Path $out | Out-Null
         $keyFlags=@('-DOUROS_KERNEL_EXEC_VERIFY')
         if ($ExecPublicKey) {

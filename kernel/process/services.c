@@ -50,6 +50,7 @@ static void service_release(struct supervised_service *s, bool published)
     struct uos_process_event event = proc_describe_event(p, UOS_PROCESS_EVENT_REAP);
     bool clean = proc_release(p);
     proc_drop_group(p->group);
+    arch_kernel_stack_free(p->kstack_top);
     s->task = NULL;
     proc_zero(p, PROCESS_CONTEXT_PAGES * PAGE_SIZE);
     clean = page_free_run((uintptr_t)p, PROCESS_CONTEXT_PAGES) && clean;
@@ -694,7 +695,7 @@ void process_service_step(void)
             mmu_switch_context(process_ttbr0(p));
             proc_fp_switch_to(p);
             if (p->group) { proc_group_enter(p); }
-            process_arch_enter(&p->context, p->sp, p->thread_pointer);
+            arch_enter_user(&p->context, p->sp, p->thread_pointer, proc_kernel_stack(p));
         } else if (proc_live(p)) {
             proc_stop_process(p, FAULTED, 125, 0);
         }

@@ -98,7 +98,6 @@ static struct worker_spi {
 enum { IRQ_RESTORE_FAILED = 256, IRQ_SETUP_FAILED, IRQ_HANDLER_FAILED };
 extern unsigned char smp_secondary_entry[];
 extern void smp_test_break(void);
-extern void process_arch_enter(const struct exception_frame *, uint64_t, uint64_t);
 extern unsigned char process_arch_return[];
 
 static uint64_t acquire(const uint64_t *value) { return __atomic_load_n(value, __ATOMIC_ACQUIRE); }
@@ -312,7 +311,7 @@ static void execute_user(struct smp_worker *w, uint64_t request)
     }
     publish(&slice->begin, begin);
     process_slice_fp_enter(slice);
-    process_arch_enter(slice->frame, slice->stack, slice->thread_pointer);
+    arch_enter_user(slice->frame, slice->stack, slice->thread_pointer, slice->kernel_stack);
     process_slice_fp_exit(slice);
     publish(&user_jobs[slot].request, 0);
     irq_restore(flags);

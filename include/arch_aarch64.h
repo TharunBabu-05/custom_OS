@@ -33,6 +33,7 @@ enum {
     ARCH_FRAME_REGISTERS = 31,
     ARCH_CORE_ID = 183, /* UOS_CORE_AARCH64, the ELF machine number */
     ARCH_SYSCALL_REGISTER = 8,
+    ARCH_KSTACK_SHIFT = 16, /* 64 KiB kernel stacks, as large as the boot stack; vectors.S tests this bit */
     ARCH_VECTOR_SYNC = 8,
     ARCH_VECTOR_IRQ = 9
 };

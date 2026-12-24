@@ -307,8 +307,31 @@ bool proc_free_task(unsigned slot)
     if (proc_fp_hw == p) { proc_fp_release(); }
     *link = p->next;
     proc_drop_group(p->group);
+    arch_kernel_stack_free(p->kstack_top);
     proc_inventory_dirty = true;
     return kfree(p);
+}
+
+uint64_t proc_kernel_stack(struct process *p)
+{
+    if (p && !p->kstack_top) { (void)arch_kernel_stack_alloc(&p->kstack_top); }
+    return p ? p->kstack_top : 0;
+}
+
+void process_report_kernel_stack(uint64_t top)
+{
+    for (unsigned i = 0; i < proc_scheduled_slots(); ++i) {
+        const struct process *p = proc_task_at(proc_scheduled_slot(i));
+        if (p && p->kstack_top == top) {
+            console_write("Kernel stack owner: pid=");
+            console_u64(process_pid(p));
+            console_write(p->thread_stack ? " thread of " : " process ");
+            console_write(proc_address_space((struct process *)p)->path);
+            console_write("\n");
+            return;
+        }
+    }
+    console_write("Kernel stack owner: no process (kernel self-test or released thread).\n");
 }
 
 unsigned proc_foreground_slot(const struct process *p)
@@ -1297,6 +1320,7 @@ bool process_exception(struct exception_frame *f, unsigned events, bool irq_ok)
     /* Resuming EL0 hands the FP/SIMD file to the scheduled process; a return
      * to the kernel loop saves the live owner and traps EL0 access again. */
     if (handled && arch_frame_to_user(f)) {
+        arch_kernel_stack_select(proc_kernel_stack(proc_task_at(proc_current)));
         proc_debug_prepare(proc_task_at(proc_current), f);
         mmu_switch_context(process_ttbr0(proc_task_at(proc_current)));
         proc_fp_switch_to(proc_task_at(proc_current));

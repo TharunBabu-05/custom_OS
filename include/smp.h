@@ -46,6 +46,7 @@ bool smp_spi_unbind(unsigned worker);
 struct smp_user_slice {
     struct exception_frame *frame;
     uint64_t ttbr0, stack, thread_pointer, quantum, deadline, begin, end;
+    uint64_t kernel_stack; /* top of the thread's kernel stack, or 0 */
     uint64_t pid, caller_pid, tid, counter_hz, scalar_calls, file_timestamp;
     unsigned argc, permissions, scalar_kinds, uid, gid;
     /* The process FP/SIMD context. fp_used means it holds live state to

@@ -23,6 +23,7 @@
         'drivers/uart/pl011.c'
         'drivers/timer/arch_timer.c'
         'arch/aarch64/context/switch.S'
+        'arch/aarch64/context/kernel_stack.c'
         'arch/aarch64/context/fpsimd.S'
         'arch/aarch64/context/test_switch.S'
         'kernel/scheduler/policy.c'

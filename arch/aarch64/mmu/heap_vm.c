@@ -2,6 +2,14 @@
 #include <string.h>
 
 enum { HEAP_ROOT_SLOT = 509, TABLE_ENTRIES = 512, ARENA_PAGES = TABLE_ENTRIES * TABLE_ENTRIES };
+/* The top MMU_KSTACK_SIZE of the arena holds kernel stacks, mapped only at
+ * exact addresses (mmu_heap_map_at); general mappings stay below it. */
+enum {
+    KSTACK_TABLES = (unsigned)(MMU_KSTACK_SIZE / (TABLE_ENTRIES * PAGE_SIZE)),
+    GENERAL_TABLES = TABLE_ENTRIES - KSTACK_TABLES,
+    GENERAL_PAGES = GENERAL_TABLES * TABLE_ENTRIES
+};
+_Static_assert(MMU_KSTACK_BASE == MMU_HEAP_BASE + (uint64_t)GENERAL_PAGES * PAGE_SIZE, "kernel stack region");
 #define HEAP_VA_BASE ((uintptr_t)MMU_HEAP_BASE)
 /* Every user root copies this L1 entry. The shared L2 and its lazily
  * allocated L3 tables have writable Normal-NC identity aliases. */
@@ -27,7 +35,7 @@ static uint64_t *leaf(unsigned index) { return (uint64_t *)(uintptr_t)(middle[in
 static bool find_span(unsigned pages, unsigned *first)
 {
     unsigned run = 0;
-    for (unsigned i = 0; i < TABLE_ENTRIES; ++i) {
+    for (unsigned i = 0; i < GENERAL_TABLES; ++i) {
         const uint64_t *table = leaf(i);
         if ((middle[i] & 3) == 1) {
             run = 0;
@@ -60,7 +68,7 @@ static bool find_span(unsigned pages, unsigned *first)
 static bool map_blocks(unsigned pages, uintptr_t *base)
 {
     unsigned blocks = pages / TABLE_ENTRIES, run = 0, first = 0;
-    for (unsigned i = 0; i < TABLE_ENTRIES; ++i) {
+    for (unsigned i = 0; i < GENERAL_TABLES; ++i) {
         run = middle[i] ? 0 : run + 1;
         if (run == blocks) {
             first = i + 1 - run;
@@ -115,15 +123,33 @@ static bool retire(unsigned first, unsigned pages)
     return clean;
 }
 
-static enum mmu_heap_result map_heap(unsigned pages, uintptr_t *base, bool guarded)
+enum map_mode { MAP_ANYWHERE, MAP_GUARDED, MAP_EXACT };
+
+/* Every page from first to first + pages is unmapped and lies in the
+ * kernel stack region. */
+static bool exact_span_free(unsigned first, unsigned pages)
+{
+    if (first < GENERAL_PAGES || first >= ARENA_PAGES || pages > ARENA_PAGES - first) { return false; }
+    for (unsigned i = first; i < first + pages; ++i) {
+        unsigned index = i / TABLE_ENTRIES;
+        if ((middle[index] & 3) == 1 || (leaf(index) && leaf(index)[i % TABLE_ENTRIES])) { return false; }
+    }
+    return true;
+}
+
+static enum mmu_heap_result map_heap(unsigned pages, uintptr_t *base, enum map_mode mode)
 {
     if (poisoned) { return MMU_HEAP_CORRUPT; }
     unsigned first;
     if (!prepared || !mmu_enabled() || !base || !pages || pages > ARENA_PAGES || pages > pages_stats().free_pages) {
         return MMU_HEAP_UNAVAILABLE;
     }
-    if (guarded) {
-        if (guarded_next >= ARENA_PAGES || pages >= ARENA_PAGES - guarded_next) { return MMU_HEAP_UNAVAILABLE; }
+    if (mode == MAP_EXACT) {
+        if (*base < HEAP_VA_BASE || (*base & (PAGE_SIZE - 1))) { return MMU_HEAP_UNAVAILABLE; }
+        first = (unsigned)((*base - HEAP_VA_BASE) / PAGE_SIZE);
+        if (!exact_span_free(first, pages)) { return MMU_HEAP_UNAVAILABLE; }
+    } else if (mode == MAP_GUARDED) {
+        if (guarded_next >= GENERAL_PAGES || pages >= GENERAL_PAGES - guarded_next) { return MMU_HEAP_UNAVAILABLE; }
         first = guarded_next;
     } else {
         if (!(pages % TABLE_ENTRIES) && map_blocks(pages, base)) { return MMU_HEAP_OK; }
@@ -166,13 +192,16 @@ static enum mmu_heap_result map_heap(unsigned pages, uintptr_t *base, bool guard
     }
     mmu_tlb_sync();
     *base = HEAP_VA_BASE + (uintptr_t)first * PAGE_SIZE;
-    if (guarded) { guarded_next = first + pages + 1; }
+    if (mode == MAP_GUARDED) { guarded_next = first + pages + 1; }
     return MMU_HEAP_OK;
 }
 
-enum mmu_heap_result mmu_heap_map(unsigned pages, uintptr_t *base) { return map_heap(pages, base, false); }
+enum mmu_heap_result mmu_heap_map(unsigned pages, uintptr_t *base) { return map_heap(pages, base, MAP_ANYWHERE); }
 
-enum mmu_heap_result mmu_heap_map_guarded(unsigned pages, uintptr_t *base) { return map_heap(pages, base, true); }
+enum mmu_heap_result mmu_heap_map_guarded(unsigned pages, uintptr_t *base)
+{ return map_heap(pages, base, MAP_GUARDED); }
+
+enum mmu_heap_result mmu_heap_map_at(uintptr_t base, unsigned pages) { return map_heap(pages, &base, MAP_EXACT); }
 
 bool mmu_heap_unmap(uintptr_t base, unsigned pages)
 {

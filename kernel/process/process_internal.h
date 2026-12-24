@@ -257,6 +257,7 @@ struct process {
     struct exception_frame context;
     unsigned char image_sha256[32];
     uint64_t sp, stack_low, stack_top, thread_pointer, thread_stack, owner, calls, dispatches, esr, far, pc;
+    uint64_t kstack_top; /* this thread's kernel stack (0: the per-CPU stack); see proc_kernel_stack() */
     bool thread_detached;
     uint64_t user_ticks, ready_ticks, user_tick_remainder, ready_tick_remainder, symbol_bias;
     unsigned slot, last_cpu, page_charge, page_limit, descriptor_limit;
@@ -441,7 +442,9 @@ struct channel_state {
     struct smp_lock ring_locks[UOS_PIPE_STAGES - 1];
 };
 
-extern void process_arch_enter(const struct exception_frame *frame, uint64_t stack, uint64_t thread_pointer);
+/* The top of the thread's kernel stack, allocated on first use; 0 means
+ * the thread takes its exceptions on the per-CPU stack. */
+uint64_t proc_kernel_stack(struct process *p);
 
 extern unsigned char process_arch_return[];
 

@@ -844,7 +844,7 @@ int proc_run(
                 proc_fp_switch_to(p);
                 proc_group_enter(p);
                 if (p->debug_child) { proc_debug_prepare(p, &p->context); }
-                process_arch_enter(&p->context, p->sp, p->thread_pointer);
+                arch_enter_user(&p->context, p->sp, p->thread_pointer, proc_kernel_stack(p));
             }
         proc_fp_release();
         proc_running = false;

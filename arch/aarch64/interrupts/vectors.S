@@ -1,5 +1,7 @@
-/* Common non-nesting EL1 exception/IRQ frame; offsets match exception.h.
- * Exceptions from EL0 clear branch history first (see speculation.c). */
+/* Common non-nesting EL1 exception/IRQ frame; offsets match arch_aarch64.h.
+ * Exceptions from EL0 clear branch history first (see speculation.c).
+ * exception_dispatch returns the frame to restore: the same one, or a copy
+ * at the top of the next thread's kernel stack (context/kernel_stack.c). */
 .section .text.vectors, "ax"
 .balign 2048
 .global exception_vectors
@@ -15,7 +17,23 @@ exception_vectors:
     slot 1
     slot 2
     slot 3
-    slot 4
+    /* Synchronous exception at EL1 on SP_EL1. A kernel stack overflow
+     * faults with SP in the unmapped lower half of its 32 KiB slot. Before
+     * any store, test the SP that would hold the frame: kernel stacks lie
+     * above 256 GiB (bit 38) and their valid addresses have bit 16
+     * (ARCH_KSTACK_SHIFT) set. SP and x0 swap places so no register is
+     * borrowed: sp = sp' + x0, x0 = sp'. */
+    .balign 128
+    sub sp, sp, #288
+    add sp, sp, x0
+    sub x0, sp, x0
+    tbz x0, #38, 1f
+    tbz x0, #16, .Lstack_overflow
+1:  sub x0, sp, x0
+    sub sp, sp, x0
+    stp x0, x1, [sp, #0]
+    mov x0, #4
+    b .Lentry
     slot 5
     slot 6
     slot 7
@@ -69,6 +87,7 @@ exception_vectors:
     stp x0, x1, [sp, #264]
     mov x0, sp
     bl exception_dispatch
+    mov sp, x0
     ldp x0, x1, [sp, #248]
     msr elr_el1, x0
     msr spsr_el1, x1
@@ -90,6 +109,24 @@ exception_vectors:
     ldr x30, [sp, #240]
     add sp, sp, #288
     eret
+
+/* Kernel stack overflow (x0 = the overflowed SP). Move to this CPU's
+ * emergency stack, indexed by MPIDR Aff0 (QEMU) or Aff1 (Pi 5), and
+ * report; arch_stack_overflow halts. x1 and x2 are lost. */
+.Lstack_overflow:
+    mov x1, x0
+    mrs x0, mpidr_el1
+    eor x0, x0, x0, lsr #8
+    and x0, x0, #3
+    add x0, x0, #1
+    lsl x0, x0, #12
+    adrp x2, arch_emergency_stacks
+    add x2, x2, :lo12:arch_emergency_stacks
+    add x0, x0, x2
+    mov sp, x0
+    mov x0, x1
+    bl arch_stack_overflow
+    b .
 
 .section .text, "ax"
 .global exception_mmio_read32, exception_mmio_load, exception_mmio_resume

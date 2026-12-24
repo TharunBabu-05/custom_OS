@@ -1,14 +1,22 @@
 .section .text, "ax"
 .global process_arch_enter,process_arch_return
 .type process_arch_enter, %function
-process_arch_enter:               /* x0=frame, x1=user SP, x2=thread pointer; IRQs masked */
+/* x0=frame, x1=user SP, x2=thread pointer, x3=kernel stack top or 0 for
+ * the caller's stack, x4=where to record the kernel loop's SP; IRQs masked.
+ * Exceptions from EL0 then land on the kernel stack; process_arch_return
+ * resumes the caller with SP at the recorded value. */
+process_arch_enter:
     stp x19, x20, [sp, #-96]!
     stp x21, x22, [sp, #16]
     stp x23, x24, [sp, #32]
     stp x25, x26, [sp, #48]
     stp x27, x28, [sp, #64]
     stp x29, x30, [sp, #80]
-    mov x30, x0                 /* complete saved integer frame */
+    mov x5, sp
+    str x5, [x4]
+    cbz x3, 1f
+    mov sp, x3
+1:  mov x30, x0                 /* complete saved integer frame */
     msr sp_el0, x1
     msr tpidr_el0, x2
     ldp x2, x3, [x30, #248]
@@ -41,4 +49,22 @@ process_arch_return:
     add sp, sp, #96
     ret
 .size process_arch_enter, .-process_arch_enter
+
+/* uint64_t arch_call_on_stack(top, fn, argument): self-test helper that
+ * runs fn(argument) on a kernel stack and returns its result. */
+.global arch_call_on_stack
+.type arch_call_on_stack, %function
+arch_call_on_stack:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x3, sp
+    mov sp, x0
+    str x3, [sp, #-16]!
+    mov x0, x2
+    blr x1
+    ldr x3, [sp], #16
+    mov sp, x3
+    ldp x29, x30, [sp], #16
+    ret
+.size arch_call_on_stack, .-arch_call_on_stack
 .section .note.GNU-stack, "", %progbits

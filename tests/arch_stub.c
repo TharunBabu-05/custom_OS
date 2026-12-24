@@ -12,8 +12,6 @@
 #include "task.h"
 #include "user_mmu.h"
 
-struct exception_frame;
-void process_arch_enter(const struct exception_frame *frame, uint64_t stack, uint64_t thread_pointer);
 extern unsigned char process_arch_return[];
 uint64_t irq_test_registers(uint64_t duration_ticks);
 
@@ -55,12 +53,22 @@ bool user_mmu_lookup(const struct user_tables *tables, uint64_t virtual_address,
 }
 const char *user_mmu_result_text(enum user_mmu_result result) { return result == USER_MMU_OK ? "ok" : "error"; }
 
-void process_arch_enter(const struct exception_frame *frame, uint64_t stack, uint64_t thread_pointer)
+void arch_enter_user(
+    const struct exception_frame *frame, uint64_t stack, uint64_t thread_pointer, uint64_t kernel_stack)
 {
     (void)frame;
     (void)stack;
     (void)thread_pointer;
+    (void)kernel_stack;
 }
+bool arch_kernel_stack_alloc(uint64_t *top)
+{
+    *top = 0;
+    return false;
+}
+void arch_kernel_stack_free(uint64_t top) { (void)top; }
+void arch_kernel_stack_select(uint64_t top) { (void)top; }
+struct arch_kernel_stack_stats arch_kernel_stack_stats(void) { return (struct arch_kernel_stack_stats){0}; }
 unsigned char process_arch_return[4];
 void task_context_switch(struct task_context *old, const struct task_context *next)
 {

@@ -448,6 +448,7 @@ int64_t proc_replace_image(
     staged->uid = p->uid;
     staged->gid = p->gid;
     staged->slot = p->slot;
+    staged->kstack_top = p->kstack_top; /* exec runs on this stack */
     staged->last_cpu = p->last_cpu;
     staged->next = p->next;
     staged->ready_link = p->ready_link;
