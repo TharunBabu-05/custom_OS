@@ -27,6 +27,27 @@ Console = DIAG["Console"]
 STREAM = bytes(range(256)) * 1024
 
 
+class Transcript:
+    """Keeps every console line, because finished servers can share one."""
+
+    def __init__(self):
+        self.lines = []
+
+    def capture(self, stream, emit):
+        for line in stream:
+            self.lines.append(line.decode(errors="replace").rstrip())
+            emit(line)
+
+    def assertion(self, marker):
+        pass
+
+    def missing(self, eof):
+        pass
+
+    def command(self, command):
+        pass
+
+
 def free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -104,15 +125,25 @@ def link_up(guest, mode):
 
 
 def servers(guest, count):
+    # TCPSRV prints the port in a second write, so the shell prompt can land
+    # inside the line; wait for the prefix once per server.
     for i in range(count):
         guest.send(f"bg 90 /boot/TCPSRV.ELF {7000 + i} 90")
-        guest.wait(f"tcpsrv: listening on port {7000 + i}", 30)
+        guest.wait("tcpsrv: listening on port", 30)
+        time.sleep(0.3)
     time.sleep(0.5)
 
 
-def finish(guest, count):
-    for _ in range(count):
-        guest.wait("PASS: tcpsrv echoed ", 60)
+def finish(guest, log, count):
+    guest.send("waitall")
+    guest.send("echo jobs-done")
+    end = time.monotonic() + 90
+    while guest.wait("jobs-done", max(1, end - time.monotonic())).strip() != "jobs-done":
+        pass
+    # Servers finishing together can print into one console line.
+    echoed = sum(line.count("PASS: tcpsrv echoed ") for line in log.lines)
+    assert echoed >= count, log.lines[-20:]
+    log.lines.clear()
     guest.send("exit")
     guest.wait("App resources restored", 60)
     status = guest.check("qnet", "virtio-net ready")
@@ -123,20 +154,21 @@ def single_cpu(kernel, image, directory, mode):
     disk = Path(directory) / f"single-{mode}.img"
     shutil.copyfile(image, disk)
     port = free_port()
+    log = Transcript()
     with boot(kernel, disk, 1, [port]) as process:
-        guest = Console(process)
+        guest = Console(process, log)
         try:
             link_up(guest, mode)
             guest.check("appshell", "OurOS EL0 shell", 20)
             time.sleep(0.5)
             servers(guest, 1)
             times = round_trips(port)
-            irqs = finish(guest, 1)
+            irqs = finish(guest, log, 1)
             guest.check("appshell", "OurOS EL0 shell", 20)
             time.sleep(0.5)
             servers(guest, 1)
             seconds = echo(port, STREAM)
-            irqs = finish(guest, 1)
+            irqs = finish(guest, log, 1)
         finally:
             process.kill()
             process.wait()
@@ -148,8 +180,9 @@ def four_cpus(kernel, image, directory, mode):
     disk = Path(directory) / f"four-{mode}.img"
     shutil.copyfile(image, disk)
     ports = [free_port() for _ in range(4)]
+    log = Transcript()
     with boot(kernel, disk, 4, ports) as process:
-        guest = Console(process)
+        guest = Console(process, log)
         try:
             link_up(guest, mode)
             guest.check("smpstart", "Secondary CPUs online=3")
@@ -170,7 +203,7 @@ def four_cpus(kernel, image, directory, mode):
                 thread.join(120)
             elapsed = time.perf_counter() - start
             assert all(results), results
-            irqs = finish(guest, 4)
+            irqs = finish(guest, log, 4)
         finally:
             process.kill()
             process.wait()

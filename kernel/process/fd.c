@@ -880,8 +880,11 @@ int64_t proc_socket_fd_transfer(
         return result;
     }
     proc_user_copy(p, address, buffer, bytes, false);
-    return fd.kind == FD_UDP ? udp_send(owner, fd.token, buffer, bytes, proc_ticks_ms(timer_ticks(), timer_frequency()))
-                             : tcp_write(owner, fd.token, buffer, bytes);
+    int64_t sent = fd.kind == FD_UDP
+        ? udp_send(owner, fd.token, buffer, bytes, proc_ticks_ms(timer_ticks(), timer_frequency()))
+        : tcp_write(owner, fd.token, buffer, bytes);
+    if (sent > 0) { network_worker_kick_all(); }
+    return sent;
 }
 
 static int64_t

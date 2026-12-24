@@ -563,6 +563,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-shell-qemu.ps1 -Image $image -TcpSockets
           & scripts/test-virtio-net-qemu.ps1 -Image $image
+          python scripts/test-virtio-net-irq-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-distributed-qemu.py --image $image --fixtures build/handoff-test/distributed-fixtures --only multicast
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $tlsOutput = @(& scripts/test-tls13-stream.ps1 -HostCompiler $env:OUROS_HOST_CC -Qemu -KeepFixture)

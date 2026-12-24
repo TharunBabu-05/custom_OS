@@ -47,6 +47,7 @@ static int64_t udp_call(struct process *p, struct exception_frame *f)
         proc_user_copy(p, b, buffer, (size_t)c, false);
         int64_t result = udp_send(p->owner, a, buffer, (size_t)c, proc_ticks_ms(now, hz));
         proc_zero(buffer, (size_t)c);
+        if (result > 0) { network_worker_kick_all(); }
         return result;
     }
     if (timeout > UOS_UDP_MAX_WAIT_MS || (timeout && (!hz || hz > (UINT64_MAX - 999) / UOS_UDP_MAX_WAIT_MS))) {
@@ -94,6 +95,7 @@ static int64_t tcp_call(struct process *p, struct exception_frame *f)
     int64_t r =
         reading ? tcp_read(p->owner, handle, data, (size_t)bytes) : tcp_write(p->owner, handle, data, (size_t)bytes);
     if (reading && r > 0) { proc_user_copy(p, address, data, (size_t)r, true); }
+    if (!reading && r > 0) { network_worker_kick_all(); }
     proc_zero(data, reading ? (r > 0 ? (size_t)r : 0) : (size_t)bytes);
     return r;
 }

@@ -9,7 +9,7 @@
 
 enum {
     SLOT_COUNT = 4,
-    LISTEN_LIMIT = 3,
+    LISTEN_LIMIT = 4,
     PENDING_LIMIT = 2,
     OWNER_LIMIT = 3,
     SMALL_BYTES = 4096,

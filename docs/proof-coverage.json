@@ -56,7 +56,7 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "2a24bed302d1231c213f0666194c2a890ca0f3992b709bcaae2b7277a7317101",
+      "source_sha256": "508c707db4fe9f1214763708153740bc2c05bb14c9e67e1d305ecda68aa7ec26",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -67,7 +67,7 @@
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "6c8d02a855008a328b274e86c331a6d4aed7f5199d8be24777dbeae61844207a",
+      "source_sha256": "b696b6943880d86d99203a099ca53c7c58a170db2ad12938eae4fdd77aa3fd3e",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "1fa3174c917dded179e15a3d4cd965c357990aaffedcaeefdff19477935f4741",
+      "source_sha256": "c06a0528d51eb6dd87e5c1987c51ef792ed291e0ebfbe24fd7eb50b9e427c526",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,7 +89,7 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "d77573f4b0fc012683bc0d40826050a8dc59a4f2281f286d4834d2666f36df45",
+      "source_sha256": "e1be2f2d965bece16529f470a94cc43ff7bcca6a59ded97d4e549647e6246e1e",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -177,7 +177,7 @@
     },
     "Pi 5 Ethernet and Wi-Fi route selection": {
       "maturity": "partial",
-      "source_sha256": "660717e6b0151fd6b2dcc697888e4abd5a4a46b8ad0b0609583e0ef0ec630e85",
+      "source_sha256": "ed32c46b9f77a5e6839510d5ee979b5621b9f982ae06bb8c90841d64a77aa62f",
       "physical_captures": 2,
       "documentation_links": 3,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -210,7 +210,7 @@
     },
     "SSH, HTTP, chat and distributed networking": {
       "maturity": "partial",
-      "source_sha256": "64716cc4fb2e42449cf9ec1e9dfdc73acf06121c899d644d142b7dbb802a844e",
+      "source_sha256": "3d79f4ddd322303f1caa9a50a971f1b70954bed6f323f5708e56a656fc325f5d",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",

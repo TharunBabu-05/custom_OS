@@ -59,7 +59,9 @@ int64_t proc_sendfile_call(struct process *p, uint64_t socket, uint64_t file, ui
     struct numbered_fd fd = space->numbered[socket];
     if (fd.kind != FD_TCP || (fd.flags & NUMBERED_NO_WRITE) || !kfile_regular(space->owner, file)) { return UOS_EBADF; }
     struct sendfile_input input = {space->owner, file, offset};
-    return tcp_write_from(proc_fd_owner(space, fd), fd.token, (size_t)bytes, sendfile_read, &input);
+    int64_t sent = tcp_write_from(proc_fd_owner(space, fd), fd.token, (size_t)bytes, sendfile_read, &input);
+    if (sent > 0) { network_worker_kick_all(); }
+    return sent;
 }
 
 static int64_t splice_tcp_read(void *context, void *buffer, size_t bytes)
@@ -113,6 +115,7 @@ static int64_t ring_splice(struct process *p, const struct uos_io_submission *op
     int64_t result;
     if (tcp) {
         result = tcp_write_from(owner, handle, bytes, splice_tcp_fill, (void *)packet.data);
+        if (result > 0) { network_worker_kick_all(); }
     } else {
         size_t count;
         enum fs_result status = kfile_pwrite(owner, handle, packet.data, bytes, op->offset, &count);

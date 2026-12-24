@@ -692,7 +692,9 @@ bool proc_reschedule(struct exception_frame *frame, bool timer, bool deadline)
     proc_refresh();
     if (proc_service_slice || !proc_foreground_live()) { goto kernel; }
     if ((proc_hashes_pending || proc_compute_pending()) && timer) { goto kernel; }
-    if (timer && network_worker_due()) {
+    /* A NIC interrupt kicks the network worker; serve it now rather than at
+     * the next timer tick. */
+    if ((timer || network_worker_kicked()) && network_worker_due()) {
         proc_network_checkpoint = true;
         goto kernel;
     }
@@ -1091,6 +1093,7 @@ static unsigned slice_socket_syscall(struct smp_user_slice *slice, struct except
                          : tcp_write(owner, fd.token, buffer, (size_t)bytes);
     }
     smp_lock_release(lock, cpu);
+    if (!reading && result > 0) { network_worker_kick_all(); }
     if (reading && result > 0) { slice_usercopy(address, buffer, (size_t)result, true); }
     ARCH_SYSCALL_RESULT(f) = (uint64_t)result;
     return udp ? LOCAL_UDP : LOCAL_TCP;

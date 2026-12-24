@@ -101,7 +101,9 @@ before it is enabled by default, and a Pi capture before it is called "works".
   multicore round ran on its own CPU and how often it was brokered.
   Threads on several CPUs also close and dup2 file descriptors under a
   per-process descriptor lock (task 529); the round boundary is the grace
-  period after which a closed file is released.
+  period after which a closed file is released. VirtIO-net completions
+  arrive by interrupt in QEMU and wake the network worker at once (task
+  530); the Pi's RP1 Ethernet driver still polls.
 
 ## Alternatives considered
 

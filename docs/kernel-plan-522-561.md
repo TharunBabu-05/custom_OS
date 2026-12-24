@@ -256,6 +256,23 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   threads come from two processes. Still open: sockets, pipes and other
   descriptor kinds, close-on-exec, and descriptor lookup through
   `include/rcu.h` once worker CPUs keep running across round boundaries.
+- **530 (2026-12-24): first part done on QEMU.** VirtIO-net receive
+  completions arrive by interrupt: the queue no longer suppresses device
+  interrupts, the handler (a new acknowledge-only IRQ binding that never
+  queues deferred work) acknowledges the device and kicks the network
+  worker, and the scheduler serves a kicked worker at once instead of at
+  the next 10 ms tick. Socket writes kick it too, so queued data leaves
+  immediately; that alone halved the polled round trip. The frozen RP1
+  Ethernet driver keeps polling, and `qnet irq off` keeps the old path.
+  `scripts/test-virtio-net-irq-qemu.py` measures both modes. Median 32-byte
+  TCP echo: 0.91 ms by IRQ, 19.7 ms polled. One 256 KiB echo stream: 450
+  against 257 KiB/s. Four streams on four CPUs at once: 589 against
+  435 KiB/s in total (TCP now allows four listeners, one per connection
+  slot). TCP, UDP, DNS, TLS and network service suites pass, except the known
+  SSH.ELF package size failure. Still open: accept and close on any CPU and
+  a lock per protocol table; packet processing still runs on the boot CPU
+  between rounds, with the existing hashed per-socket locks for worker
+  reads and writes.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

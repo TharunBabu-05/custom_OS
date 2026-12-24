@@ -154,11 +154,11 @@ real router is still untested.
 
 | Feature | Behavior |
 | --- | --- |
-| Listen and accept | `uos_tcp_listen(port)` (syscall 102) opens one of two listening ports. A SYN for that port starts a passive open with a hashed initial sequence number; a repeated SYN resends a lost SYN-ACK. The handshake ACK may carry data. `uos_tcp_accept(listener)` (syscall 103) returns a connected handle or `UOS_EAGAIN`, and the listener reports `UOS_EVENT_READ` through event waits while a connection is ready. Each listener holds at most two connections that have not been accepted. Closing it closes those, and connections that were already accepted stay open. `uos_socket_info` reports `UOS_SOCKET_LISTENING`. |
+| Listen and accept | `uos_tcp_listen(port)` (syscall 102) opens one of four listening ports. A SYN for that port starts a passive open with a hashed initial sequence number; a repeated SYN resends a lost SYN-ACK. The handshake ACK may carry data. `uos_tcp_accept(listener)` (syscall 103) returns a connected handle or `UOS_EAGAIN`, and the listener reports `UOS_EVENT_READ` through event waits while a connection is ready. Each listener holds at most two connections that have not been accepted. Closing it closes those, and connections that were already accepted stay open. `uos_socket_info` reports `UOS_SOCKET_LISTENING`. |
 | Send window | Each connection queues up to 4 KiB. Its send budget follows the smaller of the advertised receive window and congestion window. One timer covers the oldest outstanding segment. Three duplicate acknowledgements trigger fast retransmission, and a timeout reduces the congestion window to one MSS. |
 | Default route | `tcp_set_gateway` and `udp_set_gateway` accept an on-link IPv4 router. Off-link peers resolve the router's MAC with ARP and keep their own IP address in each packet. Wired and Wi-Fi DHCP sessions install the leased router automatically. Without a router, off-link peers still return `UOS_EHOSTUNREACH`. |
 
-Capacity: four connections in total, three per process, and two listeners.
+Capacity: four connections in total, three per process, and four listeners.
 
 Passive opens validate peer ports before claiming a connection slot.
 When the peer sends FIN first, the slot can be reused after OurOS's FIN
@@ -194,7 +194,15 @@ established connections, and closed ones may stay in `time_wait` for up to
 
 ## Network services in QEMU
 
-Start the guest Ethernet session with `qnet up` at the monitor. Use
+Start the guest Ethernet session with `qnet up` at the monitor. Receive
+completions arrive by interrupt: the VirtIO-net IRQ handler acknowledges
+the device and makes the network worker due at once, a socket write does
+the same so queued data leaves without waiting, and the 10 ms poll stays
+for protocol timers. `qnet irq off` (while the link is down) selects the
+polled path; `qnet` shows `irq=on|off irqs=N`.
+`scripts/test-virtio-net-irq-qemu.py` compares the two: a 32-byte echo
+takes about 0.9 ms instead of about 20 ms, and four echo streams on four
+CPUs run together (task 530). Use
 `tcpcc newreno` or `tcpcc cubic` before opening sockets to choose their
 congestion controller. NewReno is the boot default. Both modes negotiate
 SACK and window scaling and use the same bounded loss-recovery path.
