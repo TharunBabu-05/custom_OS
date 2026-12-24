@@ -4,3 +4,6 @@
 
 # chore(repo): format C sources with clang-format (tokens unchanged)
 4a3e39eb9ce92b56fb9704c607db6137e2210041
+
+# style(tests): format the console TX ring host test
+3f09f9775dcd3e5dc401343ed81869d3c1496e76
