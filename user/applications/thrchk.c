@@ -216,6 +216,40 @@ static int mutexes(void)
     return 0;
 }
 
+static int counted(void *argument)
+{
+    ++*(volatile unsigned *)argument;
+    return 0;
+}
+
+/* thrchk churn [N]: create and join N threads one after another (default
+ * 1,000), so the kernel can be checked for leaked stacks and pages. */
+static int churn(void)
+{
+    unsigned cycles = 1000, done = 0;
+    char count[12];
+    if (uos_argc() > 2 && uos_arg(2, count, sizeof(count)) > 0) {
+        cycles = 0;
+        for (const char *c = count; *c >= '0' && *c <= '9'; ++c) { cycles = cycles * 10 + (unsigned)(*c - '0'); }
+    }
+    for (unsigned i = 0; i < cycles; ++i) {
+        int64_t tid = uos_thread_create(counted, (void *)&done, 0);
+        CHECK(tid > 0 && uos_thread_join((uint64_t)tid) == 0);
+    }
+    CHECK(done == cycles);
+    char text[12];
+    unsigned at = sizeof(text) - 1;
+    text[at] = 0;
+    do {
+        text[--at] = (char)('0' + cycles % 10);
+        cycles /= 10;
+    } while (cycles);
+    uos_puts("PASS: thread create and exit cycles=");
+    uos_puts(text + at);
+    uos_puts("\n");
+    return 0;
+}
+
 int app_main(void)
 {
     CHECK(thread_pointer() == 0 && uos_gettid() == uos_getpid());
@@ -224,6 +258,7 @@ int app_main(void)
         if (mode[0] == 'd') { return descriptors(); }
         if (mode[0] == 'r') { return ring_lifetime(); }
         if (mode[0] == 'm') { return mutexes(); }
+        if (mode[0] == 'c') { return churn(); }
     }
     int64_t map = uos_mmap(0, PAGE, RW, ANON, 0, 0);
     CHECK(map > 0);

@@ -109,3 +109,22 @@ cases. The same suites build natively in `tests/ktest_host.c`
 the boot CPU and then with all four CPUs online. A new case goes into one of
 the suite files (or a new one listed in `kernel/ktest/runner.c`) and must
 restore whatever state it changes.
+
+## Per-thread kernel stacks
+
+With `OUROS_THREAD_KERNEL_STACKS` (the default for the QEMU virt and
+handoff-test kernels; `scripts/build.ps1 -ThreadKernelStacks on|off|auto`),
+each EL0 thread takes its exceptions on its own 64 KiB kernel stack. The
+stacks live in the top 64 MiB of the kernel heap arena, each in the upper
+half of a 128 KiB slot whose lower half is never mapped. The EL1 synchronous
+vector checks the stack pointer before it stores the frame: a pointer in a
+slot's lower half means the stack overflowed, and the CPU moves to a per-CPU
+emergency stack and prints `FATAL: kernel stack overflow` with the stack
+range, PC, fault address and the owning process, then halts.
+
+`kstackinfo` prints the live, peak, allocated and freed counts and the
+deepest use seen when a stack was released (each stack is painted when it
+is mapped). The diagnostic kernel's `kstacktest` runs a recursion on a
+fresh kernel stack, and `kstacktest overflow` deliberately overflows one.
+`scripts/test-kernel-stacks-qemu.py` covers 1,000 thread create and exit
+cycles, four-CPU system calls and the overflow report.

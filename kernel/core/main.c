@@ -1095,7 +1095,7 @@ static void command(const char *line)
     if (system_power_command(line, board.name, firmware_dtb)) { return; }
     if (framebuffer_command(line)) { return; }
     if (page_monitor_command(line) || heap_command(line)) { return; }
-    if (ktest_command(line)) { return; }
+    if (ktest_command(line) || arch_kernel_stack_command(line)) { return; }
     if (filesystem_command(line)) { return; }
     if (storage_command(line)) { return; }
     if (installer_command(line, firmware_dtb)) { return; }
@@ -1131,7 +1131,7 @@ static void command(const char *line)
         console_write("crash on | crash off | crashsave | crashinfo (persisted fault summary)\n");
         console_write("uartirq on | off | status | cpu 0xAFFINITY (direct PL011 receive route)\n");
         console_write("cpulist cpustate cpuidle cacheinfo atomictest\n");
-        console_write("ktest [memory|scheduler|vfs] (in-kernel unit tests)\n");
+        console_write("ktest [memory|scheduler|vfs] (in-kernel unit tests) | kstackinfo | kstacktest [overflow]\n");
         console_write("attestinfo | auditinfo | keyload NAME [PATH]\n");
         console_write("smpstart|smppark|smpfault [0xAFFINITY]  smpinfo smptest smpstop\n");
         console_write("smpsubmit [rounds]  smpwait smpcancel\n");

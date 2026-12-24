@@ -179,6 +179,15 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   [`scripts/check-arch-interface.py`](../scripts/check-arch-interface.py)
   builds and links the core against a stub architecture. Details are in
   [ADR 0007](adr/0007-portable-kernel.md#progress).
+- **523 (2026-12-24): done on QEMU; Pi 5 capture pending.** Every EL0 thread
+  takes its exceptions on its own 64 KiB kernel stack in the top 64 MiB of
+  the kernel heap arena, with an unmapped 64 KiB guard below it (the plan's
+  16 KiB needs the 3-4 KiB stack frames of the spawn and exec paths shrunk
+  first); see
+  [debugging](debugging.md#per-thread-kernel-stacks). The virt and
+  handoff-test builds enable it; the Pi 5 and Zero 2 W images keep the
+  per-CPU stack (`build.ps1 -ThreadKernelStacks on` selects it) until a
+  capture exists.
 - **561, first part (2026-12-24).** The in-kernel test runner:
   `ktest [SUITE]` runs suites from `kernel/ktest` (allocators, scheduler
   queues, RAMFS) in the kernel and natively on the host; see
