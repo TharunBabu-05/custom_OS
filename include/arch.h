@@ -110,6 +110,7 @@ struct arch_fault {
  *     arch_enter_user process_arch_return task_context_switch
  *   Per-thread kernel stacks (arch.h): arch_kernel_stack_alloc
  *     arch_kernel_stack_free arch_kernel_stack_select arch_kernel_stack_stats
+ *   Kernel waits (arch.h): arch_kernel_park arch_kernel_resume
  *   Hardware debug (arch.h): arch_debug_program arch_debug_watch_available
  *   FP/SIMD state (fpsimd.h): fp_save fp_load fp_zero fp_access
  *   Interrupts and timer (irq.h, cpu.h): irq_save irq_restore
@@ -135,13 +136,19 @@ void arch_enter_user(
  * waits until the CPU runs elsewhere. select names the stack of the thread
  * the next return to user mode resumes on this CPU. */
 struct arch_kernel_stack_stats {
-    uint64_t allocated, freed, deepest;
+    uint64_t allocated, freed, deepest, parked, resumed;
     unsigned live, peak, deferred, failures;
 };
 bool arch_kernel_stack_alloc(uint64_t *top);
 void arch_kernel_stack_free(uint64_t top);
 void arch_kernel_stack_select(uint64_t top);
 struct arch_kernel_stack_stats arch_kernel_stack_stats(void);
+
+/* A kernel path on a thread's kernel stack waits: park saves its context
+ * in save and returns to this CPU's kernel loop; it returns when the loop
+ * later calls resume with the same context. */
+void arch_kernel_park(struct task_context *save);
+void arch_kernel_resume(const struct task_context *context);
 
 /* Program single-step and the one EL0 store watchpoint for the process that
  * is about to run. step and watch are the wanted state; 0 turns them off. */

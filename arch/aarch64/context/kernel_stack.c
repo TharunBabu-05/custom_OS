@@ -40,6 +40,8 @@ extern void process_arch_enter(
     const struct exception_frame *frame, uint64_t stack, uint64_t thread_pointer, uint64_t kernel_stack,
     uint64_t *resume);
 extern unsigned char process_arch_return[];
+extern void process_arch_park(struct task_context *save, uint64_t resume_sp);
+extern void process_arch_resume(const struct task_context *context, uint64_t *resume);
 
 _Alignas(16) unsigned char arch_emergency_stacks[SMP_LOCK_SLOTS][EMERGENCY_BYTES];
 static uint64_t used_slots[KSTACK_SLOTS / 64];
@@ -181,6 +183,23 @@ void arch_enter_user(const struct exception_frame *frame, uint64_t stack, uint64
     irq_restore(flags);
 }
 
+void arch_kernel_park(struct task_context *save)
+{
+    unsigned cpu = smp_current_slot();
+    ++stats.parked;
+    process_arch_park(save, resume_sp[cpu]);
+}
+
+void arch_kernel_resume(const struct task_context *context)
+{
+    unsigned cpu = smp_current_slot();
+    ++stats.resumed;
+    process_arch_resume(context, &resume_sp[cpu]);
+    uint64_t flags = irq_save();
+    release_deferred(smp_current_slot());
+    irq_restore(flags);
+}
+
 struct exception_frame *arch_exception_return(struct exception_frame *f)
 {
     unsigned cpu = smp_current_slot();
@@ -284,6 +303,10 @@ bool arch_kernel_stack_command(const char *line)
         console_u64(s.failures);
         console_write(" deepest=");
         console_u64(s.deepest);
+        console_write(" parked=");
+        console_u64(s.parked);
+        console_write(" resumed=");
+        console_u64(s.resumed);
         console_write("\n");
         return true;
     }

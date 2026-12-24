@@ -69,6 +69,8 @@ bool arch_kernel_stack_alloc(uint64_t *top)
 void arch_kernel_stack_free(uint64_t top) { (void)top; }
 void arch_kernel_stack_select(uint64_t top) { (void)top; }
 struct arch_kernel_stack_stats arch_kernel_stack_stats(void) { return (struct arch_kernel_stack_stats){0}; }
+void arch_kernel_park(struct task_context *save) { (void)save; }
+void arch_kernel_resume(const struct task_context *context) { (void)context; }
 unsigned char process_arch_return[4];
 void task_context_switch(struct task_context *old, const struct task_context *next)
 {

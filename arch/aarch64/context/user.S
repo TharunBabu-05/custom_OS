@@ -50,6 +50,50 @@ process_arch_return:
     ret
 .size process_arch_enter, .-process_arch_enter
 
+/* void process_arch_park(struct task_context *save, uint64_t resume_sp):
+ * save the callee-saved registers, LR and SP of a kernel path that waits,
+ * then return to the kernel loop exactly as process_arch_return does. */
+.global process_arch_park
+.type process_arch_park, %function
+process_arch_park:
+    stp x19, x20, [x0, #0]
+    stp x21, x22, [x0, #16]
+    stp x23, x24, [x0, #32]
+    stp x25, x26, [x0, #48]
+    stp x27, x28, [x0, #64]
+    stp x29, x30, [x0, #80]
+    mov x2, sp
+    str x2, [x0, #96]
+    mov sp, x1
+    b process_arch_return
+.size process_arch_park, .-process_arch_park
+
+/* void process_arch_resume(const struct task_context *context, uint64_t *resume):
+ * from the kernel loop, save its callee-saved registers like
+ * process_arch_enter, record its SP and continue the parked path, which
+ * returns from process_arch_park. */
+.global process_arch_resume
+.type process_arch_resume, %function
+process_arch_resume:
+    stp x19, x20, [sp, #-96]!
+    stp x21, x22, [sp, #16]
+    stp x23, x24, [sp, #32]
+    stp x25, x26, [sp, #48]
+    stp x27, x28, [sp, #64]
+    stp x29, x30, [sp, #80]
+    mov x2, sp
+    str x2, [x1]
+    ldp x19, x20, [x0, #0]
+    ldp x21, x22, [x0, #16]
+    ldp x23, x24, [x0, #32]
+    ldp x25, x26, [x0, #48]
+    ldp x27, x28, [x0, #64]
+    ldp x29, x30, [x0, #80]
+    ldr x2, [x0, #96]
+    mov sp, x2
+    ret
+.size process_arch_resume, .-process_arch_resume
+
 /* uint64_t arch_call_on_stack(top, fn, argument): self-test helper that
  * runs fn(argument) on a kernel stack and returns its result. */
 .global arch_call_on_stack

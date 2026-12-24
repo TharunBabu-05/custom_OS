@@ -98,6 +98,11 @@ static void dispatch(struct exception_frame *f)
     irq_fatal_stop();
     exception_frame_fatal(f);
 }
+void exception_dispatch_handoff(bool dispatch)
+{
+    if (!smp_current_worker()) { dispatching = dispatch; }
+}
+
 struct exception_frame *exception_dispatch(struct exception_frame *f)
 {
     if (f && f->vector == 8 && ((f->esr >> 26) & 63) == 0x15 &&

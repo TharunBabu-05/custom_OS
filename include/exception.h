@@ -8,6 +8,9 @@
 struct exception_frame *exception_dispatch(struct exception_frame *);
 struct exception_frame *arch_exception_return(struct exception_frame *);
 bool arch_kernel_stack_command(const char *line);
+/* A handler that parks in a kernel wait gives up the boot CPU's dispatch
+ * slot (false) and takes it back when it resumes (true). */
+void exception_dispatch_handoff(bool dispatch);
 void exception_frame_fatal(const struct exception_frame *);
 bool exception_command(const char *);
 const char *exception_class(uint64_t esr);
