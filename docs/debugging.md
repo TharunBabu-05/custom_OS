@@ -145,3 +145,13 @@ a full ring had to wait, and the ring's peak and current depth.
 `uarttx throttle N` lets only N bytes per tick into the FIFO, which is how
 `scripts/test-console-tx-qemu.py` simulates a slow serial line in QEMU;
 `tests/pl011_tx_host.c` checks the ring against a simulated FIFO.
+
+## Kernel compute jobs
+
+`computeinfo` reports the long kernel computations that ran as preemptible
+compute jobs while their callers waited (task 526): how many completed, in
+how many steps (each step ends at a timer tick or at completion), how many
+ran inline because no kernel wait was possible (multicore slices, services,
+no timer), and whether one is running. `scripts/test-kernel-compute-qemu.py`
+runs SECCHK keyring and checks the counts and the `UOS_SYS_KEYCTL` blocking
+time in `kernellatency`.

@@ -148,27 +148,60 @@ int64_t keyring_add(struct key_identity who, const struct uos_key_spec *spec, bo
     return (int64_t)slot->id;
 }
 
-int64_t keyring_public(struct key_identity who, uint64_t id, unsigned char out[64])
+int64_t keyring_prepare(struct key_identity who, uint64_t id, const unsigned char hash[32], struct keyring_job *job)
 {
     const struct key *key = lookup(who, id);
     if (!key || key->type != UOS_KEY_P256) { return UOS_ENOENT; }
-    p256_generator(out);
-    return p256_multiply(key->secret, out, out) ? 0 : UOS_ERROR;
+    *job = (struct keyring_job){.sign = hash != NULL};
+    if (hash) {
+        if (!random_key(job->nonce, true)) {
+            ++entropy_denied;
+            crypto_wipe(job, sizeof(*job));
+            return UOS_EAGAIN;
+        }
+        for (unsigned i = 0; i < 32; ++i) { job->hash[i] = hash[i]; }
+    }
+    for (unsigned i = 0; i < 32; ++i) { job->secret[i] = key->secret[i]; }
+    return 0;
+}
+
+void keyring_run(void *argument)
+{
+    struct keyring_job *job = argument;
+    if (job->sign) {
+        job->bytes = ecdsa_p256_sign(job->secret, job->nonce, job->hash, job->output);
+        job->ok = job->bytes != 0;
+    } else {
+        p256_generator(job->output);
+        job->ok = p256_multiply(job->secret, job->output, job->output);
+        job->bytes = job->ok ? 64 : 0;
+    }
+    crypto_wipe(job->secret, sizeof(job->secret));
+    crypto_wipe(job->nonce, sizeof(job->nonce));
+}
+
+int64_t keyring_public(struct key_identity who, uint64_t id, unsigned char out[64])
+{
+    struct keyring_job job;
+    int64_t result = keyring_prepare(who, id, NULL, &job);
+    if (result) { return result; }
+    keyring_run(&job);
+    for (unsigned i = 0; i < 64; ++i) { out[i] = job.output[i]; }
+    result = job.ok ? 0 : UOS_ERROR;
+    crypto_wipe(&job, sizeof(job));
+    return result;
 }
 
 int64_t keyring_sign(struct key_identity who, uint64_t id, const unsigned char hash[32], unsigned char der[72])
 {
-    const struct key *key = lookup(who, id);
-    if (!key || key->type != UOS_KEY_P256) { return UOS_ENOENT; }
-    unsigned char nonce[32];
-    size_t bytes = 0;
-    if (random_key(nonce, true)) {
-        bytes = ecdsa_p256_sign(key->secret, nonce, hash, der);
-    } else {
-        ++entropy_denied;
-    }
-    crypto_wipe(nonce, sizeof(nonce));
-    return bytes ? (int64_t)bytes : UOS_EAGAIN;
+    struct keyring_job job;
+    int64_t result = keyring_prepare(who, id, hash, &job);
+    if (result) { return result; }
+    keyring_run(&job);
+    for (unsigned i = 0; i < job.bytes; ++i) { der[i] = job.output[i]; }
+    result = job.ok ? (int64_t)job.bytes : UOS_EAGAIN;
+    crypto_wipe(&job, sizeof(job));
+    return result;
 }
 
 int64_t keyring_mac(struct key_identity who, uint64_t id, const void *message, size_t bytes, unsigned char out[32])

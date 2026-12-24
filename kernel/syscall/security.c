@@ -176,7 +176,13 @@ static int64_t attest_call(struct process *p, uint64_t op, uint64_t argument, ui
     return UOS_ERROR;
 }
 
-static int64_t keyctl_call(struct process *p, const struct exception_frame *f)
+/* P-256 runs as preemptible kernel work while the caller waits (task 526). */
+static void key_compute(struct process *p, struct exception_frame *f, struct keyring_job *job)
+{
+    if (!proc_compute(p, f, keyring_run, job, sizeof(*job))) { keyring_run(job); }
+}
+
+static int64_t keyctl_call(struct process *p, struct exception_frame *f)
 {
     struct key_identity who = {
         .owner = p->owner,
@@ -207,10 +213,16 @@ static int64_t keyctl_call(struct process *p, const struct exception_frame *f)
     if (op == UOS_KEY_REVOKE) { return keyring_revoke(who, id); }
     unsigned char reply[72];
     int64_t result;
+    struct keyring_job job;
     if (op == UOS_KEY_PUBLIC) {
         if (!proc_user_range(p, input, 64, true)) { return UOS_EFAULT; }
-        result = keyring_public(who, id, reply);
-        if (!result) { proc_user_copy(p, input, reply, 64, true); }
+        result = keyring_prepare(who, id, NULL, &job);
+        if (!result) {
+            key_compute(p, f, &job);
+            result = job.ok ? 0 : UOS_ERROR;
+            if (!result) { proc_user_copy(p, input, job.output, 64, true); }
+        }
+        crypto_wipe(&job, sizeof(job));
     } else if (op == UOS_KEY_SIGN) {
         unsigned char hash[32];
         if (!proc_user_range(p, input, sizeof(hash), false) || !proc_user_range(p, output, sizeof(reply), true)) {
@@ -218,8 +230,13 @@ static int64_t keyctl_call(struct process *p, const struct exception_frame *f)
         }
         proc_user_copy(p, input, hash, sizeof(hash), false);
         if (proc_entropy_dtb) { (void)platform_rng_prepare(proc_entropy_dtb); }
-        result = keyring_sign(who, id, hash, reply);
-        if (result > 0) { proc_user_copy(p, output, reply, (size_t)result, true); }
+        result = keyring_prepare(who, id, hash, &job);
+        if (!result) {
+            key_compute(p, f, &job);
+            result = job.ok ? (int64_t)job.bytes : UOS_EAGAIN;
+            if (result > 0) { proc_user_copy(p, output, job.output, (size_t)result, true); }
+        }
+        crypto_wipe(&job, sizeof(job));
     } else if (op == UOS_KEY_MAC) {
         unsigned char message[UOS_KEY_MESSAGE_MAX];
         uint64_t proc_length = ARCH_SYSCALL_ARG(f, 4);

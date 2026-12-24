@@ -209,6 +209,13 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   never-full FIFO behave like a slow line for testing. The Pi images keep
   the polled path (`build.ps1 -ConsoleTxRing on` selects the ring) until a
   capture shows it on the Pi 5.
+- **526 (2026-12-24): partly done.** Long kernel work can run as a preemptible
+  compute job while the caller waits inside the kernel (`proc_compute()` in
+  `kernel/process/compute.c`, on the EL1 compute task that file hashes
+  already use). Keyring P-256 signing and public-key derivation use it, and
+  the warm latency budget dropped from 5 ms to 2 ms. Still open: the per-CPU
+  preemption count with IRQs enabled in kernel code, and exec signature,
+  package verification and OurFS v7 scrub and repair as compute jobs.
 - **561, first part (2026-12-24).** The in-kernel test runner:
   `ktest [SUITE]` runs suites from `kernel/ktest` (allocators, scheduler
   queues, RAMFS) in the kernel and natively on the host; see

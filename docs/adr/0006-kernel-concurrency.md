@@ -80,6 +80,20 @@ before it is enabled by default, and a Pi capture before it is called "works".
   the PL011 in interrupt mode, so a transmit design that relies on UART
   interrupts cannot be verified until the hardware freeze is lifted.
 
+- **Stage 2 (2026-12-24): partly done** (kernel plan tasks 523-526). Every EL0
+  thread has its own kernel stack, so a system call can wait inside the
+  kernel on the boot CPU (task 524). Console output that finds the PL011
+  FIFO full waits in a transmit ring drained by the timer tick instead of
+  busy-waiting with IRQs masked (task 525; QEMU builds, the Pi images keep
+  the polled path until a capture). Keyring P-256 signing and public-key
+  derivation run as preemptible kernel compute jobs while the caller waits
+  (task 526, `kernel/process/compute.c`): in QEMU each operation spans about
+  ten 10 ms timer slices, and `scripts/test-kernel-compute-qemu.py` checks
+  that `UOS_SYS_KEYCTL` no longer blocks the kernel for 2 ms. The warm
+  latency budget dropped from 5 ms to 2 ms. Still open: exec signature and
+  package verification and OurFS v7 scrub and repair as compute jobs, and a
+  preemptible kernel with IRQs enabled outside spinlocks.
+
 ## Alternatives considered
 
 - **Rewrite as a fully preemptible SMP kernel in one step:** rejected. It

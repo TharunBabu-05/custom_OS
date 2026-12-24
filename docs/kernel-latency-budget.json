@@ -1,6 +1,6 @@
 {
-  "note": "Budget for the warm pass of scripts/test-kernel-latency-qemu.py (ADR 0006). The workload runs twice in one boot because QEMU adds milliseconds the first time it translates each kernel code path; the first pass is reported only. Measured 2026-12-23 on QEMU cortex-a76 x4 (handoff-test kernel), four warm passes: about 13950 exceptions each, mean 3-6 us, worst 290-694 us (svc1 WRITE or svc111 FORK), none at 1 ms or more. Cold passes ranged from 2.8 to 6.8 ms. QEMU does not model the UART's transmit FIFO, so console output costs far more on hardware than here (see the ADR). Lower these limits as blocking is cut; never raise them to hide a regression.",
+  "note": "Budget for the warm pass of scripts/test-kernel-latency-qemu.py (ADR 0006). The workload runs twice in one boot because QEMU adds milliseconds the first time it translates each kernel code path; the first pass is reported only. Measured 2026-12-23 on QEMU cortex-a76 x4 (handoff-test kernel), four warm passes: about 13950 exceptions each, mean 3-6 us, worst 290-694 us (svc1 WRITE or svc111 FORK), none at 1 ms or more. Cold passes ranged from 2.8 to 6.8 ms. QEMU does not model the UART's transmit FIFO, so console output costs far more on hardware than here (see the ADR). Lower these limits as blocking is cut; never raise them to hide a regression. Lowered to 2 ms on 2026-12-24 (kernel plan task 526): nine warm passes that day, with per-thread kernel stacks, kernel waits and P-256 keyring work moved to preemptible compute jobs, peaked at 203-457 us.",
   "min_samples": 10000,
-  "max_us": 5000,
+  "max_us": 2000,
   "max_over_10ms": 0
 }
