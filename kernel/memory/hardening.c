@@ -62,16 +62,23 @@ unsigned hardening_weak_guards(void)
     return count;
 }
 
-static void failure(const char *message, uintptr_t address) __attribute__((noreturn));
-static void failure(const char *message, uintptr_t address)
+static void failure_at(const char *message, uintptr_t address, uintptr_t pc) __attribute__((noreturn));
+static void failure_at(const char *message, uintptr_t address, uintptr_t pc)
 {
     irq_fatal_stop();
     console_write(message);
     console_hex(address);
+    if (pc) {
+        console_write(" pc=");
+        console_hex(pc);
+    }
     console_write("\n");
     cpu_halt();
     for (;;) {}
 }
+
+static void failure(const char *message, uintptr_t address) __attribute__((noreturn));
+static void failure(const char *message, uintptr_t address) { failure_at(message, address, 0); }
 
 void __stack_chk_fail(void);
 void __stack_chk_fail(void)
@@ -87,7 +94,8 @@ void hardening_shadow(uintptr_t base, unsigned pages, size_t accessible)
     }
 }
 
-void hardening_check(const void *p, size_t bytes, bool write)
+/* pc is the instrumented access that called the ASAN hook, for the report. */
+static void check_at(const void *p, size_t bytes, bool write, uintptr_t pc)
 {
     uintptr_t address = (uintptr_t)p;
     if (!bytes || address < MMU_HEAP_BASE || address - MMU_HEAP_BASE >= MMU_HEAP_SIZE) { return; }
@@ -96,23 +104,30 @@ void hardening_check(const void *p, size_t bytes, bool write)
         size_t count = PAGE_SIZE - offset;
         if (count > bytes) { count = bytes; }
         if (index >= MMU_HEAP_SIZE / PAGE_SIZE || offset + count > __atomic_load_n(&shadow[index], __ATOMIC_ACQUIRE)) {
-            failure(write ? "KASAN-lite: poisoned write at " : "KASAN-lite: poisoned read at ", address);
+            failure_at(write ? "KASAN-lite: poisoned write at " : "KASAN-lite: poisoned read at ", address, pc);
         }
         address += count;
         bytes -= count;
     }
 }
 
+void hardening_check(const void *p, size_t bytes, bool write)
+{ check_at(p, bytes, write, (uintptr_t)__builtin_return_address(0)); }
+
 #define ASAN_CALLBACKS(size) \
-    void __asan_load##size##_noabort(uintptr_t p) { hardening_check((void *)p, size, false); } \
-    void __asan_store##size##_noabort(uintptr_t p) { hardening_check((void *)p, size, true); }
+    void __asan_load##size##_noabort(uintptr_t p) \
+    { check_at((void *)p, size, false, (uintptr_t)__builtin_return_address(0)); } \
+    void __asan_store##size##_noabort(uintptr_t p) \
+    { check_at((void *)p, size, true, (uintptr_t)__builtin_return_address(0)); }
 ASAN_CALLBACKS(1)
 ASAN_CALLBACKS(2)
 ASAN_CALLBACKS(4)
 ASAN_CALLBACKS(8)
 ASAN_CALLBACKS(16)
-void __asan_loadN_noabort(uintptr_t p, size_t bytes) { hardening_check((void *)p, bytes, false); }
-void __asan_storeN_noabort(uintptr_t p, size_t bytes) { hardening_check((void *)p, bytes, true); }
+void __asan_loadN_noabort(uintptr_t p, size_t bytes)
+{ check_at((void *)p, bytes, false, (uintptr_t)__builtin_return_address(0)); }
+void __asan_storeN_noabort(uintptr_t p, size_t bytes)
+{ check_at((void *)p, bytes, true, (uintptr_t)__builtin_return_address(0)); }
 void __asan_handle_no_return(void);
 void __asan_handle_no_return(void) {} /* Stack shadow is disabled. */
 
