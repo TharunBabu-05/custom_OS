@@ -7,3 +7,6 @@
 
 # style(tests): format the console TX ring host test
 3f09f9775dcd3e5dc401343ed81869d3c1496e76
+
+# style(tests): format the v7 crash-consistency harness
+c7872ff0f57c53a465c30f893c34a4edff238429
