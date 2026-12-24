@@ -133,7 +133,7 @@ bool task_compute_step(void (*run)(void *), void *argument, uint64_t flags)
 #ifdef OUROS_DEBUG_MEMORY
         task_seed_guard(&contexts[0]);
 #endif
-        contexts[0].x[11] = (uintptr_t)compute_entry;
+        arch_task_context_entry(&contexts[0], (uintptr_t)compute_entry);
         compute_flags = flags;
         compute_run = run;
         compute_argument = argument;
@@ -576,7 +576,7 @@ static void run_test(bool files, bool preempt)
         unsigned id;
         if (task_add(&queue, &id) != TASK_OK || id != i) { broken(); }
         contexts[i].sp = top(i);
-        contexts[i].x[11] = (uintptr_t)entry;
+        arch_task_context_entry(&contexts[i], (uintptr_t)entry);
     }
 #ifdef OUROS_DEBUG_MEMORY
     for (unsigned i = 0; i < 3; ++i) { task_seed_guard(&contexts[i]); }

@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include "arch.h"
 enum { TASK_LIMIT = 4, TASK_STACK_BYTES = 16384, TASK_GUARD_BYTES = 4096, TASK_STACK_STRIDE = 20480 };
 enum { NETWORK_STACK_SLOT = TASK_LIMIT - 1, TASK_STACK_COUNT = TASK_LIMIT + 1 };
 enum task_status { TASK_UNUSED, TASK_READY, TASK_RUNNING, TASK_SLEEPING, TASK_MUTEX_WAIT, TASK_EXITED, TASK_CANCELLED };
@@ -29,19 +30,12 @@ enum task_result task_exit_policy(struct task_queue *, int exit_code);
 bool task_queue_done(const struct task_queue *);
 void task_cancel_all(struct task_queue *);
 const char *task_status_text(enum task_status);
-/* AAPCS64 procedure-call context: x19..x30 and SP. Context transfers only at
- * explicit calls, not at arbitrary interrupted instructions. SIMD disabled. */
-struct task_context {
-    uint64_t x[12], sp;
+/* struct task_context, the kernel context task_context_switch saves, is
+ * defined by the architecture (arch.h). */
 #ifdef OUROS_DEBUG_MEMORY
-    uint64_t guard_address, guard;
-#endif
-};
-_Static_assert(offsetof(struct task_context, sp) == 96, "context SP offset");
-#ifdef OUROS_DEBUG_MEMORY
-_Static_assert(offsetof(struct task_context, guard_address) == 104, "context guard pointer offset");
 void task_seed_guard(struct task_context *);
 #endif
+
 extern unsigned char task_stacks[TASK_STACK_COUNT][TASK_STACK_STRIDE];
 bool task_command(const char *);
 bool task_yield(void);

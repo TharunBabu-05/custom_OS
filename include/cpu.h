@@ -6,6 +6,8 @@ static inline unsigned long cpu_el(void)
 {
 #if defined(__riscv)
     return 1; /* This kernel runs in supervisor mode. */
+#elif defined(OUROS_ARCH_STUB)
+    return 1;
 #else
     unsigned long value;
     __asm__ volatile("mrs %0, CurrentEL" : "=r"(value));
@@ -14,7 +16,11 @@ static inline unsigned long cpu_el(void)
 }
 static inline void cpu_halt(void)
 {
-    for (;;) { __asm__ volatile("wfi"); }
+#if defined(OUROS_ARCH_STUB)
+    for (;;) {}
+#else
+    for (;;) { __asm__ volatile("wfi"); } /* AArch64 and RV64 */
+#endif
 }
 uint64_t timer_ticks(void);
 uint64_t timer_frequency(void);

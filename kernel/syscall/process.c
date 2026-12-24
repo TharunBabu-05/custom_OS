@@ -3,8 +3,9 @@
 
 static int64_t environment_call(struct process *p, struct exception_frame *f)
 {
-    uint64_t a = f->x[0], b = f->x[1], c = f->x[2], d = f->x[3];
-    unsigned call = (unsigned)f->x[8];
+    uint64_t a = ARCH_SYSCALL_ARG(f, 0), b = ARCH_SYSCALL_ARG(f, 1), c = ARCH_SYSCALL_ARG(f, 2),
+             d = ARCH_SYSCALL_ARG(f, 3);
+    unsigned call = (unsigned)ARCH_SYSCALL_NUMBER(f);
     if (call == UOS_SYS_ENV_ENTRY) {
         if (a >= APP_ENV_LIMIT) { return UOS_ERROR; }
         if (!proc_user_range(p, b, sizeof(struct app_env_entry), true)) { return UOS_EFAULT; }
@@ -53,7 +54,7 @@ static int64_t environment_call(struct process *p, struct exception_frame *f)
 
 static int64_t profile_call(struct process *p, struct exception_frame *f)
 {
-    uint64_t action = f->x[0], address = f->x[1], bytes = f->x[2];
+    uint64_t action = ARCH_SYSCALL_ARG(f, 0), address = ARCH_SYSCALL_ARG(f, 1), bytes = ARCH_SYSCALL_ARG(f, 2);
     if ((action != UOS_PROFILE_SAVE && action != UOS_PROFILE_LOAD) || !bytes || bytes >= RAMFS_PATH_MAX) {
         return UOS_ERROR;
     }
@@ -244,8 +245,8 @@ static int64_t group_call(struct process *p, uint64_t action, uint64_t address, 
 
 int64_t syscall_process(struct process *p, struct exception_frame *f)
 {
-    uint64_t a = f->x[0], b = f->x[1], c = f->x[2];
-    switch (f->x[8]) {
+    uint64_t a = ARCH_SYSCALL_ARG(f, 0), b = ARCH_SYSCALL_ARG(f, 1), c = ARCH_SYSCALL_ARG(f, 2);
+    switch (ARCH_SYSCALL_NUMBER(f)) {
         case UOS_SYS_PROCESSES:
         case UOS_SYS_CHILD_POLL:
         case UOS_SYS_CHILD_CANCEL:

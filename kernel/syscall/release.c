@@ -136,9 +136,9 @@ static int64_t release_call(struct process *p, uint64_t op, uint64_t req_addr, u
 
 int64_t syscall_release(struct process *p, struct exception_frame *f)
 {
-    uint64_t a = f->x[0], b = f->x[1], c = f->x[2];
-    switch (f->x[8]) {
-        case UOS_SYS_RELEASE: return release_call(p, a, b, c, f->x[3]);
+    uint64_t a = ARCH_SYSCALL_ARG(f, 0), b = ARCH_SYSCALL_ARG(f, 1), c = ARCH_SYSCALL_ARG(f, 2);
+    switch (ARCH_SYSCALL_NUMBER(f)) {
+        case UOS_SYS_RELEASE: return release_call(p, a, b, c, ARCH_SYSCALL_ARG(f, 3));
         default: return UOS_ERROR;
     }
 }

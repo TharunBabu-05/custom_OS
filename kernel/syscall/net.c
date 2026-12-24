@@ -15,7 +15,7 @@ static int64_t udp_read_to_user(struct process *p, uint64_t handle, uint64_t add
 void proc_udp_complete(struct process *p, int64_t result)
 {
     p->udp_handle = p->udp_address = p->udp_capacity = 0;
-    p->context.x[0] = (uint64_t)result;
+    ARCH_SYSCALL_RESULT(&p->context) = (uint64_t)result;
     deadline_remove(&p->wake);
     proc_set_status(p, READY);
 }
@@ -28,8 +28,9 @@ void proc_udp_wait_ready(struct process *p)
 
 static int64_t udp_call(struct process *p, struct exception_frame *f)
 {
-    uint64_t a = f->x[0], b = f->x[1], c = f->x[2], timeout = f->x[3];
-    if (f->x[8] == UOS_SYS_UDP_OPEN) {
+    uint64_t a = ARCH_SYSCALL_ARG(f, 0), b = ARCH_SYSCALL_ARG(f, 1), c = ARCH_SYSCALL_ARG(f, 2),
+             timeout = ARCH_SYSCALL_ARG(f, 3);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_UDP_OPEN) {
         if (p->namespaces.signed_sandbox) { return UOS_EACCES; }
         struct uos_udp_peer endpoint;
         if (!proc_user_range(p, a, sizeof(endpoint), false)) { return UOS_EFAULT; }
@@ -37,10 +38,10 @@ static int64_t udp_call(struct process *p, struct exception_frame *f)
         return b == UOS_UDP_DNS ? udp_open_dns(p->owner, &endpoint) : udp_open(p->owner, &endpoint);
     }
     if (proc_numbered_socket_token(p, a, true)) { return UOS_EBADF; }
-    if (f->x[8] == UOS_SYS_UDP_CLOSE) { return udp_close(p->owner, a); }
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_UDP_CLOSE) { return udp_close(p->owner, a); }
     if (c > udp_capacity(p->owner, a)) { return UOS_EMSGSIZE; }
     uint64_t hz = timer_frequency(), now = timer_ticks();
-    if (f->x[8] == UOS_SYS_UDP_SEND) {
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_UDP_SEND) {
         if (!proc_user_range(p, b, (size_t)c, false)) { return UOS_EFAULT; }
         unsigned char buffer[UDP_IPV6_BYTES];
         proc_user_copy(p, b, buffer, (size_t)c, false);
@@ -63,7 +64,8 @@ static int64_t udp_call(struct process *p, struct exception_frame *f)
 
 static int64_t tcp_call(struct process *p, struct exception_frame *f)
 {
-    uint64_t handle = f->x[0], address = f->x[1], bytes = f->x[2], call = f->x[8];
+    uint64_t handle = ARCH_SYSCALL_ARG(f, 0), address = ARCH_SYSCALL_ARG(f, 1), bytes = ARCH_SYSCALL_ARG(f, 2),
+             call = ARCH_SYSCALL_NUMBER(f);
     if (call != UOS_SYS_TCP_LISTEN && call != UOS_SYS_TCP_OPEN && proc_numbered_socket_token(p, handle, false)) {
         return UOS_EBADF;
     }
@@ -172,8 +174,8 @@ static int64_t capture_call(struct process *p, uint64_t op, uint64_t address, ui
 
 int64_t syscall_net(struct process *p, struct exception_frame *f)
 {
-    uint64_t a = f->x[0], b = f->x[1], c = f->x[2];
-    switch (f->x[8]) {
+    uint64_t a = ARCH_SYSCALL_ARG(f, 0), b = ARCH_SYSCALL_ARG(f, 1), c = ARCH_SYSCALL_ARG(f, 2);
+    switch (ARCH_SYSCALL_NUMBER(f)) {
         case UOS_SYS_CAPTURE: return capture_call(p, a, b, c);
         case UOS_SYS_IPV6_SOCKET: {
             if (p->namespaces.signed_sandbox) { return UOS_EACCES; }
@@ -196,14 +198,17 @@ int64_t syscall_net(struct process *p, struct exception_frame *f)
 #endif
         }
         case UOS_SYS_NET_STATS: return net_stats(p, a, b);
-        case UOS_SYS_FIREWALL: return p->namespaces.network ? UOS_EACCES : firewall_call(p, a, b, f->x[2]);
-        case UOS_SYS_SOCKET_INFO: return socket_info(p, a, b, c, f->x[3]);
+        case UOS_SYS_FIREWALL:
+            return p->namespaces.network ? UOS_EACCES : firewall_call(p, a, b, ARCH_SYSCALL_ARG(f, 2));
+        case UOS_SYS_SOCKET_INFO: return socket_info(p, a, b, c, ARCH_SYSCALL_ARG(f, 3));
         default: return UOS_ERROR;
     }
 }
 
 int64_t syscall_net_async(struct process *p, struct exception_frame *f)
 {
-    if (f->x[8] >= UOS_SYS_UDP_OPEN && f->x[8] <= UOS_SYS_UDP_CLOSE) { return udp_call(p, f); }
+    if (ARCH_SYSCALL_NUMBER(f) >= UOS_SYS_UDP_OPEN && ARCH_SYSCALL_NUMBER(f) <= UOS_SYS_UDP_CLOSE) {
+        return udp_call(p, f);
+    }
     return tcp_call(p, f);
 }

@@ -33,10 +33,13 @@ static void rooted_directory_entry(const char *name, bool dir, size_t bytes, voi
 
 static int64_t path_call(struct process *p, struct exception_frame *f)
 {
-    uint64_t a = f->x[0], b = f->x[1], out = f->x[8] == UOS_SYS_READDIR ? f->x[3] : f->x[2];
+    uint64_t a = ARCH_SYSCALL_ARG(f, 0), b = ARCH_SYSCALL_ARG(f, 1),
+             out = ARCH_SYSCALL_NUMBER(f) == UOS_SYS_READDIR ? ARCH_SYSCALL_ARG(f, 3) : ARCH_SYSCALL_ARG(f, 2);
     if (!b || b >= RAMFS_PATH_MAX) { return UOS_ERROR; }
     if (!proc_user_range(p, a, (size_t)b, false)) { return UOS_EFAULT; }
-    if (f->x[8] != UOS_SYS_CHDIR && !proc_user_range(p, out, sizeof(struct uos_entry), true)) { return UOS_EFAULT; }
+    if (ARCH_SYSCALL_NUMBER(f) != UOS_SYS_CHDIR && !proc_user_range(p, out, sizeof(struct uos_entry), true)) {
+        return UOS_EFAULT;
+    }
     char requested[RAMFS_PATH_MAX], absolute[RAMFS_PATH_MAX];
     bool dir;
     proc_user_copy(p, a, requested, (size_t)b, false);
@@ -46,13 +49,13 @@ static int64_t path_call(struct process *p, struct exception_frame *f)
     requested[b] = 0;
     const char *root = process_root(p);
     if (vfs_resolve_in(root, p->cwd, requested, absolute, &dir, true) != FS_OK) { return UOS_ERROR; }
-    if (f->x[8] == UOS_SYS_CHDIR) {
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CHDIR) {
         if (!dir) { return UOS_ERROR; }
         proc_copy(p->cwd, absolute, proc_length(absolute) + 1);
         return 0;
     }
     struct directory_query q = {0};
-    if (f->x[8] == UOS_SYS_STAT) {
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_STAT) {
         uint64_t bytes = 0;
         if (!dir && vfs_file_bytes(absolute, &bytes) != FS_OK) { return UOS_ERROR; }
         q.entry.bytes = bytes;
@@ -61,12 +64,12 @@ static int64_t path_call(struct process *p, struct exception_frame *f)
         _Static_assert((int)UOS_DIRECTORY_ENTRIES == (int)DATA_EXTENT_NODES, "extent directory bound");
         bool v7 = vfs_on_v7(absolute);
         if (!dir ||
-            f->x[2] > (v7 ? UOS_V7_DIRECTORY_ENTRIES
-                           : vfs_on_extents(absolute) ? UOS_DIRECTORY_ENTRIES
-                                                      : 1023)) {
+            ARCH_SYSCALL_ARG(f, 2) > (v7 ? UOS_V7_DIRECTORY_ENTRIES
+                                          : vfs_on_extents(absolute) ? UOS_DIRECTORY_ENTRIES
+                                                                     : 1023)) {
             return UOS_ERROR;
         }
-        q.wanted = f->x[2];
+        q.wanted = ARCH_SYSCALL_ARG(f, 2);
         bool root_listing = root && proc_length(root) == proc_length(absolute) && proc_ancestor(root, absolute);
         if (root_listing) { directory_entry("proc", true, 0, &q); }
         if (v7 && !root_listing) {
@@ -83,13 +86,14 @@ static int64_t path_call(struct process *p, struct exception_frame *f)
         if (!q.found) { return 0; }
     }
     proc_user_copy(p, out, &q.entry, sizeof(q.entry), true);
-    return f->x[8] == UOS_SYS_STAT ? 0 : 1;
+    return ARCH_SYSCALL_NUMBER(f) == UOS_SYS_STAT ? 0 : 1;
 }
 
 static int64_t file_operation(struct process *p, struct exception_frame *f)
 {
-    bool copying = f->x[8] == UOS_SYS_COPY, dir;
-    uint64_t a = f->x[0], b = f->x[1], c = f->x[2], d = f->x[3];
+    bool copying = ARCH_SYSCALL_NUMBER(f) == UOS_SYS_COPY, dir;
+    uint64_t a = ARCH_SYSCALL_ARG(f, 0), b = ARCH_SYSCALL_ARG(f, 1), c = ARCH_SYSCALL_ARG(f, 2),
+             d = ARCH_SYSCALL_ARG(f, 3);
     if (!b || b >= RAMFS_PATH_MAX || (copying && (!d || d >= RAMFS_PATH_MAX))) { return UOS_ERROR; }
     if (!proc_user_range(p, a, (size_t)b, false) || !proc_user_range(p, c, copying ? (size_t)d : 32, !copying)) {
         return UOS_EFAULT;
@@ -258,17 +262,18 @@ static int64_t pivot_root(struct process *p, const char *requested)
 
 static int64_t vfs_control(struct process *p, const struct exception_frame *f)
 {
-    uint64_t op = f->x[0], size = f->x[2], arg = f->x[3], bytes = f->x[4];
+    uint64_t op = ARCH_SYSCALL_ARG(f, 0), size = ARCH_SYSCALL_ARG(f, 2), arg = ARCH_SYSCALL_ARG(f, 3),
+             bytes = ARCH_SYSCALL_ARG(f, 4);
     if (op == UOS_VFS_UMASK) {
-        if (f->x[1] > 0777) { return UOS_ERROR; }
+        if (ARCH_SYSCALL_ARG(f, 1) > 0777) { return UOS_ERROR; }
         unsigned old = p->file_mask;
-        p->file_mask = (unsigned)f->x[1];
+        p->file_mask = (unsigned)ARCH_SYSCALL_ARG(f, 1);
         return old;
     }
     if (!size || size >= RAMFS_PATH_MAX) { return UOS_ERROR; }
-    if (!proc_user_range(p, f->x[1], (size_t)size, false)) { return UOS_EFAULT; }
+    if (!proc_user_range(p, ARCH_SYSCALL_ARG(f, 1), (size_t)size, false)) { return UOS_EFAULT; }
     char source[RAMFS_PATH_MAX], absolute[RAMFS_PATH_MAX];
-    proc_user_copy(p, f->x[1], source, (size_t)size, false);
+    proc_user_copy(p, ARCH_SYSCALL_ARG(f, 1), source, (size_t)size, false);
     source[size] = 0;
     for (size_t i = 0; i < size; ++i) {
         if (!source[i]) { return UOS_ERROR; }
@@ -362,11 +367,11 @@ static int64_t vfs_control(struct process *p, const struct exception_frame *f)
 
 int64_t syscall_file(struct process *p, struct exception_frame *f)
 {
-    uint64_t a = f->x[0], b = f->x[1], c = f->x[2];
+    uint64_t a = ARCH_SYSCALL_ARG(f, 0), b = ARCH_SYSCALL_ARG(f, 1), c = ARCH_SYSCALL_ARG(f, 2);
     unsigned char buffer[512];
     size_t count = 0;
     enum fs_result r;
-    switch (f->x[8]) {
+    switch (ARCH_SYSCALL_NUMBER(f)) {
         case UOS_SYS_STATFS: {
             if (!b || b >= RAMFS_PATH_MAX) { return UOS_ERROR; }
             if (!proc_user_range(p, c, sizeof(struct uos_fs_info), true) || !proc_user_range(p, a, (size_t)b, false)) {
@@ -388,12 +393,12 @@ int64_t syscall_file(struct process *p, struct exception_frame *f)
             proc_user_copy(p, c, &out, sizeof(out), true);
             return 0;
         }
-        case UOS_SYS_SENDFILE: return proc_sendfile_call(p, a, b, c, f->x[3]);
+        case UOS_SYS_SENDFILE: return proc_sendfile_call(p, a, b, c, ARCH_SYSCALL_ARG(f, 3));
         case UOS_SYS_IORING_SETUP:
-        case UOS_SYS_IORING_ENTER: return proc_ioring_call(p, a, f->x[8] == UOS_SYS_IORING_SETUP, b, c);
+        case UOS_SYS_IORING_ENTER: return proc_ioring_call(p, a, ARCH_SYSCALL_NUMBER(f) == UOS_SYS_IORING_SETUP, b, c);
         case UOS_SYS_RENAME:
         case UOS_SYS_PUBLISH: {
-            uint64_t d = f->x[3];
+            uint64_t d = ARCH_SYSCALL_ARG(f, 3);
             if (!b || b >= RAMFS_PATH_MAX || !d || d >= RAMFS_PATH_MAX) { return UOS_ERROR; }
             if (!proc_user_range(p, a, (size_t)b, false) || !proc_user_range(p, c, (size_t)d, false)) {
                 return UOS_EFAULT;
@@ -409,7 +414,7 @@ int64_t syscall_file(struct process *p, struct exception_frame *f)
             }
             from[b] = 0;
             to[d] = 0;
-            r = vfs_move_in(process_root(p), p->cwd, from, to, f->x[8] == UOS_SYS_PUBLISH);
+            r = vfs_move_in(process_root(p), p->cwd, from, to, ARCH_SYSCALL_NUMBER(f) == UOS_SYS_PUBLISH);
             switch (r) {
                 case FS_OK: return 0;
                 case FS_NOT_FOUND: return UOS_ENOENT;
@@ -436,7 +441,9 @@ int64_t syscall_file(struct process *p, struct exception_frame *f)
             }
             name[b] = 0;
             r = package_path(name, path);
-            return r == FS_OK ? proc_string_out(p, c, f->x[3], path) : r == FS_NOT_FOUND ? UOS_ENOENT : UOS_ERROR;
+            return r == FS_OK       ? proc_string_out(p, c, ARCH_SYSCALL_ARG(f, 3), path)
+                : r == FS_NOT_FOUND ? UOS_ENOENT
+                                    : UOS_ERROR;
         }
         case UOS_SYS_VFS_CONTROL: return vfs_control(p, f);
         case UOS_SYS_STAT:
@@ -445,12 +452,13 @@ int64_t syscall_file(struct process *p, struct exception_frame *f)
         case UOS_SYS_MKDIR:
         case UOS_SYS_REMOVE:
         case UOS_SYS_REPLACE: {
-            if (!b || b >= RAMFS_PATH_MAX || (f->x[8] == UOS_SYS_REMOVE && c > 1) ||
-                (f->x[8] == UOS_SYS_REPLACE && f->x[3] > VFS_BOOT_FILE_MAX)) {
+            if (!b || b >= RAMFS_PATH_MAX || (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_REMOVE && c > 1) ||
+                (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_REPLACE && ARCH_SYSCALL_ARG(f, 3) > VFS_BOOT_FILE_MAX)) {
                 return UOS_ERROR;
             }
             if (!proc_user_range(p, a, (size_t)b, false) ||
-                (f->x[8] == UOS_SYS_REPLACE && !proc_user_range(p, c, (size_t)f->x[3], false))) {
+                (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_REPLACE &&
+                 !proc_user_range(p, c, (size_t)ARCH_SYSCALL_ARG(f, 3), false))) {
                 return UOS_EFAULT;
             }
             char requested[RAMFS_PATH_MAX], absolute[RAMFS_PATH_MAX];
@@ -460,7 +468,7 @@ int64_t syscall_file(struct process *p, struct exception_frame *f)
                 if (!requested[i]) { return UOS_ERROR; }
             }
             requested[b] = 0;
-            if (f->x[8] == UOS_SYS_REMOVE) {
+            if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_REMOVE) {
                 r = vfs_resolve_in(process_root(p), p->cwd, requested, absolute, &dir, false);
                 if (r == FS_OK && c) {
                     if (proc_ancestor(absolute, filesystem_cwd())) { return UOS_ERROR; }
@@ -474,11 +482,11 @@ int64_t syscall_file(struct process *p, struct exception_frame *f)
             }
             r = vfs_prepare_in(process_root(p), p->cwd, requested, absolute);
             if (r != FS_OK) { return UOS_ERROR; }
-            if (f->x[8] == UOS_SYS_MKDIR) {
+            if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_MKDIR) {
                 r = vfs_mkdir(absolute);
                 return r == FS_OK ? 0 : proc_file_error(r, false);
             }
-            size_t bytes = (size_t)f->x[3];
+            size_t bytes = (size_t)ARCH_SYSCALL_ARG(f, 3);
             if (bytes > vfs_write_limit(absolute)) { return UOS_ERROR; }
             void *content = bytes <= sizeof(process_io.file) ? process_io.file : kvmalloc(bytes);
             if (!content) { return UOS_ENOMEM; }
@@ -529,10 +537,10 @@ int64_t syscall_file(struct process *p, struct exception_frame *f)
         }
         case UOS_SYS_READ:
         case UOS_SYS_PREAD: {
-            bool positioned = f->x[8] == UOS_SYS_PREAD;
+            bool positioned = ARCH_SYSCALL_NUMBER(f) == UOS_SYS_PREAD;
             if (c > sizeof(buffer)) { return UOS_ERROR; }
             if (!proc_user_range(p, b, (size_t)c, true)) { return UOS_EFAULT; }
-            r = positioned ? kfile_pread(p->owner, a, buffer, (size_t)c, f->x[3], &count)
+            r = positioned ? kfile_pread(p->owner, a, buffer, (size_t)c, ARCH_SYSCALL_ARG(f, 3), &count)
                            : kfile_read(p->owner, a, buffer, (size_t)c, &count);
             if (r != FS_OK) { return proc_file_error(r, positioned); }
             proc_user_copy(p, b, buffer, count, true);
@@ -540,13 +548,13 @@ int64_t syscall_file(struct process *p, struct exception_frame *f)
         }
         case UOS_SYS_WRITE_FILE:
         case UOS_SYS_PWRITE: {
-            bool positioned = f->x[8] == UOS_SYS_PWRITE;
+            bool positioned = ARCH_SYSCALL_NUMBER(f) == UOS_SYS_PWRITE;
             if (c > UOS_V7_STREAM_BYTES || (c > sizeof(buffer) && !kfile_v7_stream(p->owner, a))) { return UOS_ERROR; }
             if (!proc_user_range(p, b, (size_t)c, false)) { return UOS_EFAULT; }
             void *payload = c <= sizeof(buffer) ? buffer : kvmalloc((size_t)c);
             if (!payload) { return UOS_ENOMEM; }
             proc_user_copy(p, b, payload, (size_t)c, false);
-            r = positioned ? kfile_pwrite(p->owner, a, payload, (size_t)c, f->x[3], &count)
+            r = positioned ? kfile_pwrite(p->owner, a, payload, (size_t)c, ARCH_SYSCALL_ARG(f, 3), &count)
                            : kfile_write(p->owner, a, payload, (size_t)c, &count);
             if (payload != buffer) { (void)kfree(payload); }
             return r == FS_OK ? (int64_t)count : proc_file_error(r, positioned);

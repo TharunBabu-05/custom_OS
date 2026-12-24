@@ -78,7 +78,7 @@ bool network_worker_start_on(enum network_worker_slot slot, void (*run)(void *),
 #ifdef OUROS_DEBUG_MEMORY
     task_seed_guard(&w->context);
 #endif
-    w->context.x[11] = (uintptr_t)enter;
+    arch_task_context_entry(&w->context, (uintptr_t)enter);
     w->entry = run;
     w->argument = argument;
     w->entry_flags = flags;

@@ -2,7 +2,7 @@
 
 int64_t syscall_vm(struct process *p, struct exception_frame *f)
 {
-    switch (f->x[8]) {
+    switch (ARCH_SYSCALL_NUMBER(f)) {
         case UOS_SYS_ALLOC_PAGES:
         case UOS_SYS_FREE_PAGES:
         case UOS_SYS_MEMORY_INFO:

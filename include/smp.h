@@ -9,6 +9,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "arch.h"
 
 struct exception_frame;
 struct smp_worker;
@@ -19,12 +20,7 @@ struct uos_memory_info;
 struct uos_memory_pressure;
 struct process;
 
-static inline struct smp_worker *smp_current_worker(void)
-{
-    struct smp_worker *worker;
-    __asm__ volatile("mrs %0, tpidr_el1" : "=r"(worker));
-    return worker;
-}
+static inline struct smp_worker *smp_current_worker(void) { return arch_cpu_local(); }
 
 void smp_worker_exception(struct smp_worker *, struct exception_frame *);
 unsigned smp_current_slot(void);

@@ -207,7 +207,7 @@ static bool acquire(struct smp_lock *lock, unsigned slot, uint64_t start, uint64
                 return true;
             }
             if (timer_ticks() - start >= budget) { return false; }
-            __asm__ volatile("yield");
+            arch_cpu_relax();
         }
     }
 
@@ -229,7 +229,7 @@ static bool acquire(struct smp_lock *lock, unsigned slot, uint64_t start, uint64
             uint32_t other = ticket(lock, peer);
             if (other != CHOOSING && (!other || other > mine || (other == mine && peer > slot))) { break; }
             if (timer_ticks() - start >= budget) { goto withdraw; }
-            __asm__ volatile("yield");
+            arch_cpu_relax();
         }
     }
     if (timer_ticks() - start < budget) { return true; }

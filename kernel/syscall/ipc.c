@@ -2,7 +2,7 @@
 
 int64_t syscall_ipc(struct process *p, struct exception_frame *f)
 {
-    switch (f->x[8]) {
+    switch (ARCH_SYSCALL_NUMBER(f)) {
         case UOS_SYS_PORT_LISTEN:
         case UOS_SYS_PORT_CONNECT:
         case UOS_SYS_PORT_ACCEPT:

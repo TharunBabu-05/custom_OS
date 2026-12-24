@@ -50,7 +50,7 @@ static int64_t restrict_syscalls(struct process *p, uint64_t address, uint64_t b
 unsigned proc_syscall_rule(const uint8_t *rules, const struct exception_frame *f)
 {
     if (!rules || f->vector != 8 || f->esr != UINT64_C(0x56000000)) { return 0; }
-    return syscall_filter_rule((const struct uos_syscall_filter *)rules, f->x[8]);
+    return syscall_filter_rule((const struct uos_syscall_filter *)rules, ARCH_SYSCALL_NUMBER(f));
 }
 
 static void account_environment(struct process *p)
@@ -182,7 +182,8 @@ static int64_t keyctl_call(struct process *p, const struct exception_frame *f)
         .owner = p->owner,
         .uid = p->uid,
         .private_only = p->permissions != UOS_POLICY_ALL || p->namespaces.ipc || p->namespaces.mount};
-    uint64_t op = f->x[0], id = f->x[1], input = f->x[2], output = f->x[3];
+    uint64_t op = ARCH_SYSCALL_ARG(f, 0), id = ARCH_SYSCALL_ARG(f, 1), input = ARCH_SYSCALL_ARG(f, 2),
+             output = ARCH_SYSCALL_ARG(f, 3);
     if (op == UOS_KEY_IMPORT || op == UOS_KEY_GENERATE) {
         struct uos_key_spec spec;
         if (!proc_user_range(p, id, sizeof(spec), false)) { return UOS_EFAULT; }
@@ -221,7 +222,7 @@ static int64_t keyctl_call(struct process *p, const struct exception_frame *f)
         if (result > 0) { proc_user_copy(p, output, reply, (size_t)result, true); }
     } else if (op == UOS_KEY_MAC) {
         unsigned char message[UOS_KEY_MESSAGE_MAX];
-        uint64_t proc_length = f->x[4];
+        uint64_t proc_length = ARCH_SYSCALL_ARG(f, 4);
         if (proc_length > sizeof(message)) { return UOS_ERROR; }
         if ((proc_length && !proc_user_range(p, input, proc_length, false)) || !proc_user_range(p, output, 32, true)) {
             return UOS_EFAULT;
@@ -270,8 +271,8 @@ static int64_t audit_call(struct process *p, uint64_t op, uint64_t argument, uin
 
 int64_t syscall_security(struct process *p, struct exception_frame *f)
 {
-    uint64_t a = f->x[0], b = f->x[1], c = f->x[2];
-    switch (f->x[8]) {
+    uint64_t a = ARCH_SYSCALL_ARG(f, 0), b = ARCH_SYSCALL_ARG(f, 1), c = ARCH_SYSCALL_ARG(f, 2);
+    switch (ARCH_SYSCALL_NUMBER(f)) {
         case UOS_SYS_POLICY_GET: {
             const struct process *target = proc_owned_child(a);
             return target ? (int64_t)target->permissions : UOS_ECHILD;

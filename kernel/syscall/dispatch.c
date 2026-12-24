@@ -40,11 +40,11 @@ static void fuse_syscall_result(struct process *p, struct exception_frame *f, ui
 {
     if (!fuse_end()) { return; }
     if (!proc_wait_arm(p, SLEEPING, proc_wait_until(2))) {
-        f->x[0] = (uint64_t)UOS_ERROR;
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
         return;
     }
-    f->x[0] = original;
-    f->elr -= 4;
+    ARCH_SYSCALL_ARG(f, 0) = original;
+    arch_frame_restart_syscall(f);
 }
 
 static bool thread_syscall(uint64_t call)
@@ -62,13 +62,13 @@ static bool thread_syscall(uint64_t call)
 static unsigned syscall_permission(const struct process *p, const struct exception_frame *f)
 {
     uint64_t owner;
-    bool stdout_file = f->x[8] == UOS_SYS_WRITE && proc_descriptor_file(p, p->numbered[1], &owner);
-    return syscall_policy_required(f->x[8], f->x, stdout_file);
+    bool stdout_file = ARCH_SYSCALL_NUMBER(f) == UOS_SYS_WRITE && proc_descriptor_file(p, p->numbered[1], &owner);
+    return syscall_policy_required(ARCH_SYSCALL_NUMBER(f), arch_syscall_args(f), stdout_file);
 }
 
 int64_t syscall_result(struct process *p, struct exception_frame *f)
 {
-    switch (f->x[8]) {
+    switch (ARCH_SYSCALL_NUMBER(f)) {
         case UOS_SYS_STATFS:
         case UOS_SYS_SENDFILE:
         case UOS_SYS_IORING_SETUP:
@@ -139,7 +139,9 @@ int64_t syscall_result(struct process *p, struct exception_frame *f)
 bool syscall_dispatch(struct process *p, struct process *space, struct exception_frame *f)
 {
     unsigned rule = proc_syscall_rule(space->syscall_filter.rule, f);
-    if (rule) { audit_record(UOS_AUDIT_FILTER, process_pid(space), space->uid, f->x[8] | (uint64_t)rule << 32); }
+    if (rule) {
+        audit_record(UOS_AUDIT_FILTER, process_pid(space), space->uid, ARCH_SYSCALL_NUMBER(f) | (uint64_t)rule << 32);
+    }
     if (rule == UOS_FILTER_KILL) {
         proc_stop_process(space, CANCELLED, 128 + UOS_SIGSYS, UOS_SIGSYS);
         for (struct process *thread = proc_tasks; thread; thread = thread->next) {
@@ -150,7 +152,7 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
         return proc_schedule(f, false);
     }
     if (rule) {
-        f->x[0] = (uint64_t)-(int64_t)rule;
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)-(int64_t)rule;
         return true;
     }
     if (proc_scalar_syscall(
@@ -158,212 +160,226 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
         return true;
     }
     proc_save_user_registers(p);
-    if (f->x[8] == UOS_SYS_GETTID && f->x[0] == UOS_TID_ERRNO_SLOT) {
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_GETTID && ARCH_SYSCALL_ARG(f, 0) == UOS_TID_ERRNO_SLOT) {
         uint64_t top = p->thread_stack ? p->thread_stack + THREAD_STACK_BYTES : p->stack_top;
-        f->x[0] = top - 16;
+        ARCH_SYSCALL_RESULT(f) = top - 16;
         return true;
     }
-    if (p->debug_child && (f->x[8] == UOS_SYS_EXEC || f->x[8] == UOS_SYS_EXECVE || f->x[8] == UOS_SYS_CREDENTIALS)) {
-        f->x[0] = (uint64_t)UOS_EACCES;
+    if (p->debug_child &&
+        (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_EXEC || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_EXECVE ||
+         ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CREDENTIALS)) {
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_EACCES;
         return true;
     }
-    if (f->x[8] == UOS_SYS_PTRACE) {
-        f->x[0] = proc_ptrace_call(p, f);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_PTRACE) {
+        ARCH_SYSCALL_RESULT(f) = proc_ptrace_call(p, f);
         return true;
     }
-    if (p->thread_stack && !thread_syscall(f->x[8])) {
-        f->x[0] = (uint64_t)UOS_EACCES;
+    if (p->thread_stack && !thread_syscall(ARCH_SYSCALL_NUMBER(f))) {
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_EACCES;
         return true;
     }
     unsigned denied = syscall_permission(space, f) & ~space->permissions;
     if (denied) {
-        audit_record(UOS_AUDIT_CAPABILITY, process_pid(space), space->uid, f->x[8] | (uint64_t)denied << 32);
-        f->x[0] = (uint64_t)UOS_EACCES;
+        audit_record(
+            UOS_AUDIT_CAPABILITY, process_pid(space), space->uid, ARCH_SYSCALL_NUMBER(f) | (uint64_t)denied << 32);
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_EACCES;
         return true;
     }
-    if (f->x[8] == UOS_SYS_ALLOC_PAGES || f->x[8] == UOS_SYS_FREE_PAGES || f->x[8] == UOS_SYS_MEMORY_INFO ||
-        f->x[8] == UOS_SYS_RESIZE_PAGES || f->x[8] == UOS_SYS_MEMORY_PRESSURE) {
-        f->x[0] = (uint64_t)syscall_vm(space, f);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_ALLOC_PAGES || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_FREE_PAGES ||
+        ARCH_SYSCALL_NUMBER(f) == UOS_SYS_MEMORY_INFO || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_RESIZE_PAGES ||
+        ARCH_SYSCALL_NUMBER(f) == UOS_SYS_MEMORY_PRESSURE) {
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)syscall_vm(space, f);
         if (!proc_live(space)) { return proc_schedule(f, false); }
         return true;
     }
-    if ((f->x[8] >= UOS_SYS_VM_CREATE && f->x[8] <= UOS_SYS_VM_UNMAP) ||
-        (f->x[8] >= UOS_SYS_VM_FILE && f->x[8] <= UOS_SYS_VM_INFO) || f->x[8] == UOS_SYS_VM_RESERVE ||
-        f->x[8] == UOS_SYS_VM_BOOT_FILE) {
-        f->x[0] = (uint64_t)syscall_vm(p, f);
+    if ((ARCH_SYSCALL_NUMBER(f) >= UOS_SYS_VM_CREATE && ARCH_SYSCALL_NUMBER(f) <= UOS_SYS_VM_UNMAP) ||
+        (ARCH_SYSCALL_NUMBER(f) >= UOS_SYS_VM_FILE && ARCH_SYSCALL_NUMBER(f) <= UOS_SYS_VM_INFO) ||
+        ARCH_SYSCALL_NUMBER(f) == UOS_SYS_VM_RESERVE || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_VM_BOOT_FILE) {
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)syscall_vm(p, f);
         return proc_live(p) || proc_schedule(f, false);
     }
-    if (f->x[8] >= UOS_SYS_MMAP && f->x[8] <= UOS_SYS_MSYNC) {
-        f->x[0] = (uint64_t)syscall_vm(p, f);
+    if (ARCH_SYSCALL_NUMBER(f) >= UOS_SYS_MMAP && ARCH_SYSCALL_NUMBER(f) <= UOS_SYS_MSYNC) {
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)syscall_vm(p, f);
         return true;
     }
-    if (f->x[8] == UOS_SYS_WORD_WAIT || f->x[8] == UOS_SYS_WORD_WAKE) {
-        f->x[0] = (uint64_t)syscall_vm(p, f);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_WORD_WAIT || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_WORD_WAKE) {
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)syscall_vm(p, f);
         return p->status == READY || proc_schedule(f, false);
     }
-    if (f->x[8] == UOS_SYS_THREAD_CREATE || f->x[8] == UOS_SYS_THREAD_JOIN || f->x[8] == UOS_SYS_CLONE) {
-        if (f->x[8] == UOS_SYS_CLONE && f->x[4] != (UOS_CLONE_VM | UOS_CLONE_FILES | UOS_CLONE_THREAD)) {
-            f->x[0] = (uint64_t)proc_clone_namespaces(p, f);
-        } else if (f->x[8] == UOS_SYS_THREAD_JOIN && f->x[1] == UOS_THREAD_CANCEL_WAIT) {
-            f->x[0] = (uint64_t)proc_thread_cancel_wait(p, f->x[0]);
-        } else if (f->x[8] == UOS_SYS_THREAD_JOIN && f->x[1] == UOS_THREAD_DETACH) {
-            f->x[0] = (uint64_t)proc_thread_detach(p, f->x[0]);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_THREAD_CREATE || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_THREAD_JOIN ||
+        ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CLONE) {
+        if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CLONE &&
+            ARCH_SYSCALL_ARG(f, 4) != (UOS_CLONE_VM | UOS_CLONE_FILES | UOS_CLONE_THREAD)) {
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)proc_clone_namespaces(p, f);
+        } else if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_THREAD_JOIN && ARCH_SYSCALL_ARG(f, 1) == UOS_THREAD_CANCEL_WAIT) {
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)proc_thread_cancel_wait(p, ARCH_SYSCALL_ARG(f, 0));
+        } else if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_THREAD_JOIN && ARCH_SYSCALL_ARG(f, 1) == UOS_THREAD_DETACH) {
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)proc_thread_detach(p, ARCH_SYSCALL_ARG(f, 0));
         } else {
-            f->x[0] =
-                (uint64_t)(f->x[8] == UOS_SYS_THREAD_JOIN ? proc_thread_join(p, f->x[0]) : proc_thread_create(p, f));
+            ARCH_SYSCALL_RESULT(f) =
+                (uint64_t)(ARCH_SYSCALL_NUMBER(f) == UOS_SYS_THREAD_JOIN ? proc_thread_join(p, ARCH_SYSCALL_ARG(f, 0))
+                                                                         : proc_thread_create(p, f));
         }
         return p->status == READY || proc_schedule(f, false);
     }
-    if (f->x[8] == UOS_SYS_SCHED_CONTROL && p->thread_stack) {
-        f->x[0] = (uint64_t)proc_cpu_sched_control(p, f);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SCHED_CONTROL && p->thread_stack) {
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)proc_cpu_sched_control(p, f);
         return true;
     }
-    if (f->x[8] == UOS_SYS_EXEC || f->x[8] == UOS_SYS_EXECVE) {
-        bool posix = f->x[8] == UOS_SYS_EXECVE;
-        if (posix && !f->x[1]) {
-            f->x[0] = (uint64_t)UOS_EFAULT;
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_EXEC || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_EXECVE) {
+        bool posix = ARCH_SYSCALL_NUMBER(f) == UOS_SYS_EXECVE;
+        if (posix && !ARCH_SYSCALL_ARG(f, 1)) {
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_EFAULT;
             return true;
         }
-        int64_t result = proc_replace_image(p, f->x[0], posix ? f->x[1] : 0, posix ? f->x[2] : 0, f);
+        int64_t result = proc_replace_image(
+            p, ARCH_SYSCALL_ARG(f, 0), posix ? ARCH_SYSCALL_ARG(f, 1) : 0, posix ? ARCH_SYSCALL_ARG(f, 2) : 0, f);
         if (!proc_live(p)) { return proc_schedule(f, false); }
-        if (result) { f->x[0] = (uint64_t)result; }
+        if (result) { ARCH_SYSCALL_RESULT(f) = (uint64_t)result; }
         return true;
     }
-    if (f->x[8] == UOS_SYS_FORK) {
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_FORK) {
         int64_t result = proc_fork_process(p, f, 0, NULL);
         if (result < 0) { ++proc_fork_failures; }
-        f->x[0] = (uint64_t)result;
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)result;
         return true;
     }
-    if (f->x[8] >= UOS_SYS_UDP_OPEN && f->x[8] <= UOS_SYS_UDP_CLOSE) {
-        f->x[0] = (uint64_t)syscall_net_async(p, f);
+    if (ARCH_SYSCALL_NUMBER(f) >= UOS_SYS_UDP_OPEN && ARCH_SYSCALL_NUMBER(f) <= UOS_SYS_UDP_CLOSE) {
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)syscall_net_async(p, f);
         return p->status != UDP_WAIT || proc_schedule(f, false);
     }
-    if ((f->x[8] >= UOS_SYS_TCP_OPEN && f->x[8] <= UOS_SYS_TCP_CLOSE) || f->x[8] == UOS_SYS_TCP_SHUTDOWN ||
-        f->x[8] == UOS_SYS_TCP_LISTEN || f->x[8] == UOS_SYS_TCP_ACCEPT) {
-        f->x[0] = (uint64_t)syscall_net_async(p, f);
+    if ((ARCH_SYSCALL_NUMBER(f) >= UOS_SYS_TCP_OPEN && ARCH_SYSCALL_NUMBER(f) <= UOS_SYS_TCP_CLOSE) ||
+        ARCH_SYSCALL_NUMBER(f) == UOS_SYS_TCP_SHUTDOWN || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_TCP_LISTEN ||
+        ARCH_SYSCALL_NUMBER(f) == UOS_SYS_TCP_ACCEPT) {
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)syscall_net_async(p, f);
         return true;
     }
-    if (f->x[8] == UOS_SYS_IPC_SEND || f->x[8] == UOS_SYS_IPC_RECV || f->x[8] == UOS_SYS_CHANNEL_SEND ||
-        f->x[8] == UOS_SYS_CHANNEL_RECV) {
-        f->x[0] = (uint64_t)syscall_ipc(p, f);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_IPC_SEND || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_IPC_RECV ||
+        ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CHANNEL_SEND || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CHANNEL_RECV) {
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)syscall_ipc(p, f);
         return p->status == READY || proc_schedule(f, false);
     }
-    if (f->x[8] >= UOS_SYS_PORT_LISTEN && f->x[8] <= UOS_SYS_PORT_LIST) {
-        f->x[0] = (uint64_t)syscall_ipc(p, f);
+    if (ARCH_SYSCALL_NUMBER(f) >= UOS_SYS_PORT_LISTEN && ARCH_SYSCALL_NUMBER(f) <= UOS_SYS_PORT_LIST) {
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)syscall_ipc(p, f);
         return p->status == READY || proc_schedule(f, false);
     }
-    if (f->x[8] == UOS_SYS_EVENT_WAIT) {
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_EVENT_WAIT) {
         user_timers_expire(proc_ticks_us(timer_ticks(), timer_frequency()), proc_timer_signal);
-        f->x[0] = (uint64_t)syscall_ipc(p, f);
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)syscall_ipc(p, f);
         return p->status == READY || proc_schedule(f, false);
     }
-    if (f->x[8] == UOS_SYS_SIGNAL_SEND || f->x[8] == UOS_SYS_SIGNAL_WAIT) {
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SIGNAL_SEND || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SIGNAL_WAIT) {
         user_timers_expire(proc_ticks_us(timer_ticks(), timer_frequency()), proc_timer_signal);
-        f->x[0] = (uint64_t)proc_signal_call(p, f);
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)proc_signal_call(p, f);
         return p->status == READY || proc_schedule(f, false);
     }
-    if (f->x[8] == UOS_SYS_SIGACTION) {
-        f->x[0] = (uint64_t)proc_configure_signal(p, f);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SIGACTION) {
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)proc_configure_signal(p, f);
         return true;
     }
-    if (f->x[8] == UOS_SYS_SIGRETURN) {
-        if (!proc_restore_signal(p, f)) { f->x[0] = (uint64_t)UOS_EFAULT; }
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SIGRETURN) {
+        if (!proc_restore_signal(p, f)) { ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_EFAULT; }
         return true;
     }
-    if (f->x[8] == UOS_SYS_PIPE_RUN || f->x[8] == UOS_SYS_PIPE_APPEND || f->x[8] == UOS_SYS_PIPE_CHAIN) {
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_PIPE_RUN || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_PIPE_APPEND ||
+        ARCH_SYSCALL_NUMBER(f) == UOS_SYS_PIPE_CHAIN) {
         int64_t result = proc_pipeline_start(p, f);
-        f->x[0] = (uint64_t)result;
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)result;
         return result ? true : proc_schedule(f, false);
     }
-    if (f->x[8] == UOS_SYS_WRITE || f->x[8] == UOS_SYS_STDIN) {
-        bool reading = f->x[8] == UOS_SYS_STDIN;
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_WRITE || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_STDIN) {
+        bool reading = ARCH_SYSCALL_NUMBER(f) == UOS_SYS_STDIN;
         if (!reading) { proc_file_defaults(space->file_mask); }
         unsigned slot = reading ? 0 : 1;
-        int64_t result = proc_descriptor_transfer(space, slot, f->x[0], f->x[1], reading, true);
+        int64_t result =
+            proc_descriptor_transfer(space, slot, ARCH_SYSCALL_ARG(f, 0), ARCH_SYSCALL_ARG(f, 1), reading, true);
         if (!reading) { proc_file_defaults(0); }
         if (result == UOS_EAGAIN && !p->thread_stack && p->numbered[slot].kind == FD_LOCAL &&
             proc_wait_arm(p, POLL_WAIT, proc_wait_until(UOS_WAIT_MAX_MS))) {
             proc_remember_wait_fds(p);
-            p->local_stdio_bytes = (size_t)f->x[1];
+            p->local_stdio_bytes = (size_t)ARCH_SYSCALL_ARG(f, 1);
             p->local_stdio_read = reading;
-            p->wait_address = f->x[0];
+            p->wait_address = ARCH_SYSCALL_ARG(f, 0);
             ++p->sleeps;
             result = 0;
         }
-        f->x[0] = (uint64_t)result;
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)result;
         return p->status == READY || proc_schedule(f, false);
     }
-    if (f->x[8] == UOS_SYS_NUMBERED_FD) {
-        uint64_t operation = f->x[0];
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_NUMBERED_FD) {
+        uint64_t operation = ARCH_SYSCALL_ARG(f, 0);
         if (p->thread_stack && operation == UOS_NFD_LOCK) {
-            f->x[0] = (uint64_t)UOS_EACCES;
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_EACCES;
             return true;
         }
-        if (p->thread_stack && (operation == UOS_NFD_CHANNEL_SEND || operation == UOS_NFD_CHANNEL_RECV) && f->x[3]) {
+        if (p->thread_stack && (operation == UOS_NFD_CHANNEL_SEND || operation == UOS_NFD_CHANNEL_RECV) &&
+            ARCH_SYSCALL_ARG(f, 3)) {
             /* A worker blocks with its own FD wait, independent of the
              * leader's legacy channel wait and inbox. */
-            f->x[0] = (uint64_t)UOS_EACCES;
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_EACCES;
             return true;
         }
         unsigned mask = space->file_mask;
         if (operation == UOS_NFD_OPEN_MODE) {
-            if (f->x[4] > 0777 || !(f->x[3] & UOS_CREATE)) {
-                f->x[0] = (uint64_t)UOS_ERROR;
+            if (ARCH_SYSCALL_ARG(f, 4) > 0777 || !(ARCH_SYSCALL_ARG(f, 3) & UOS_CREATE)) {
+                ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
                 return true;
             }
-            mask |= 0777 & ~(unsigned)f->x[4];
+            mask |= 0777 & ~(unsigned)ARCH_SYSCALL_ARG(f, 4);
         }
         proc_file_defaults(mask);
         bool use_fuse = !p->thread_stack && vfs_mounted_aux(VFS_FUSE) &&
             (operation == UOS_NFD_OPEN || operation == UOS_NFD_READ || operation == UOS_NFD_WRITE);
-        if (use_fuse) { fuse_begin(proc_numbered_owner(p->owner), f->elr); }
-        f->x[0] = (uint64_t)(operation == UOS_NFD_READ || operation == UOS_NFD_WRITE
-                                 ? proc_descriptor_transfer(
-                                       space, f->x[1], f->x[2], f->x[3], operation == UOS_NFD_READ, false)
-                                 : proc_numbered_control(space, f));
-        if ((int64_t)f->x[0] == UOS_EACCES && space->slot >= SERVICE_SLOT_BASE && space->uid) {
+        if (use_fuse) { fuse_begin(proc_numbered_owner(p->owner), arch_frame_pc(f)); }
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)(operation == UOS_NFD_READ || operation == UOS_NFD_WRITE
+                                                ? proc_descriptor_transfer(
+                                                      space, ARCH_SYSCALL_ARG(f, 1), ARCH_SYSCALL_ARG(f, 2),
+                                                      ARCH_SYSCALL_ARG(f, 3), operation == UOS_NFD_READ, false)
+                                                : proc_numbered_control(space, f));
+        if ((int64_t)ARCH_SYSCALL_ARG(f, 0) == UOS_EACCES && space->slot >= SERVICE_SLOT_BASE && space->uid) {
             audit_record(UOS_AUDIT_SERVICE, process_pid(space), space->uid, (UINT64_C(3) << 32) | operation);
         }
         if (use_fuse) { fuse_syscall_result(p, f, operation); }
         proc_file_defaults(0);
         return p->status == READY || proc_schedule(f, false);
     }
-    if (f->x[8] == UOS_SYS_SPAWN || f->x[8] == UOS_SYS_SPAWN_IO || f->x[8] == UOS_SYS_SPAWN_APPEND ||
-        f->x[8] == UOS_SYS_SPAWN_EX || f->x[8] == UOS_SYS_SPAWN_LIMITED) {
-        f->x[0] = (uint64_t)proc_spawn(p, f);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SPAWN || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SPAWN_IO ||
+        ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SPAWN_APPEND || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SPAWN_EX ||
+        ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SPAWN_LIMITED) {
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)proc_spawn(p, f);
         return true;
     }
-    if (f->x[8] == UOS_SYS_WAIT) {
-        struct process *child = proc_owned_child(f->x[0]);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_WAIT) {
+        struct process *child = proc_owned_child(ARCH_SYSCALL_ARG(f, 0));
         if (!child) {
-            f->x[0] = (uint64_t)UOS_ERROR;
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
             return true;
         }
         if (proc_pipeline_job(child)) {
             if (proc_channel.stopped && !proc_channel.cancelled) {
-                f->x[0] = (uint64_t)UOS_ESTOPPED;
+                ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ESTOPPED;
                 return true;
             }
             proc_channel.attached = true;
             p->wait_child = child->slot;
             proc_set_status(p, CHILD_WAIT);
-            f->x[0] = 0;
+            ARCH_SYSCALL_RESULT(f) = 0;
             return proc_schedule(f, false);
         }
         if (!proc_live(child)) {
-            f->x[0] = (uint64_t)proc_collect_child(child);
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)proc_collect_child(child);
             return true;
         }
         if (child->suspended_at) {
-            f->x[0] = (uint64_t)UOS_ESTOPPED;
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ESTOPPED;
             return true;
         }
         bool handoff =
             proc_current == proc_terminal_owner_on(p->vt) && p->numbered[0].kind == FD_INPUT && !p->stdin_handle;
         p->wait_child = proc_foreground_slot(child);
         proc_set_status(p, CHILD_WAIT);
-        f->x[0] = 0;
+        ARCH_SYSCALL_RESULT(f) = 0;
         if (handoff) {
             proc_input_clear_on(p->vt);
             unsigned owner = proc_terminal_owner_on(p->vt);
@@ -373,48 +389,49 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
         }
         return proc_schedule(f, false);
     }
-    if (f->x[8] == UOS_SYS_WAITPID) {
-        f->x[0] = (uint64_t)proc_posix_wait(p, f->x[0], f->x[1], f->x[2]);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_WAITPID) {
+        ARCH_SYSCALL_RESULT(f) =
+            (uint64_t)proc_posix_wait(p, ARCH_SYSCALL_ARG(f, 0), ARCH_SYSCALL_ARG(f, 1), ARCH_SYSCALL_ARG(f, 2));
         return p->status == READY || proc_schedule(f, false);
     }
-    if (f->x[8] == UOS_SYS_EXIT) {
-        int code = (int)(f->x[0] & 255);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_EXIT) {
+        int code = (int)(ARCH_SYSCALL_ARG(f, 0) & 255);
         if (!code && p->io_failed) { code = 74; }
         proc_stop_process(p, EXITED, code, 0);
         proc_close_process_files(p->owner);
         return proc_schedule(f, false);
     }
-    if (f->x[8] == UOS_SYS_YIELD) {
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_YIELD) {
         ++proc_yields;
-        f->x[0] = 0;
+        ARCH_SYSCALL_RESULT(f) = 0;
         return proc_schedule(f, false);
     }
-    if (f->x[8] == UOS_SYS_TERMINAL) {
-        f->x[0] = (uint64_t)proc_terminal_control(p, f->x[0], f->x[1]);
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_TERMINAL) {
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)proc_terminal_control(p, ARCH_SYSCALL_ARG(f, 0), ARCH_SYSCALL_ARG(f, 1));
         return true;
     }
-    if (f->x[8] == UOS_SYS_READKEY) {
-        uint64_t timeout = f->x[0];
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_READKEY) {
+        uint64_t timeout = ARCH_SYSCALL_ARG(f, 0);
         bool pty = p->numbered[0].kind == FD_LOCAL && local_socket_pty_slave(p->numbered[0].token);
         if (!pty && !proc_terminal_can_read(p)) {
-            f->x[0] = (uint64_t)UOS_ENOTTY;
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ENOTTY;
             return true;
         }
         if (timeout > UOS_KEY_TIMEOUT_MAX_MS) {
-            f->x[0] = (uint64_t)UOS_ERROR;
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
             return true;
         }
         if (pty) {
             int64_t key = proc_pty_read_key(p);
             if (key != UOS_EAGAIN || !timeout) {
-                f->x[0] = (uint64_t)key;
+                ARCH_SYSCALL_RESULT(f) = (uint64_t)key;
                 return true;
             }
         }
-        f->x[0] = (uint64_t)(timeout ? UOS_ETIMEDOUT : UOS_EAGAIN);
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)(timeout ? UOS_ETIMEDOUT : UOS_EAGAIN);
         if (!timeout && proc_current != proc_terminal_owner()) { return true; }
         if (!proc_wait_arm(p, INPUT_WAIT, proc_wait_until(timeout))) {
-            f->x[0] = (uint64_t)UOS_ERROR;
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
             return true;
         }
         p->tty_stream = false;
@@ -422,60 +439,60 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
         p->input_capacity = 0;
         return proc_schedule(f, false);
     }
-    if (f->x[8] == UOS_SYS_READLINE || f->x[8] == UOS_SYS_READLINE_EDIT) {
-        uint64_t address = f->x[0], capacity = f->x[1];
-        bool edit = f->x[8] == UOS_SYS_READLINE_EDIT;
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_READLINE || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_READLINE_EDIT) {
+        uint64_t address = ARCH_SYSCALL_ARG(f, 0), capacity = ARCH_SYSCALL_ARG(f, 1);
+        bool edit = ARCH_SYSCALL_NUMBER(f) == UOS_SYS_READLINE_EDIT;
         if (process_pty(p)) {
             if (capacity < 2 || capacity > TERMINAL_BYTES) {
-                f->x[0] = (uint64_t)UOS_ERROR;
+                ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
                 return true;
             }
             int64_t result = proc_pty_read_line(p, address, (unsigned)capacity);
             if (result != UOS_EAGAIN) {
-                f->x[0] = (uint64_t)result;
+                ARCH_SYSCALL_RESULT(f) = (uint64_t)result;
                 return true;
             }
             p->input_address = address;
             p->input_capacity = (unsigned)capacity;
             proc_set_status(p, INPUT_WAIT);
-            f->x[0] = 0;
+            ARCH_SYSCALL_RESULT(f) = 0;
             return proc_schedule(f, false);
         }
         /* A child may run between spawn and wait. Validate and block its
          * read now, but do not consume input until its parent hands over
          * the terminal. Each waiter retains its own buffer/capacity. */
         if (!proc_terminal_can_read(p) || !(proc_tty_mode(p) & UOS_TTY_ICANON)) {
-            f->x[0] = (uint64_t)UOS_ENOTTY;
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ENOTTY;
             return true;
         }
         if (capacity < 2 || capacity > TERMINAL_BYTES) {
-            f->x[0] = (uint64_t)UOS_ERROR;
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
             return true;
         }
         if (!proc_user_range(p, address, (size_t)capacity, true)) {
-            f->x[0] = (uint64_t)UOS_EFAULT;
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_EFAULT;
             return true;
         }
         struct vt_input *input = &proc_vt_inputs[p->vt];
         if (edit) {
             if (proc_current != proc_terminal_owner_on(p->vt)) {
-                f->x[0] = (uint64_t)UOS_ENOTTY;
+                ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ENOTTY;
                 return true;
             }
             struct uos_line_options options;
-            if (!proc_user_range(p, f->x[2], sizeof(options), false)) {
-                f->x[0] = (uint64_t)UOS_EFAULT;
+            if (!proc_user_range(p, ARCH_SYSCALL_ARG(f, 2), sizeof(options), false)) {
+                ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_EFAULT;
                 return true;
             }
-            proc_user_copy(p, f->x[2], &options, sizeof(options), false);
+            proc_user_copy(p, ARCH_SYSCALL_ARG(f, 2), &options, sizeof(options), false);
             if (options.reserved || options.count > UOS_LINE_HISTORY_MAX || options.next >= UOS_LINE_HISTORY_MAX ||
                 options.command_bytes > UOS_LINE_COMMAND_MAX) {
-                f->x[0] = (uint64_t)UOS_ERROR;
+                ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
                 return true;
             }
             if ((options.count && !proc_user_range(p, options.history, UOS_LINE_HISTORY_MAX * TERMINAL_BYTES, false)) ||
                 (options.command_bytes && !proc_user_range(p, options.commands, options.command_bytes, false))) {
-                f->x[0] = (uint64_t)UOS_EFAULT;
+                ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_EFAULT;
                 return true;
             }
             input->editor.options = options;
@@ -489,34 +506,36 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
         p->input_capacity = (unsigned)capacity;
         p->tty_stream = false;
         proc_set_status(p, INPUT_WAIT);
-        f->x[0] = 0;
+        ARCH_SYSCALL_RESULT(f) = 0;
         return proc_schedule(f, false);
     }
-    if (f->x[8] == UOS_SYS_SLEEP_MS || f->x[8] == UOS_SYS_SLEEP_US) {
-        uint64_t duration = f->x[0], hz = timer_frequency(), units = f->x[8] == UOS_SYS_SLEEP_US ? 1000000 : 1000;
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SLEEP_MS || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SLEEP_US) {
+        uint64_t duration = ARCH_SYSCALL_ARG(f, 0), hz = timer_frequency(),
+                 units = ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SLEEP_US ? 1000000 : 1000;
         if (duration > units || !hz || hz > UINT32_MAX) {
-            f->x[0] = (uint64_t)UOS_ERROR;
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
             return true;
         }
-        f->x[0] = 0;
+        ARCH_SYSCALL_RESULT(f) = 0;
         if (!duration) {
             ++proc_yields;
             return proc_schedule(f, false);
         }
         if (!proc_wait_arm(p, SLEEPING, timer_ticks() + (hz * duration + units - 1) / units)) {
-            f->x[0] = (uint64_t)UOS_ERROR;
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
             return true;
         }
         ++p->sleeps;
         return proc_schedule(f, false);
     }
-    bool use_fuse = !p->thread_stack && vfs_mounted_aux(VFS_FUSE) && fuse_file_call(f->x[8]);
-    uint64_t original = f->x[0];
-    if (use_fuse) { fuse_begin(proc_numbered_owner(p->owner), f->elr); }
+    bool use_fuse = !p->thread_stack && vfs_mounted_aux(VFS_FUSE) && fuse_file_call(ARCH_SYSCALL_NUMBER(f));
+    uint64_t original = ARCH_SYSCALL_ARG(f, 0);
+    if (use_fuse) { fuse_begin(proc_numbered_owner(p->owner), arch_frame_pc(f)); }
     proc_file_defaults(proc_address_space(p)->file_mask);
-    uint64_t call = f->x[8];
-    f->x[0] = (uint64_t)syscall_result(p, f);
-    if ((int64_t)f->x[0] == UOS_EACCES && space->uid && call != UOS_SYS_CREDENTIALS && call != UOS_SYS_RELEASE) {
+    uint64_t call = ARCH_SYSCALL_NUMBER(f);
+    ARCH_SYSCALL_RESULT(f) = (uint64_t)syscall_result(p, f);
+    if ((int64_t)ARCH_SYSCALL_ARG(f, 0) == UOS_EACCES && space->uid && call != UOS_SYS_CREDENTIALS &&
+        call != UOS_SYS_RELEASE) {
         audit_record(UOS_AUDIT_CAPABILITY, process_pid(space), space->uid, call);
     }
     if (use_fuse) { fuse_syscall_result(p, f, original); }
