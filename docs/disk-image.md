@@ -226,3 +226,34 @@ state when the firmware supplies them. `test-pi5-hil.ps1 -ExpectedSlot A`
 and `-ExpectedSlot B` check the reported partition in the UART capture.
 See the [Pi 5 release acceptance](rpi5-release-acceptance.md) for physical
 trial boot and watchdog fallback results.
+
+## Published Pi 5 images
+
+The README links the current network-recovery image. These archives in
+`image_files/` are earlier or more specialised builds.
+
+- The [experimental A/B image](../image_files/OurOS-Pi5-header-AB.zip) adds
+  `OUROSA` for the normal boot, `OUROSB` for the firmware trial boot and
+  recovery monitor, and a separate FAT32 `/exchange` partition. Both boot
+  slots use the same `/data` partition. This archive has host verification.
+- The [release acceptance ZIP](../image_files/OurOS-Pi5-header-release-acceptance.zip)
+  contains the A/B kernel in both slots, initialized installer state, a
+  checked v7 volume and signed test bundles. Its signed commit and fallback
+  passed QEMU. [Acceptance procedure and SHA-256 hashes](rpi5-release-acceptance.md)
+- The [full-distribution acceptance ZIP](../image_files/OurOS-Pi5-header-distribution-health.zip)
+  includes application and kernel debug symbols, checked v7 storage and the
+  opt-in signed trial health check. A physical Pi 5 passed its A/B trial,
+  watchdog rollback and trial health checks on December 12, 2026.
+  [Hardware sessions](feature-status.md#raspberry-pi-5-hardware-sessions)
+
+To build the header-console image locally:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/image-rpi5.ps1 -Console header -DataVersion 5 -CrashSymbols -CompressBootAssets -KeepBuildFiles
+```
+
+The raw image is `build/rpi5-header/OurOS-Pi5-header-experimental-sd-extents-v5.img`.
+The builder also writes and verifies local ZIPs in `image_files/`. Git ignores
+new `.zip` and `.img` files, so releases go out through GitHub Releases with
+`scripts/publish-release.py`. To build an image that runs only signed
+programs, see [signed execution](integrity.md).

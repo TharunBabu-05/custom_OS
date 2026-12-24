@@ -40,7 +40,9 @@ class EvidenceIndexTest(unittest.TestCase):
         ]), encoding="utf-8")
         self.readme = self.root / "README.md"
         self.matrix = self.root / "proofs/README.md"
-        self.readme.write_text("Intro\n<!-- feature-status:begin -->\n<!-- feature-status:end -->\n", encoding="utf-8")
+        self.readme.write_text("Intro\n<!-- feature-summary:begin -->\n<!-- feature-summary:end -->\n", encoding="utf-8")
+        self.table = self.root / "docs/feature-status.md"
+        self.table.write_text("Intro\n<!-- feature-status:begin -->\n<!-- feature-status:end -->\n", encoding="utf-8")
         self.matrix.write_text("Intro\n<!-- verify-proof:begin -->\n<!-- verify-proof:end -->\n", encoding="utf-8")
         self.verify = INDEX["verify"]
 
@@ -75,7 +77,7 @@ class EvidenceIndexTest(unittest.TestCase):
 
     def test_both_generated_tables_detect_drift(self):
         self.verify(self.root, update=True)
-        for path in (self.readme, self.matrix):
+        for path in (self.table, self.matrix):
             path.write_text(path.read_text(encoding="utf-8").replace("| Fixture |", "| Drift |")
                             .replace("| Test boot |", "| Drift |"), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "Generated documentation drift"):
@@ -114,7 +116,7 @@ class EvidenceIndexTest(unittest.TestCase):
             levels[3]: {"status": "no-physical-capture"},
         }}), encoding="utf-8")
         self.verify(self.root, update=True)
-        readme = self.readme.read_text(encoding="utf-8")
+        readme = self.table.read_text(encoding="utf-8")
         self.assertIn("| Hardware check |", readme)
         self.assertIn("`abcdef1` 2026-12-12; **3 covered files changed since**", readme)
         self.assertIn("`1234567` 2026-12-12; no covered file changed since", readme)
@@ -129,7 +131,7 @@ class EvidenceIndexTest(unittest.TestCase):
             (self.root / "docs/proof-coverage.json").write_text(
                 json.dumps({"schema": 1, "features": {"works": entry, "partial": entry}}), encoding="utf-8")
             self.verify(self.root, update=True)
-            rows = [line.split("|") for line in self.readme.read_text(encoding="utf-8").splitlines()
+            rows = [line.split("|") for line in self.table.read_text(encoding="utf-8").splitlines()
                     if line.startswith("| works |") or line.startswith("| partial |")]
             return {row[1].strip(): row[2].strip() for row in rows}
 
@@ -138,9 +140,25 @@ class EvidenceIndexTest(unittest.TestCase):
         self.assertEqual(maturity("current"), {"works": "**works**", "partial": "**partial**"})
         self.assertEqual(maturity("no-physical-capture"), {"works": "**works**", "partial": "**partial**"})
 
+    def test_readme_summary_counts_levels_and_links_the_table(self):
+        (self.root / "docs/proof-coverage.json").write_text(json.dumps({"schema": 1, "features": {
+            "works": {"status": "stale", "capture_date": "2026-12-12", "capture_commit": "abcdef1234567",
+                      "changed_files": 2}}}), encoding="utf-8")
+        self.verify(self.root, update=True)
+        readme = self.readme.read_text(encoding="utf-8")
+        self.assertIn("- **works**: 1 feature, 1 of them marked *needs re-check*", readme)
+        self.assertIn("- **partial**: 1 feature.", readme)
+        self.assertIn("](docs/feature-status.md)", readme)
+        self.assertNotIn("| Feature |", readme)
+        table = self.table.read_text(encoding="utf-8")
+        self.assertIn(f"](../proofs/{CAPTURE})", table)
+        self.readme.write_text(readme.replace("1 feature,", "2 features,"), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Generated documentation drift in README.md"):
+            self.verify(self.root)
+
     def test_hardware_column_without_coverage_file(self):
         self.verify(self.root, update=True)
-        self.assertIn("| Not tracked |", self.readme.read_text(encoding="utf-8"))
+        self.assertIn("| Not tracked |", self.table.read_text(encoding="utf-8"))
 
     def test_maturity_gate_requires_only_referenced_levels(self):
         entries = json.loads(self.status.read_text(encoding="utf-8"))

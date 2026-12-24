@@ -179,7 +179,30 @@ def needs_recheck(row):
     return bool(row) and row.get("status") in RECHECK
 
 
-def feature_table(root, records):
+TABLE_PATH = "docs/feature-status.md"
+
+
+def feature_summary(root):
+    """A short count of maturity levels for README.md; the full table lives in docs/feature-status.md."""
+    entries = read_json(root / "docs/feature-status.yml")
+    coverage_path = root / "docs/proof-coverage.json"
+    hardware = read_json(coverage_path)["features"] if coverage_path.exists() else {}
+    rows = []
+    for level in LEVELS:
+        chosen = [entry for entry in entries if entry["maturity"] == level]
+        if not chosen:
+            continue
+        line = f"- **{level}**: {len(chosen)} feature{'' if len(chosen) == 1 else 's'}"
+        recheck = sum(needs_recheck(hardware.get(entry["feature"])) for entry in chosen) if level == "works" else 0
+        if recheck:
+            line += f", {recheck} of them marked *needs re-check* until the next hardware capture"
+        rows.append(line + ".")
+    rows += ["", f"[Full feature table with scope, evidence and hardware freshness]({TABLE_PATH})"]
+    return rows
+
+
+def feature_table(root, records, prefix="../"):
+    """The full feature table. Links are relative to TABLE_PATH, so they carry prefix."""
     source = root / "docs/feature-status.yml"
     # This file uses the JSON subset of YAML so the check needs only Python.
     entries = read_json(source)
@@ -194,7 +217,8 @@ def feature_table(root, records):
         "Hardware check gives the build commit of the newest physical capture and how many files that "
         "feature depends on have changed since; a changed count means today's code has not been run on hardware. "
         "A C file whose only changes are layout (formatting, with the same C tokens) is not counted. "
-        "[Status source](docs/feature-status.yml) · [Pi 5 capture matrix](proofs/README.md#capture-verification-matrix)",
+        f"[Status source]({prefix}docs/feature-status.yml) · "
+        f"[Pi 5 capture matrix]({prefix}proofs/README.md#capture-verification-matrix)",
         "",
     ]
     rows += [f"- **{level}**. {description}" for level, description in LEVELS.items()]
@@ -229,7 +253,7 @@ def feature_table(root, records):
                 headings = re.findall(r"^#+\s+(.+)$", target.read_text(encoding="utf-8"), re.MULTILINE)
                 if anchor not in {re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-") for heading in headings}:
                     raise ValueError(f"{feature}: missing evidence heading {ref['path']}")
-            links.append(f"[{cell(ref['label'])}]({quote(ref['path'], safe='/#')})")
+            links.append(f"[{cell(ref['label'])}]({prefix}{quote(ref['path'], safe='/#')})")
         maturity = f"**{level}**"
         if level == "works" and needs_recheck(hardware.get(feature)):
             maturity += " (needs re-check)"
@@ -419,7 +443,8 @@ def verify(root, update=False):
     verify_coverage(root, captures, update)
     outputs = [
         (root / "proofs/README.md", "verify-proof", capture_table(captures)),
-        (root / "README.md", "feature-status", feature_table(root, captures)),
+        (root / TABLE_PATH, "feature-status", feature_table(root, captures)),
+        (root / "README.md", "feature-summary", feature_summary(root)),
     ]
     mismatches = []
     for path, marker, rows in outputs:
