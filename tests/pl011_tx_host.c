@@ -124,8 +124,9 @@ int main(void)
     uart_drain();
     drain_on_poll = 0;
     settle();
-    printf("PASS: console TX ring kept %u bytes in order through direct writes, tick drains, a full ring, "
-           "the throttle, a stopped timer and uart_drain().\n",
-           sent_count);
+    printf(
+        "PASS: console TX ring kept %u bytes in order through direct writes, tick drains, a full ring, "
+        "the throttle, a stopped timer and uart_drain().\n",
+        sent_count);
     return 0;
 }
