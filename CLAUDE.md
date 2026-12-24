@@ -34,12 +34,15 @@
   truly cannot be split, add a `Scope-Exception: <reason>` trailer.
 - No `Co-Authored-By` trailer for AI assistants: commits are authored as the developer.
 - Format C first: python scripts/format-code.py --fix (pinned clang-format 23.1.5).
+  It only sees tracked files: `git add` a new C file before running --fix.
 - Formatting-only commits go into .git-blame-ignore-revs.
 
 ## Before every commit
 python scripts/format-code.py; python scripts/check-sources.py; python scripts/docs-index.py;
 powershell -File scripts/check-doc-sync.ps1; powershell -File scripts/verify-proof.ps1 -All
 - New kernel source files: add them to scripts/kernel-sources.psd1.
+- Kernel code that runs a system call must not touch the calling process record after
+  dispatch: exit and thread exit free it (KASAN-lite found one such read).
 - The shared core (kernel/process, kernel/syscall, kernel/scheduler) reaches the CPU only
   through include/arch.h. No inline assembly or frame fields there; check with
   python scripts/check-arch-interface.py (needs clang and the Arm GNU toolchain).
