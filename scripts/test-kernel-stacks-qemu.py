@@ -3,8 +3,8 @@
 1. 1,000 thread create and exit cycles (THRCHK churn) each run on their
    own kernel stack, and afterwards the kernel stack, page and heap
    counts are back at the baseline taken after a warm-up run.
-2. Sleeps of two threads wait inside the kernel (task 524) while the main
-   thread computes, and every parked sleep resumes from the kernel loop.
+2. Sleeps of two threads, and contended mutex (futex) waits, wait inside
+   the kernel (task 524), and every parked wait resumes from the kernel loop.
 3. Four SVCFUZZ processes on four CPUs take their system calls on
    per-thread stacks on the worker CPUs; no stack stays allocated.
 4. A recursion on a kernel stack runs into the guard page. The kernel
@@ -84,6 +84,13 @@ def workload(kernel, disk):
             assert parks >= 40 and slept["resumed"] == slept["parked"] and slept["live"] == 0, (end, slept)
             print(f"PASS: {parks} sleeps waited inside the kernel and each one resumed from the kernel loop.",
                   flush=True)
+            guest.send("appterm 30 /boot/THRCHK.ELF mutexes")
+            guest.wait("PASS: contended mutex sleeps and wakes", 40)
+            guest.wait("App resources restored", 30)
+            locked = stacks(guest)
+            waits = locked["parked"] - slept["parked"]
+            assert waits > 0 and locked["resumed"] == locked["parked"] and locked["live"] == 0, (slept, locked)
+            print(f"PASS: {waits} contended mutex (futex) waits parked inside the kernel and resumed.", flush=True)
             guest.check("smpstart", "Secondary CPUs online=3")
             guest.check("smpirq on", "Secondary SGI routes ready")
             ids = re.findall(r"\bUOS_SYS_\w+\s*=\s*\d+", (ROOT / "include/user_abi.h").read_text())

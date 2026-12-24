@@ -338,6 +338,12 @@ bool proc_kernel_wait(struct process *p, struct exception_frame *f)
     return true;
 }
 
+bool proc_wait_or_schedule(struct process *p, struct exception_frame *f)
+{
+    bool waiting = p->status > READY && p->status < EXITED;
+    return (waiting && proc_kernel_wait(p, f)) || proc_schedule(f, false);
+}
+
 uint64_t proc_kernel_stack(struct process *p)
 {
     if (p && !p->kstack_top) { (void)arch_kernel_stack_alloc(&p->kstack_top); }

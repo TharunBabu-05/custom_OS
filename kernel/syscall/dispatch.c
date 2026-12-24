@@ -205,7 +205,7 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
     }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_WORD_WAIT || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_WORD_WAKE) {
         ARCH_SYSCALL_RESULT(f) = (uint64_t)syscall_vm(p, f);
-        return p->status == READY || proc_schedule(f, false);
+        return p->status == READY || proc_wait_or_schedule(p, f);
     }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_THREAD_CREATE || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_THREAD_JOIN ||
         ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CLONE) {
@@ -221,7 +221,7 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
                 (uint64_t)(ARCH_SYSCALL_NUMBER(f) == UOS_SYS_THREAD_JOIN ? proc_thread_join(p, ARCH_SYSCALL_ARG(f, 0))
                                                                          : proc_thread_create(p, f));
         }
-        return p->status == READY || proc_schedule(f, false);
+        return p->status == READY || proc_wait_or_schedule(p, f);
     }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SCHED_CONTROL && p->thread_stack) {
         ARCH_SYSCALL_RESULT(f) = (uint64_t)proc_cpu_sched_control(p, f);
@@ -247,7 +247,7 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
     }
     if (ARCH_SYSCALL_NUMBER(f) >= UOS_SYS_UDP_OPEN && ARCH_SYSCALL_NUMBER(f) <= UOS_SYS_UDP_CLOSE) {
         ARCH_SYSCALL_RESULT(f) = (uint64_t)syscall_net_async(p, f);
-        return p->status != UDP_WAIT || proc_schedule(f, false);
+        return p->status != UDP_WAIT || proc_wait_or_schedule(p, f);
     }
     if ((ARCH_SYSCALL_NUMBER(f) >= UOS_SYS_TCP_OPEN && ARCH_SYSCALL_NUMBER(f) <= UOS_SYS_TCP_CLOSE) ||
         ARCH_SYSCALL_NUMBER(f) == UOS_SYS_TCP_SHUTDOWN || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_TCP_LISTEN ||
@@ -258,21 +258,21 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_IPC_SEND || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_IPC_RECV ||
         ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CHANNEL_SEND || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CHANNEL_RECV) {
         ARCH_SYSCALL_RESULT(f) = (uint64_t)syscall_ipc(p, f);
-        return p->status == READY || proc_schedule(f, false);
+        return p->status == READY || proc_wait_or_schedule(p, f);
     }
     if (ARCH_SYSCALL_NUMBER(f) >= UOS_SYS_PORT_LISTEN && ARCH_SYSCALL_NUMBER(f) <= UOS_SYS_PORT_LIST) {
         ARCH_SYSCALL_RESULT(f) = (uint64_t)syscall_ipc(p, f);
-        return p->status == READY || proc_schedule(f, false);
+        return p->status == READY || proc_wait_or_schedule(p, f);
     }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_EVENT_WAIT) {
         user_timers_expire(proc_ticks_us(timer_ticks(), timer_frequency()), proc_timer_signal);
         ARCH_SYSCALL_RESULT(f) = (uint64_t)syscall_ipc(p, f);
-        return p->status == READY || proc_schedule(f, false);
+        return p->status == READY || proc_wait_or_schedule(p, f);
     }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SIGNAL_SEND || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SIGNAL_WAIT) {
         user_timers_expire(proc_ticks_us(timer_ticks(), timer_frequency()), proc_timer_signal);
         ARCH_SYSCALL_RESULT(f) = (uint64_t)proc_signal_call(p, f);
-        return p->status == READY || proc_schedule(f, false);
+        return p->status == READY || proc_wait_or_schedule(p, f);
     }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SIGACTION) {
         ARCH_SYSCALL_RESULT(f) = (uint64_t)proc_configure_signal(p, f);
@@ -305,7 +305,7 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
             result = 0;
         }
         ARCH_SYSCALL_RESULT(f) = (uint64_t)result;
-        return p->status == READY || proc_schedule(f, false);
+        return p->status == READY || proc_wait_or_schedule(p, f);
     }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_NUMBERED_FD) {
         uint64_t operation = ARCH_SYSCALL_ARG(f, 0);
@@ -342,7 +342,7 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
         }
         if (use_fuse) { fuse_syscall_result(p, f, operation); }
         proc_file_defaults(0);
-        return p->status == READY || proc_schedule(f, false);
+        return p->status == READY || proc_wait_or_schedule(p, f);
     }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SPAWN || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SPAWN_IO ||
         ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SPAWN_APPEND || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SPAWN_EX ||
@@ -392,7 +392,7 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_WAITPID) {
         ARCH_SYSCALL_RESULT(f) =
             (uint64_t)proc_posix_wait(p, ARCH_SYSCALL_ARG(f, 0), ARCH_SYSCALL_ARG(f, 1), ARCH_SYSCALL_ARG(f, 2));
-        return p->status == READY || proc_schedule(f, false);
+        return p->status == READY || proc_wait_or_schedule(p, f);
     }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_EXIT) {
         int code = (int)(ARCH_SYSCALL_ARG(f, 0) & 255);
@@ -526,7 +526,7 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
             return true;
         }
         ++p->sleeps;
-        return proc_kernel_wait(p, f) || proc_schedule(f, false);
+        return proc_wait_or_schedule(p, f);
     }
     bool use_fuse = !p->thread_stack && vfs_mounted_aux(VFS_FUSE) && fuse_file_call(ARCH_SYSCALL_NUMBER(f));
     uint64_t original = ARCH_SYSCALL_ARG(f, 0);
@@ -540,5 +540,5 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
     }
     if (use_fuse) { fuse_syscall_result(p, f, original); }
     proc_file_defaults(0);
-    return (p->status != HASH_WAIT && p->status != SLEEPING && p->status != POLL_WAIT) || proc_schedule(f, false);
+    return (p->status != HASH_WAIT && p->status != SLEEPING && p->status != POLL_WAIT) || proc_wait_or_schedule(p, f);
 }

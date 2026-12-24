@@ -455,6 +455,10 @@ uint64_t proc_kernel_stack(struct process *p);
  * the handler must still return through proc_schedule instead: no kernel
  * stack, multicore slices, services or brokered calls. */
 bool proc_kernel_wait(struct process *p, struct exception_frame *f);
+/* Finish a system call whose handler may have armed a wait: when p waits,
+ * wait inside the kernel if possible, otherwise give the CPU away with
+ * proc_schedule() as before. */
+bool proc_wait_or_schedule(struct process *p, struct exception_frame *f);
 
 extern unsigned char process_arch_return[];
 
