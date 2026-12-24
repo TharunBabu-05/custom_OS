@@ -328,7 +328,7 @@ bool proc_kernel_wait(struct process *p, struct exception_frame *f)
     uint64_t begin = timer_ticks();
     arch_kernel_park(&p->kctx);
     /* Resumed by the kernel loop once the wait completed. */
-    p->parked_ticks += timer_ticks() - begin;
+    if (p->parked_sink) { *p->parked_sink += timer_ticks() - begin; }
     exception_dispatch_handoff(true);
     const struct process *space = proc_address_space(p);
     proc_view_owner = space->owner;
@@ -1283,13 +1283,15 @@ bool proc_dispatch_exception(struct exception_frame *f, unsigned events, bool ir
         : trap == ARCH_TRAP_FP                ? PROC_LATENCY_FP_TRAP
                                               : PROC_LATENCY_FAULT;
     struct process *faulting = proc_task_at(proc_current);
-    uint64_t started = timer_ticks(), parked = faulting->parked_ticks;
+    uint64_t started = timer_ticks(), parked = 0;
+    faulting->parked_sink = &parked;
     bool handled = proc_settle_copy_fault(f, dispatch_user_exception(f, events, irq_ok));
     if ((slot == PROC_LATENCY_DATA_ABORT || slot == PROC_LATENCY_INSTRUCTION_ABORT) && !proc_live(faulting)) {
         slot = PROC_LATENCY_FATAL_FAULT;
     }
-    /* Time parked in a kernel wait does not block anything. */
-    proc_latency_record(slot, timer_ticks() - started - (faulting->parked_ticks - parked));
+    /* Time parked in a kernel wait does not block anything. faulting is not
+     * read here for a system call: exiting can free it. */
+    proc_latency_record(slot, timer_ticks() - started - parked);
     vfs_identity(0, 0);
     proc_view_owner = 0;
     return handled;

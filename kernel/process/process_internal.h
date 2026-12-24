@@ -261,7 +261,9 @@ struct process {
     uint64_t kstack_top; /* this thread's kernel stack (0: the per-CPU stack); see proc_kernel_stack() */
     struct task_context kctx; /* the parked kernel path while kparked */
     struct compute_job *compute; /* work running for this caller (compute.c) */
-    uint64_t parked_ticks;
+    /* Ticks the current system call spent parked, kept by the dispatcher in
+     * its own frame: the process record may be freed before dispatch ends. */
+    uint64_t *parked_sink;
     bool kparked;
     bool thread_detached;
     uint64_t user_ticks, ready_ticks, user_tick_remainder, ready_tick_remainder, symbol_bias;
