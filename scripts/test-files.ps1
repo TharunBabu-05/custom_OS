@@ -6,7 +6,7 @@ Push-Location $ProjectRoot
 try {
     New-Item -ItemType Directory -Force build/file-tests | Out-Null
     $before=(Get-FileHash -LiteralPath $Image -Algorithm SHA256).Hash
-    $sources=@('tests/kfile_host.c','filesystem/kfile.c','filesystem/vfs.c','filesystem/fuse.c','filesystem/ramfs.c',
+    $sources=@('tests/kfile_host.c','filesystem/kfile.c','filesystem/page_cache.c','filesystem/vfs.c','filesystem/fuse.c','filesystem/ramfs.c',
         'filesystem/fat32.c','drivers/storage/partition.c','filesystem/persist.c','filesystem/data_extents.c','filesystem/ourfs_v7.c',
         'drivers/storage/block.c','lib/sha256.c','lib/compress.c','kernel/memory/heap.c')
     & $HostCompiler -DOUROS_PI5 -std=c11 -O2 -Wall -Wextra -Werror -Wmissing-prototypes -Iinclude @sources -o build/file-tests/test-files.exe

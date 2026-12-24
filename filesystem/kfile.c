@@ -2,6 +2,7 @@
  * identity while files are open. Other backends retain their pathname lease. */
 #include "kfile.h"
 #include "vfs.h"
+#include "page_cache.h"
 #include "console.h"
 #include "heap.h"
 #include "memory.h"
@@ -125,12 +126,7 @@ static void wipe(void *p, size_t n)
     volatile unsigned char *out = p;
     while (n--) { *out++ = 0; }
 }
-static void copy(void *d, const void *s, size_t n)
-{
-    unsigned char *out = d;
-    const unsigned char *in = s;
-    while (n--) { *out++ = *in++; }
-}
+static void copy(void *d, const void *s, size_t n) { __builtin_memcpy(d, s, n); }
 static struct descriptor *lookup(uint64_t owner, uint64_t token)
 {
     if (!owner || !token) { return NULL; }
@@ -727,7 +723,13 @@ static void warm_checked_page(struct description *file, uint64_t offset, size_t 
     if (!file->checked_page) { return; }
     size_t count = 0;
     file->checked_revision = 0;
-    if (vfs_v7_read_inode(file->v7_inode, base, file->checked_page, READ_AHEAD_BYTES, &count) == FS_OK && count) {
+    count = file->length > base ? file->length - base : 0;
+    if (count > READ_AHEAD_BYTES) { count = READ_AHEAD_BYTES; }
+    if (count && !page_cache_read(file->v7_inode, file->length, base, file->checked_page, count) &&
+        vfs_v7_read_inode(file->v7_inode, base, file->checked_page, READ_AHEAD_BYTES, &count) != FS_OK) {
+        count = 0;
+    }
+    if (count) {
         file->checked_offset = base;
         file->checked_bytes = (uint32_t)count;
         file->checked_revision = vfs_v7_revision();
@@ -790,7 +792,11 @@ read_at(uint64_t owner, uint64_t handle, void *buffer, size_t capacity, uint64_t
             } else if (f->plan) {
                 r = read_boot_cached(f, at, out, part, &got);
             } else if (f->v7_inode) {
-                r = vfs_v7_read_inode(f->v7_inode, (uint32_t)at, out, part, &got);
+                if (page_cache_read(f->v7_inode, f->length, at, out, part)) {
+                    got = part;
+                } else {
+                    r = vfs_v7_read_inode(f->v7_inode, (uint32_t)at, out, part, &got);
+                }
             } else {
                 r = vfs_read(f->path, (uint32_t)at, out, part, &got);
             }
@@ -1449,6 +1455,19 @@ void kfile_info(void)
         console_write(outcome[i]);
         console_write("=");
         console_u64(__atomic_load_n(&local_reads[i], __ATOMIC_RELAXED));
+    }
+    console_write("\n");
+    struct page_cache_stats cache = page_cache_stats();
+    static const char *const cache_names[] = {"pages",  "limit",     "hits",  "misses",
+                                              "filled", "evictions", "stale", "failures"};
+    const uint64_t cache_values[] = {cache.pages,  cache.limit,     cache.hits,  cache.misses,
+                                     cache.filled, cache.evictions, cache.stale, cache.failures};
+    console_write("Page cache");
+    for (unsigned i = 0; i < sizeof(cache_values) / sizeof(*cache_values); ++i) {
+        console_write(" ");
+        console_write(cache_names[i]);
+        console_write("=");
+        console_u64(cache_values[i]);
     }
     console_write("\n");
     console_write("Open files: ");

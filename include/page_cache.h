@@ -1,0 +1,21 @@
+#ifndef OUROS_PAGE_CACHE_H
+#define OUROS_PAGE_CACHE_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Clean file pages of OurFS v7 regular files (kernel plan task 533), keyed
+ * by inode and page index and stamped with the v7 revision they were read
+ * at: any v7 mutation advances the revision and retires every page. Boot
+ * CPU only. A miss reads up to PAGE_CACHE_READ_AHEAD pages from v7. */
+enum { PAGE_CACHE_READ_AHEAD = 16 };
+struct page_cache_stats {
+    uint64_t pages, limit, hits, misses, filled, evictions, stale, failures;
+};
+/* Copy [offset, offset + bytes) of a file of file_bytes bytes. False when
+ * the cache cannot hold the pages; the caller then reads v7 directly. */
+bool page_cache_read(unsigned inode, uint64_t file_bytes, uint64_t offset, void *buffer, size_t bytes);
+struct page_cache_stats page_cache_stats(void);
+/* Free up to pages cached pages and their entries (newest first). */
+unsigned page_cache_shrink(unsigned pages);
+#endif

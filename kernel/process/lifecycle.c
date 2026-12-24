@@ -1,4 +1,5 @@
 #include "process_internal.h"
+#include "page_cache.h"
 #include "accounts.h"
 
 static const struct uos_credentials *desktop_credentials;
@@ -531,7 +532,9 @@ int64_t proc_thread_detach(struct process *p, uint64_t tid)
 
 static struct background_resources background_usage(void)
 {
-    struct background_resources usage = {.pages = network_worker_dma_pages() + vfs_data_owned_pages()};
+    /* Cached file pages belong to the page cache, not to the app that read them. */
+    struct background_resources usage = {
+        .pages = network_worker_dma_pages() + vfs_data_owned_pages() + (unsigned)page_cache_stats().pages};
     uint32_t shared = 0;
     for (const struct supervised_service *s = proc_services; s; s = s->next) {
         const struct process *p = s->task;

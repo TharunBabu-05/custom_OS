@@ -113,6 +113,7 @@ enum page_kind {
     PAGE_KIND_TABLE,
     PAGE_KIND_HEAP,
     PAGE_KIND_DMA,
+    PAGE_KIND_CACHE,
     PAGE_KIND_COUNT
 };
 struct page_frame_info {

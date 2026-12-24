@@ -364,7 +364,7 @@ bool page_monitor_command(const char *line)
         console_write(" largest_order=");
         console_u64(report.largest_order);
         console_write("\n");
-        static const char *const kinds[PAGE_KIND_COUNT] = {"free", "kernel", "user", "table", "heap", "dma"};
+        static const char *const kinds[PAGE_KIND_COUNT] = {"free", "kernel", "user", "table", "heap", "dma", "cache"};
         console_write("Page frames");
         for (unsigned kind = 0; kind < PAGE_KIND_COUNT; ++kind) {
             console_write(" ");

@@ -75,6 +75,13 @@ bool page_free(uint64_t physical)
 /* These fixtures allocate small filesystem buffers from single pages. */
 bool page_alloc_run(unsigned count, uint64_t *physical) { return count == 1 && page_alloc(physical); }
 bool page_free_run(uint64_t physical, unsigned count) { return count == 1 && page_free(physical); }
+bool page_set_kind(uint64_t physical, unsigned count, enum page_kind kind, uint32_t owner)
+{
+    (void)physical;
+    (void)count;
+    (void)owner;
+    return kind == PAGE_KIND_CACHE || kind == PAGE_KIND_HEAP;
+}
 void console_write(const char *text) { (void)text; }
 void console_u64(uint64_t value) { (void)value; }
 static void put16(unsigned char *p, uint16_t n)
