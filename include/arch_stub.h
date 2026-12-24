@@ -21,6 +21,7 @@ struct task_context {
 
 enum { ARCH_SYSCALL_ARGS = 8, ARCH_FRAME_REGISTERS = 31, ARCH_CORE_ID = 0, ARCH_STUB_USER_STATUS = 1 };
 #define ARCH_USER_ADDRESS_LIMIT (1ULL << 39)
+#define ARCH_IRQ_MASKED(flags) (((flags) & 1) != 0)
 
 /* Arguments live in gpr[0..7] and the call number in gpr[16]. */
 #define ARCH_SYSCALL_NUMBER(f) ((f)->gpr[16])

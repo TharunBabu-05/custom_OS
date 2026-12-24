@@ -820,6 +820,8 @@ int proc_run(
                 proc_refresh();
                 if (!proc_foreground_live()) { break; }
                 proc_service_file_hashes(flags);
+                proc_compute_flags = flags;
+                proc_service_compute(flags);
                 bool checkpoint = proc_network_checkpoint;
                 proc_network_checkpoint = false;
                 unsigned slots = proc_scheduled_slots();

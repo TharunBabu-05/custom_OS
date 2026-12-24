@@ -571,6 +571,7 @@ static uint64_t next_process_deadline(void)
 
 void proc_idle_wait(uint64_t flags)
 {
+    if (proc_compute_pending() && !proc_service_slice) { return; }
     if (proc_hashes_pending && !proc_service_slice) {
         if (proc_hash_computing) { return; }
         for (const struct process *p = proc_tasks; p; p = p->next) {
@@ -690,7 +691,7 @@ bool proc_reschedule(struct exception_frame *frame, bool timer, bool deadline)
     proc_save_user_registers(old);
     proc_refresh();
     if (proc_service_slice || !proc_foreground_live()) { goto kernel; }
-    if (proc_hashes_pending && timer) { goto kernel; }
+    if ((proc_hashes_pending || proc_compute_pending()) && timer) { goto kernel; }
     if (timer && network_worker_due()) {
         proc_network_checkpoint = true;
         goto kernel;

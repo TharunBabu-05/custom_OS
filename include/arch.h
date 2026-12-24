@@ -54,6 +54,7 @@
  *     arch_cpu_relax(), arch_load_acquire32(word), arch_random64(&value)
  *     arch_cpu_local()                     this CPU's per-CPU pointer.
  *     ARCH_CORE_ID                         uos_child_core architecture value.
+ *     ARCH_IRQ_MASKED(flags)               irq_save() result had IRQs masked.
  */
 #ifndef OUROS_ARCH_H
 #define OUROS_ARCH_H

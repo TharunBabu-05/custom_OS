@@ -161,6 +161,7 @@
         'kernel/process/ipc.c'
         'kernel/process/signal.c'
         'kernel/process/sched_broker.c'
+        'kernel/process/compute.c'
         'kernel/process/terminal.c'
         'kernel/process/fd.c'
         'kernel/process/fd_local.c'

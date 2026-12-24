@@ -104,6 +104,7 @@ enum status {
     HASH_WAIT,
     FILE_LOCK_WAIT,
     WRITEBACK_WAIT,
+    COMPUTE_WAIT, /* long kernel work runs for this caller (compute.c) */
     EXITED,
     FAULTED,
     TIMED_OUT,
@@ -259,6 +260,7 @@ struct process {
     uint64_t sp, stack_low, stack_top, thread_pointer, thread_stack, owner, calls, dispatches, esr, far, pc;
     uint64_t kstack_top; /* this thread's kernel stack (0: the per-CPU stack); see proc_kernel_stack() */
     struct task_context kctx; /* the parked kernel path while kparked */
+    struct compute_job *compute; /* work running for this caller (compute.c) */
     uint64_t parked_ticks;
     bool kparked;
     bool thread_detached;
@@ -459,6 +461,13 @@ bool proc_kernel_wait(struct process *p, struct exception_frame *f);
  * wait inside the kernel if possible, otherwise give the CPU away with
  * proc_schedule() as before. */
 bool proc_wait_or_schedule(struct process *p, struct exception_frame *f);
+/* Run run(state) as preemptible kernel work while p waits inside the kernel
+ * (task 526). bytes of state are copied out and back. Returns false, having
+ * run nothing, when that is not possible here; the caller then runs it. */
+bool proc_compute(struct process *p, struct exception_frame *f, void (*run)(void *), void *state, size_t bytes);
+void proc_service_compute(uint64_t flags);
+bool proc_compute_pending(void);
+extern uint64_t proc_compute_flags;
 
 extern unsigned char process_arch_return[];
 

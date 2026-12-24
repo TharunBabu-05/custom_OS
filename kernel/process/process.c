@@ -552,7 +552,8 @@ static unsigned public_state(const struct process *p)
         case READY: return p == proc_task_at(proc_current) ? UOS_PROCESS_RUNNING : UOS_PROCESS_READY;
         case SLEEPING:
         case HASH_WAIT:
-        case WRITEBACK_WAIT: return UOS_PROCESS_SLEEPING;
+        case WRITEBACK_WAIT:
+        case COMPUTE_WAIT: return UOS_PROCESS_SLEEPING;
         case INPUT_WAIT: return UOS_PROCESS_INPUT;
         case CHILD_WAIT: return UOS_PROCESS_WAIT_CHILD;
         case PIPE_READ_WAIT: return UOS_PROCESS_PIPE_READ;

@@ -95,4 +95,6 @@ void process_slice_fp_enter(struct smp_user_slice *);
 void process_slice_fp_exit(struct smp_user_slice *);
 /* Print the process and thread that own the kernel stack with this top. */
 void process_report_kernel_stack(uint64_t top);
+/* Monitor report of the kernel compute jobs (computeinfo). */
+void process_compute_info(void);
 #endif
