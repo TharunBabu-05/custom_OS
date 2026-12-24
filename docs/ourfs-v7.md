@@ -259,11 +259,14 @@ The kernel keeps clean pages of v7 regular files in a page cache
 index and stamped with the volume revision; every v7 mutation advances
 the revision, so a cached page is never served after any change. A miss
 reads the missing run of up to 16 pages (64 KiB) with one v7 read. The
-cache uses at most a quarter of RAM (256 MiB at most), stops growing while
-less than an eighth of RAM is free, and then reuses its own pages in clock
-order. `fileinfo` prints `Page cache pages=.. limit=.. hits=.. misses=..
-filled=.. evictions=.. stale=.. failures=..` and `pageaudit` counts its
-frames as `cache`. Writes and file mappings do not use it yet.
+cache grows while the general zone's free pages stay above the high
+reclaim watermark (to at most three quarters of RAM, 256 MiB), then reuses
+its own pages in clock order, and the PMM's reclaim takes pages back from
+it under pressure (see [reclaim](core-vm-smp.md#memory-reclaim)). Its
+entries and hash table live in whole PMM pages, not the kernel heap.
+`fileinfo` prints `Page cache pages=.. limit=.. hits=.. misses=..
+filled=.. evictions=.. stale=.. failures=.. reclaimed=.. metadata=..`
+and `pageaudit` counts its frames as `cache`. Writes and file mappings do not use it yet.
 `scripts/test-page-cache-qemu.py` builds a 96 MiB large-index volume with
 a 64 MiB file and reads it twice from QEMU.
 

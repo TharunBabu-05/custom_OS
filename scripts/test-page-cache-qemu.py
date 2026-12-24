@@ -32,15 +32,16 @@ FILE_BYTES = 64 * 1024 * 1024
 CHUNK = 4096
 
 
-def contents(offset):
+def contents(offset, file=0):
     """Deterministic, incompressible-enough file bytes for one chunk."""
-    return hashlib.shake_256(offset.to_bytes(8, "little")).digest(CHUNK)
+    return hashlib.shake_256(offset.to_bytes(8, "little") + bytes([file])).digest(CHUNK)
 
 
-def build_image(image, directory, compiler):
+def build_image(image, directory, compiler, files=1):
+    """Files are /big64, then /big64b, /big64c ... of FILE_BYTES each."""
     disk = Path(directory) / "page-cache.img"
-    subprocess.run([sys.executable, str(ROOT / "scripts/mkfs-v7.py"), str(image), str(disk), "--data-mib", "96",
-                    "--large-index"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([sys.executable, str(ROOT / "scripts/mkfs-v7.py"), str(image), str(disk), "--data-mib",
+                    str(32 + 64 * files), "--large-index"], check=True, stdout=subprocess.DEVNULL)
     helper = Path(directory) / "v7-file-transfer.exe"
     subprocess.run([str(compiler), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Iinclude",
                     "scripts/v7-file-transfer.c", "filesystem/ourfs_v7.c", "drivers/storage/block.c", "lib/sha256.c",
@@ -49,18 +50,21 @@ def build_image(image, directory, compiler):
         size = raw.seek(0, 2)
         raw.seek(0)
         first, sectors = FORMAT["data_partition"](raw.read(512), size // 512)
-    digest = hashlib.sha256()
     # restore formats a fresh large-index volume, then expects the root first.
-    lines = [f"D {0o755} 0 0 0 {b'/'.hex()}\n", f"F {0o644} 0 0 {FILE_BYTES} {b'/big64'.hex()}\n"]
+    lines = [f"D {0o755} 0 0 0 {b'/'.hex()}\n"]
     # Binary pipe: a text pipe on Windows would end each line with CR LF.
     with subprocess.Popen([str(helper), "restore", str(disk), str(first), str(sectors)],
                           stdin=subprocess.PIPE) as process:
         process.stdin.write("".join(lines).encode())
-        for offset in range(0, FILE_BYTES, CHUNK):
-            data = contents(offset)
-            digest.update(data)
-            process.stdin.write(f"B {offset} {data.hex()}\n".encode())
-        process.stdin.write(f"H {digest.hexdigest()}\n".encode())
+        for file in range(files):
+            name = ("/big64" + ("" if not file else chr(ord("a") + file))).encode()
+            process.stdin.write(f"F {0o644} 0 0 {FILE_BYTES} {name.hex()}\n".encode())
+            digest = hashlib.sha256()
+            for offset in range(0, FILE_BYTES, CHUNK):
+                data = contents(offset, file)
+                digest.update(data)
+                process.stdin.write(f"B {offset} {data.hex()}\n".encode())
+            process.stdin.write(f"H {digest.hexdigest()}\n".encode())
         process.stdin.close()
         assert process.wait() == 0, "v7 import failed"
     return disk

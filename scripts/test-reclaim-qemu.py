@@ -1,10 +1,10 @@
 """Reclaim cached file pages under memory pressure in QEMU (kernel plan task 534).
 
-A 128 MiB guest boots with the 64 MiB OurFS v7 file of
-scripts/test-page-cache-qemu.py, so the page cache cannot hold the whole
-file once free memory reaches the high watermark. `PERF.ELF read` then
-reads the file 32 times (2 GiB in total), evicting its own pages as it
-goes. Next, `PERF.ELF fill` maps and touches anonymous memory that is
+A 128 MiB guest boots with two 64 MiB OurFS v7 files built as in
+scripts/test-page-cache-qemu.py; the page cache cannot hold both once free
+memory reaches the high watermark. `PERF.ELF read` reads them alternately,
+two passes each time, 32 passes in all (2 GiB), so the cache evicts its
+own pages as it goes. Next, `PERF.ELF fill` maps and touches anonymous memory that is
 only available after reclaim gives cached pages back. Free memory must
 never fall below the min watermark, every pass must return the same
 bytes, and no kernel stretch may exceed the warm latency budget in
@@ -32,7 +32,7 @@ def values(line):
 def run(kernel, image, compiler, fill_mib):
     budget = json.loads((ROOT / "docs/kernel-latency-budget.json").read_text())["max_us"]
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
-        disk = CACHE["build_image"](image, directory, compiler)
+        disk = CACHE["build_image"](image, directory, compiler, files=2)
         with CACHE["boot"](kernel, disk, 128) as process:
             guest = Console(process)
             try:
@@ -42,11 +42,14 @@ def run(kernel, image, compiler, fill_mib):
                 guest.check("timerstart", "Periodic physical timer started")
                 guest.check("storageinit", "/boot: FAT32")
                 guest.check("datainit", "/data: OurFS v7")
-                total = guest.check(f"appterm 300 /boot/PERF.ELF read /data/big64 {PASSES}",
-                                    "PERF {\"name\":\"read-total\"", 1200)
-                guest.wait("App resources restored", 60)
-                read = json.loads(re.search(r"PERF (\{.*\})", total).group(1))
-                assert read["amount"] == PASSES * 64 * 1024 * 1024, read
+                # Two 64 MiB files, read alternately: together they do not fit.
+                read_bytes = 0
+                for i in range(PASSES // 2):
+                    path = "/data/big64" if i % 2 == 0 else "/data/big64b"
+                    warm = guest.check(f"appterm 300 /boot/PERF.ELF read {path}", "PERF {\"name\":\"read-warm\"", 310)
+                    guest.wait("App resources restored", 60)
+                    read_bytes += 2 * json.loads(re.search(r"PERF (\{.*\})", warm).group(1))["amount"]
+                assert read_bytes == PASSES * 64 * 1024 * 1024, read_bytes
                 cache = values(guest.check("fileinfo", "Page cache"))
                 assert cache["evictions"] > 0 and cache["failures"] == 0, cache
                 # The budget is for warm kernel paths (QEMU translates code the
@@ -60,7 +63,9 @@ def run(kernel, image, compiler, fill_mib):
                     filled = guest.check(f"appterm 120 /boot/PERF.ELF fill {fill_mib}", "PERF {\"name\":\"fill\"",
                                          130)
                     guest.wait("App resources restored", 60)
-                latency = values(guest.check("kernellatency", "Kernel latency v1"))
+                latency_line = guest.check("kernellatency", "Kernel latency v1")
+                latency = values(latency_line)
+                slowest = guest.wait("Kernel latency slowest source", 10).strip()
                 guest.send("pageaudit")
                 reclaim = values(guest.wait("Page reclaim", 20))
                 after = values(guest.check("fileinfo", "Page cache"))
@@ -71,8 +76,8 @@ def run(kernel, image, compiler, fill_mib):
     assert reclaim["lowest_free"] >= reclaim["min"], reclaim
     assert reclaim["direct_pages"] + reclaim["background_pages"] > 0, reclaim
     assert after["reclaimed"] > 0 and after["pages"] < cache["pages"], (cache, after)
-    assert latency["max_us"] <= budget, (latency, budget)
-    print(f"PASS: a 128 MiB guest read a 64 MiB v7 file {PASSES} times (2 GiB) while the page cache held at most "
+    assert latency["max_us"] <= budget, (latency_line.strip(), slowest, budget)
+    print(f"PASS: a 128 MiB guest read two 64 MiB v7 files {PASSES} times in all (2 GiB) while the page cache held at most "
           f"{cache['pages']} pages and evicted {cache['evictions']}; mapping {fill_mib} MiB reclaimed "
           f"{after['reclaimed']} cached pages ({reclaim['direct_pages']} direct, {reclaim['background_pages']} "
           f"background). Free memory never fell below {reclaim['lowest_free']} pages (min watermark "

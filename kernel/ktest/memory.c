@@ -104,6 +104,48 @@ static void page_sharing(struct ktest *t)
     KTEST_CHECK(t, pages_audit(&audit) && audit.shared_pages == shared);
 }
 
+/* Direct reclaim (task 534): with memory exhausted, an allocation succeeds
+ * by having the registered shrinker give back reclaimable pages. Only on
+ * a small machine (the host test), where exhausting memory is harmless. */
+enum { RECLAIM_TAKEN = 16384, RECLAIMABLE = 256 };
+static uint64_t taken[RECLAIM_TAKEN], reclaimable[RECLAIMABLE];
+static unsigned reclaimable_count;
+static unsigned test_shrinker(unsigned pages)
+{
+    unsigned freed = 0;
+    while (freed < pages && reclaimable_count) { freed += page_free(reclaimable[--reclaimable_count]); }
+    return freed;
+}
+
+static void page_reclaim_direct(struct ktest *t)
+{
+    if (page_reclaim_stats().free > RECLAIM_TAKEN / 2) { return; }
+    uint64_t before = live_pages();
+    struct page_reclaim_stats start = page_reclaim_stats();
+    page_shrinker previous = page_reclaim_register(test_shrinker);
+    unsigned count = 0;
+    while (count < RECLAIM_TAKEN && page_alloc(&taken[count])) { ++count; }
+    KTEST_CHECK(t, count < RECLAIM_TAKEN && count > RECLAIMABLE);
+    uint64_t spare;
+    KTEST_CHECK(t, !page_alloc(&spare));
+    /* Hand some pages to the shrinker: allocations now succeed through it. */
+    while (reclaimable_count < RECLAIMABLE) { reclaimable[reclaimable_count++] = taken[--count]; }
+    unsigned extra = 0;
+    while (extra < RECLAIMABLE / 2 && page_alloc(&taken[count])) {
+        ++count;
+        ++extra;
+    }
+    struct page_reclaim_stats after = page_reclaim_stats();
+    KTEST_CHECK(t, extra == RECLAIMABLE / 2 && after.direct_pages >= start.direct_pages + extra);
+    KTEST_CHECK(t, after.direct_runs > start.direct_runs && after.lowest_free <= start.min);
+    while (count) { KTEST_CHECK(t, page_free(taken[--count])); }
+    (void)test_shrinker(RECLAIMABLE);
+    KTEST_CHECK(t, page_reclaim_register(previous) == test_shrinker);
+    KTEST_CHECK(t, live_pages() == before);
+    struct page_audit audit;
+    KTEST_CHECK(t, pages_audit(&audit));
+}
+
 static void heap_sizes(struct ktest *t)
 {
     static const size_t sizes[] = {1, 15, 16, 100, 1000, 4000, 5000, 20000};
@@ -150,9 +192,9 @@ static void heap_resize(struct ktest *t)
     KTEST_CHECK(t, heap_check());
 }
 
-static const struct ktest_case cases[] = {{"page-single", page_single},   {"page-run", page_run},
-                                          {"page-aligned", page_aligned}, {"page-distinct", page_distinct},
-                                          {"page-frames", page_frames},   {"page-sharing", page_sharing},
-                                          {"heap-sizes", heap_sizes},     {"heap-resize", heap_resize}};
+static const struct ktest_case cases[] = {
+    {"page-single", page_single},          {"page-run", page_run},       {"page-aligned", page_aligned},
+    {"page-distinct", page_distinct},      {"page-frames", page_frames}, {"page-sharing", page_sharing},
+    {"page-reclaim", page_reclaim_direct}, {"heap-sizes", heap_sizes},   {"heap-resize", heap_resize}};
 
 KTEST_SUITE(ktest_memory_suite, "memory", cases);

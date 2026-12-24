@@ -355,6 +355,27 @@ tagging, use after free, double free and reference overflow on the host
 and in the kernel; `scripts/test-broker-share-qemu.py --debug-kernel`
 audits 500 forks.
 
+## Memory reclaim
+
+The general zone (managed pages outside the DMA, heap and user pools) has
+min, low and high watermarks at 1/64, 1/32 and 1/16 of its pages (task
+534). A subsystem with reclaimable pages registers a shrinker
+(`page_reclaim_register()`); today that is the page cache, whose clock
+gives a recently used page one second chance and limits each search to
+256 pages so a fault stays within the latency budget. An allocation that
+would take the zone below the min watermark, or that fails, first calls
+the shrinker in bounded batches (direct reclaim). A timer tick that finds
+the zone below the low watermark returns to the kernel loop, whose
+`page_reclaim_service()` reclaims back up to the high watermark
+(background reclaim). `pageaudit` prints `Page reclaim free=.. min=..
+low=.. high=.. lowest_free=.. direct_runs=.. direct_pages=..
+background_runs=.. background_pages=.. direct_failures=..` and checks the
+zone's free count against the bitmap. Anonymous pages are not reclaimed
+yet: that needs general swap (task 535). The `memory.page-reclaim` ktest
+case drives direct reclaim with a test shrinker on the host, and
+`scripts/test-reclaim-qemu.py` reads 2 GiB through the cache in a 128 MiB
+guest and then maps 48 MiB of anonymous memory.
+
 ## Worker-local ARG and GETCWD
 
 Besides the four scalar calls, a slice now completes `UOS_SYS_ARG` and

@@ -316,6 +316,23 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   Still open: `write` and file mappings through the cache, dirty pages
   with writeback by a kernel thread and `fsync`, and reclaim under
   pressure (task 534).
+- **534 (2026-12-25): done for file pages on QEMU.** The general zone has
+  min, low and high watermarks. Subsystems with reclaimable pages register a
+  shrinker; the page cache is the first. An allocation below the min
+  watermark, or one that fails, reclaims in bounded batches (direct
+  reclaim). A timer tick below the low watermark returns to the kernel
+  loop, which reclaims to the high watermark (background reclaim). The page
+  cache's clock is the active and inactive split: a referenced page gets
+  one second chance, and each search gives at most 256 of them.
+  `scripts/test-reclaim-qemu.py` boots a 128 MiB guest and reads two
+  64 MiB v7 files 32 times (2 GiB) through a cache that evicts about
+  239,000 pages. Mapping 48 MiB of anonymous memory then takes about 14,500
+  pages back. Free memory never fell below the min watermark, and the
+  longest kernel stretch was 930–1,412 µs (budget 2,000). A ktest case
+  checks direct reclaim deterministically on the host. Found: the cache's
+  entries had exhausted the small kernel heap that user faults need, so
+  they now live in PMM pages; and one 48 MiB `munmap` blocks about 30 ms.
+  Still open: anonymous pages (needs swap, task 535) and that `munmap`.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

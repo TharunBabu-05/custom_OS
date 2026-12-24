@@ -808,16 +808,17 @@ static bool writeback_queue(void)
     return true;
 }
 
-/* perf read PATH: read a file sequentially twice in 512-byte calls (the
+/* perf read PATH [PASSES]: read a file sequentially in 512-byte calls (the
  * numbered read limit), first cold after boot and then warm, and report
- * both passes (task 533). */
-static bool read_bench(const char *path)
+ * both passes (task 533). With more than two passes it also reports the
+ * total; every pass must read the same bytes. */
+static bool read_bench(const char *path, unsigned passes)
 {
-    uint64_t sums[2] = {0}, sizes[2] = {0};
-    for (unsigned pass = 0; pass < 2; ++pass) {
+    uint64_t sums[2] = {0}, sizes[2] = {0}, all = (uint64_t)uos_time_us(), total = 0;
+    for (unsigned pass = 0; pass < passes; ++pass) {
         int64_t fd = uos_nfd_open(path, UOS_READ);
         if (fd < 0) { return false; }
-        uint64_t start = (uint64_t)uos_time_us();
+        uint64_t start = (uint64_t)uos_time_us(), sum = 0, size = 0;
         for (;;) {
             int64_t n = uos_nfd_read((unsigned)fd, check, 512);
             if (n < 0) {
@@ -825,14 +826,48 @@ static bool read_bench(const char *path)
                 return false;
             }
             if (!n) { break; }
-            for (int64_t i = 0; i < n; i += 61) { sums[pass] = sums[pass] * 31 + check[i]; }
-            sizes[pass] += (uint64_t)n;
+            for (int64_t i = 0; i < n; i += 61) { sum = sum * 31 + check[i]; }
+            size += (uint64_t)n;
         }
-        if (uos_nfd_close((unsigned)fd) || !result(pass ? "read-warm" : "read-cold", sizes[pass], start)) {
+        total += size;
+        if (uos_nfd_close((unsigned)fd) || (pass < 2 && !result(pass ? "read-warm" : "read-cold", size, start))) {
+            return false;
+        }
+        if (pass < 2) {
+            sums[pass] = sum;
+            sizes[pass] = size;
+        } else if (sum != sums[0] || size != sizes[0]) {
             return false;
         }
     }
-    return sizes[0] && sizes[0] == sizes[1] && sums[0] == sums[1];
+    return sizes[0] && sizes[0] == sizes[1] && sums[0] == sums[1] && (passes == 2 || result("read-total", total, all));
+}
+
+/* perf fill MIB: map, touch and check MIB MiB of anonymous memory, so the
+ * kernel must reclaim cached file pages to provide it (task 534). */
+static bool fill_bench(const char *text)
+{
+    uint64_t mib = 0;
+    for (const char *p = text; *p; ++p) {
+        if (*p < '0' || *p > '9' || mib > 1024) { return false; }
+        mib = mib * 10 + (uint64_t)(*p - '0');
+    }
+    if (!mib || mib > 1024) { return false; }
+    size_t bytes = (size_t)mib << 20;
+    uint64_t start = (uint64_t)uos_time_us();
+    int64_t base = uos_mmap(NULL, bytes, UOS_READ | UOS_WRITE, UOS_MAP_PRIVATE | UOS_MAP_ANON, 0, 0);
+    if (base < 0) { return false; }
+    volatile unsigned char *data = (void *)(uintptr_t)base;
+    for (size_t at = 0; at < bytes; at += PAGE) { data[at] = (unsigned char)(at / PAGE * 7 + 1); }
+    for (size_t at = 0; at < bytes; at += PAGE) {
+        if (data[at] != (unsigned char)(at / PAGE * 7 + 1)) { return false; }
+    }
+    /* Unmap in 1 MiB pieces: one munmap of the whole region frees every page
+     * in a single kernel stretch, longer than the latency budget. */
+    for (size_t at = 0; at < bytes; at += 1u << 20) {
+        if (uos_munmap((void *)(uintptr_t)(base + at), 1u << 20)) { return false; }
+    }
+    return result("fill", bytes, start);
 }
 
 int app_main(void)
@@ -843,9 +878,19 @@ int app_main(void)
     bool ok;
     if (argc == 1) {
         ok = fork_bench() && memory_bench() && pipe_bench();
-    } else if (argc == 3 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "read") &&
+    } else if ((argc == 3 || argc == 4) && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "read") &&
                uos_arg(2, first, sizeof(first)) > 0) {
-        ok = read_bench(first);
+        unsigned passes = 2;
+        if (argc == 4 && uos_arg(3, third, sizeof(third)) > 0) {
+            passes = 0;
+            for (const char *p = third; *p >= '0' && *p <= '9' && passes < 1000; ++p) {
+                passes = passes * 10 + (unsigned)(*p - '0');
+            }
+        }
+        ok = passes >= 2 && passes <= 1000 && read_bench(first, passes);
+    } else if (argc == 3 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "fill") &&
+               uos_arg(2, first, sizeof(first)) > 0) {
+        ok = fill_bench(first);
     } else if (argc == 2 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "io-drain")) {
         ok = io_drain();
     } else if (argc == 2 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "io-pin-quota")) {
