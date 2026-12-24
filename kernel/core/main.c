@@ -126,6 +126,21 @@ static bool equal(const char *a, const char *b)
     }
     return *a == *b;
 }
+
+/* line is prefix followed by a decimal number that fits in 32 bits. */
+static bool prefixed_number(const char *line, const char *prefix, unsigned *value)
+{
+    while (*prefix && *line == *prefix) {
+        ++line;
+        ++prefix;
+    }
+    if (*prefix || !*line) { return false; }
+    uint64_t n = 0;
+    for (; *line >= '0' && *line <= '9' && n <= UINT32_MAX; ++line) { n = n * 10 + (unsigned)(*line - '0'); }
+    if (*line || n > UINT32_MAX) { return false; }
+    *value = (unsigned)n;
+    return true;
+}
 void exception_fatal(unsigned long vector, unsigned long esr, unsigned long elr, unsigned long far)
 {
     irq_fatal_stop();
@@ -1130,6 +1145,7 @@ static void command(const char *line)
         console_write("suspend 1..60 (cooperative timer/input wake)\n");
         console_write("crash on | crash off | crashsave | crashinfo (persisted fault summary)\n");
         console_write("uartirq on | off | status | cpu 0xAFFINITY (direct PL011 receive route)\n");
+        console_write("uarttx [throttle BYTES_PER_TICK] (console transmit ring; 0 = no throttle)\n");
         console_write("cpulist cpustate cpuidle cacheinfo atomictest\n");
         console_write("ktest [memory|scheduler|vfs] (in-kernel unit tests) | kstackinfo | kstacktest [overflow]\n");
         console_write("attestinfo | auditinfo | keyload NAME [PATH]\n");
@@ -1298,6 +1314,31 @@ static void command(const char *line)
         console_write(mmu_enabled() ? "on\n" : "off\n");
         console_write(
             ramfs_get_stats().ready ? "Root filesystem: RAMFS (volatile).\n" : "Root filesystem unavailable.\n");
+    } else if (equal(line, "uarttx") || prefixed_number(line, "uarttx throttle ", &(unsigned){0})) {
+        unsigned throttle;
+        if (prefixed_number(line, "uarttx throttle ", &throttle)) { uart_tx_throttle(throttle); }
+        struct uart_tx_status tx = uart_tx_status();
+        console_write("Console TX ring: enabled=");
+        console_write(tx.enabled ? "yes" : "no");
+        console_write(" direct=");
+        console_u64(tx.direct);
+        console_write(" queued=");
+        console_u64(tx.queued);
+        console_write(" drained=");
+        console_u64(tx.drained);
+        console_write(" synchronous=");
+        console_u64(tx.synchronous);
+        console_write(" full_waits=");
+        console_u64(tx.full_waits);
+        console_write(" services=");
+        console_u64(tx.services);
+        console_write(" peak=");
+        console_u64(tx.peak);
+        console_write(" pending=");
+        console_u64(tx.pending);
+        console_write(" throttle=");
+        console_u64(tx.throttle);
+        console_write("\n");
     } else if (equal(line, "uartinfo")) {
         struct uart_rx_status status = uart_rx_status();
         console_write(status.fifo ? "PL011 FIFO=on" : "PL011 FIFO=off");

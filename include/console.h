@@ -37,6 +37,18 @@ void uart_rx_interrupt_enable(bool);
 void uart_rx_interrupt_mask(void);
 void uart_rx_interrupt(bool worker);
 void uart_drain(void);
+/* Console transmit ring (drivers/uart/pl011.c). uart_tx_service() runs on
+ * the boot CPU's periodic tick. uart_tx_throttle(n) is a diagnostic that
+ * lets only n bytes per tick into the FIFO (0 turns it off), so QEMU's
+ * never-full FIFO behaves like a slow serial line. */
+struct uart_tx_status {
+    uint64_t direct, queued, drained, synchronous, full_waits, services;
+    unsigned peak, pending, throttle;
+    bool enabled;
+};
+void uart_tx_service(void);
+void uart_tx_throttle(unsigned bytes_per_tick);
+struct uart_tx_status uart_tx_status(void);
 /* Normalizes CRLF and reports RX errors after discarding through Enter. */
 int console_getc(void);
 /* Printable ASCII, max 128 bytes. No echo; empty/invalid/overflow input is

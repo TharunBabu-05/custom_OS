@@ -4,7 +4,8 @@ param([ValidateSet('check','virt','rpi5','rpi_zero2w','handoff-test')][string]$T
       [ValidateSet('Gcc','Clang')][string]$Compiler='Gcc',[string]$ClangDirectory,
       [switch]$DebugMemory,[string[]]$ExecPublicKey,[string[]]$PackageTrustPin,
       [ValidateSet('diagnostic','release')][string]$KernelProfile='diagnostic',
-      [ValidateSet('auto','on','off')][string]$ThreadKernelStacks='auto')
+      [ValidateSet('auto','on','off')][string]$ThreadKernelStacks='auto',
+      [ValidateSet('auto','on','off')][string]$ConsoleTxRing='auto')
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/compact-symbols.ps1"
 . "$PSScriptRoot/reproducible.ps1"
@@ -125,6 +126,11 @@ try {
         # Pi images keep the per-CPU stack until a Pi 5 capture exists.
         if ($ThreadKernelStacks -eq 'on' -or ($ThreadKernelStacks -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
             $common+='-DOUROS_THREAD_KERNEL_STACKS'
+        }
+        # Console transmit ring (task 525). Pi images keep the polled PL011 path
+        # until a capture shows the ring draining from the tick on the Pi 5.
+        if ($ConsoleTxRing -eq 'on' -or ($ConsoleTxRing -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
+            $common+='-DOUROS_CONSOLE_TX_RING'
         }
         New-Item -ItemType Directory -Force -Path $out | Out-Null
         $keyFlags=@('-DOUROS_KERNEL_EXEC_VERIFY')

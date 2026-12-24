@@ -188,15 +188,27 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   handoff-test builds enable it; the Pi 5 and Zero 2 W images keep the
   per-CPU stack (`build.ps1 -ThreadKernelStacks on` selects it) until a
   capture exists.
-- **524, first part (2026-12-24).** A system call can wait inside the kernel:
+- **524 (2026-12-24): partly done.** A system call can wait inside the kernel:
   `proc_kernel_wait()` parks the handler on the thread's kernel stack
   (`arch_kernel_park`), the boot CPU's kernel loop runs other work and later
   continues the handler (`arch_kernel_resume`), and `proc_reschedule()` never
   switches to a parked thread directly. `UOS_SYS_SLEEP_MS` and
-  `UOS_SYS_SLEEP_US` use it on the boot CPU; multicore slices, services and
-  brokered calls keep the old wait path. Still open: pipe, futex and event
-  waits, wakeups that do not need the boot CPU, and the DPOR and fairness
-  checks.
+  `UOS_SYS_SLEEP_US` used it first. **Second part (same day):** every system
+  call that arms a wait now finishes through `proc_wait_or_schedule()`, so
+  pipe and stdio reads and writes, futex (`WORD_WAIT`), event, poll, signal,
+  thread join, waitpid, IPC, UDP and file hash waits also wait inside the
+  kernel on the boot CPU. Multicore slices, services and brokered calls keep
+  the old wait path. Still open: wakeups that do not need the boot CPU, and
+  the DPOR and fairness checks.
+- **525 (2026-12-24): done on QEMU; Pi 5 capture pending.** The PL011 driver
+  queues console output in a 4 KiB transmit ring when the FIFO is full and
+  drains it from the boot CPU's timer tick and the PL011 interrupt; worker
+  CPUs, early boot and everything after `irq_fatal_stop()` write
+  synchronously after flushing the ring, so panics stay complete and in
+  order. Only a full ring still waits. `uarttx throttle N` makes QEMU's
+  never-full FIFO behave like a slow line for testing. The Pi images keep
+  the polled path (`build.ps1 -ConsoleTxRing on` selects the ring) until a
+  capture shows it on the Pi 5.
 - **561, first part (2026-12-24).** The in-kernel test runner:
   `ktest [SUITE]` runs suites from `kernel/ktest` (allocators, scheduler
   queues, RAMFS) in the kernel and natively on the host; see

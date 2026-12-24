@@ -1,8 +1,17 @@
 /* Arm PL011 DDI0183: offsets and bits, 32-bit accesses.
- * The caller supplies the CPU physical base and UART input clock. */
+ * The caller supplies the CPU physical base and UART input clock.
+ *
+ * Transmit ring (kernel plan task 525, OUROS_CONSOLE_TX_RING): on the boot
+ * CPU, uart_putc() queues a byte when the transmit FIFO is full instead of
+ * busy-waiting, and uart_tx_service() moves queued bytes into the FIFO
+ * from the periodic timer tick and the PL011 interrupt. Worker CPUs, early
+ * boot and every path after irq_fatal_stop() (no periodic timer) write
+ * synchronously, after the ring has been flushed, so output stays in order
+ * and a panic is never lost in the ring. Only a full ring still waits. */
 #include "console.h"
 #include "cpu.h"
 #include "irq.h"
+#include "smp.h"
 enum {
     DR = 0x00,
     ECR = 0x04,
@@ -25,6 +34,7 @@ enum {
     RX_ERRORS = 0xf00
 };
 enum { RX_IRQ_MASK = (1u << 4) | (1u << 6) | (RX_ERRORS >> 1), RX_QUEUE = 1024, RX_DRAIN_BUDGET = 64 };
+enum { TX_FULL = 1u << 5, TX_BUSY = 1u << 3, TX_RING = 4096 };
 static uintptr_t uart_base;
 static struct uart_rx_status rx;
 static unsigned char pending[RX_QUEUE];
@@ -38,6 +48,14 @@ static void increment(uint64_t *value)
     /* A single producer owns these counters in each routing mode. */
     __atomic_store_n(value, __atomic_load_n(value, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
 }
+#ifdef OUROS_PL011_HOST_TEST
+/* tests/pl011_tx_host.c simulates the registers. */
+uint32_t pl011_test_read(unsigned offset);
+void pl011_test_write(unsigned offset, uint32_t value);
+static uint32_t read_reg(unsigned offset) { return pl011_test_read(offset); }
+static void write_reg(unsigned offset, uint32_t value) { pl011_test_write(offset, value); }
+#define BARRIER() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+#else
 static uint32_t read_reg(unsigned offset)
 {
     uint32_t value = *(volatile uint32_t *)(uart_base + offset);
@@ -49,6 +67,8 @@ static void write_reg(unsigned offset, uint32_t value)
     __asm__ volatile("dmb sy" ::: "memory");
     *(volatile uint32_t *)(uart_base + offset) = value;
 }
+#define BARRIER() __asm__ volatile("dsb sy" ::: "memory")
+#endif
 bool uart_init(uintptr_t base, uint32_t clock, uint32_t baud)
 {
     if (!base || !baud) { return false; }
@@ -63,7 +83,7 @@ bool uart_init(uintptr_t base, uint32_t clock, uint32_t baud)
     write_reg(FBRD, (uint32_t)(divisor % 64));
     write_reg(LCRH, (3u << 5) | (1u << 4)); /* 8N1, FIFO enabled */
     write_reg(CR, (1u << 9) | (1u << 8) | 1u); /* RX, TX, UART enable */
-    __asm__ volatile("dsb sy" ::: "memory");
+    BARRIER();
     return true;
 }
 bool uart_attach_firmware(uintptr_t base)
@@ -77,18 +97,132 @@ bool uart_attach_firmware(uintptr_t base)
     write_reg(IMSC, 0);
     write_reg(ICR, 0x7ff);
     write_reg(CR, control | (1u << 9));
-    __asm__ volatile("dsb sy" ::: "memory");
+    BARRIER();
     return true;
 }
+
+static unsigned char tx_ring[TX_RING];
+static unsigned tx_head, tx_tail, tx_budget;
+static struct uart_tx_status tx;
+#ifdef OUROS_CONSOLE_TX_RING
+static bool tx_enabled = true;
+#else
+static bool tx_enabled;
+#endif
+
+static unsigned tx_queued(void) { return (tx_head + TX_RING - tx_tail) % TX_RING; }
+
+/* The FIFO has room, or the diagnostic throttle still allows a byte. */
+static bool fifo_room(void) { return !(read_reg(FR) & TX_FULL) && (!tx.throttle || tx_budget); }
+
+static void fifo_write(unsigned char c)
+{
+    write_reg(DR, c);
+    if (tx.throttle && tx_budget) { --tx_budget; }
+}
+
+/* Move queued bytes into the FIFO while it has room. Callers mask IRQs. */
+static void tx_pump(void)
+{
+    while (tx_head != tx_tail && fifo_room()) {
+        fifo_write(tx_ring[tx_tail]);
+        tx_tail = (tx_tail + 1) % TX_RING;
+        ++tx.drained;
+    }
+}
+
+static void polled_putc(unsigned char c)
+{
+    while (read_reg(FR) & TX_FULL) {}
+    write_reg(DR, c);
+}
+
+/* Empty the ring in order, waiting for the FIFO. */
+static void tx_flush(void)
+{
+    while (tx_head != tx_tail) {
+        polled_putc(tx_ring[tx_tail]);
+        tx_tail = (tx_tail + 1) % TX_RING;
+        ++tx.drained;
+    }
+}
+
 void uart_putc(char c)
 {
-    while (read_reg(FR) & (1u << 5)) {}
-    write_reg(DR, (unsigned char)c);
+    unsigned char byte = (unsigned char)c;
+    if (!tx_enabled) {
+        polled_putc(byte);
+        return;
+    }
+    uint64_t flags = irq_save();
+    if (smp_current_worker() || !irq_timer_running()) {
+        /* Nobody would drain the ring: write in order, synchronously. */
+        tx_flush();
+        polled_putc(byte);
+        ++tx.synchronous;
+    } else {
+        tx_pump();
+        if (tx_head == tx_tail && fifo_room()) {
+            fifo_write(byte);
+            ++tx.direct;
+        } else {
+            unsigned next = (tx_head + 1) % TX_RING;
+            if (next == tx_tail) {
+                /* Ring full: wait for the FIFO, as the polled path always did. */
+                ++tx.full_waits;
+                while (next == tx_tail) {
+                    while (read_reg(FR) & TX_FULL) {}
+                    tx_budget = tx.throttle;
+                    tx_pump();
+                }
+            }
+            tx_ring[tx_head] = byte;
+            tx_head = next;
+            ++tx.queued;
+            unsigned depth = tx_queued();
+            if (depth > tx.peak) { tx.peak = depth; }
+        }
+    }
+    irq_restore(flags);
 }
+
+void uart_tx_service(void)
+{
+    if (!tx_enabled) { return; }
+    uint64_t flags = irq_save();
+    tx_budget = tx.throttle;
+    if (tx_head != tx_tail) {
+        ++tx.services;
+        tx_pump();
+    }
+    irq_restore(flags);
+}
+
+void uart_tx_throttle(unsigned bytes_per_tick)
+{
+    uint64_t flags = irq_save();
+    tx.throttle = bytes_per_tick;
+    tx_budget = bytes_per_tick;
+    irq_restore(flags);
+}
+
+struct uart_tx_status uart_tx_status(void)
+{
+    uint64_t flags = irq_save();
+    struct uart_tx_status out = tx;
+    out.enabled = tx_enabled;
+    out.pending = tx_queued();
+    irq_restore(flags);
+    return out;
+}
+
 void uart_drain(void)
 {
+    uint64_t flags = irq_save();
+    tx_flush();
+    irq_restore(flags);
     uint64_t start = timer_ticks(), limit = timer_frequency() / 20;
-    while ((read_reg(FR) & (1u << 3)) && timer_ticks() - start < limit) {}
+    while ((read_reg(FR) & TX_BUSY) && timer_ticks() - start < limit) {}
 }
 static int receive_error(uint32_t errors)
 {
@@ -149,18 +283,19 @@ void uart_rx_interrupt_enable(bool enabled)
     rx.interrupt_mode = enabled;
     paused = false;
     write_reg(IMSC, enabled ? RX_IRQ_MASK : 0);
-    __asm__ volatile("dsb sy" ::: "memory");
+    BARRIER();
 }
 void uart_rx_interrupt_mask(void)
 {
     write_reg(IMSC, 0);
-    __asm__ volatile("dsb sy" ::: "memory");
+    BARRIER();
 }
 void uart_rx_interrupt(bool worker)
 {
     increment(&rx.interrupts);
     if (worker) { increment(&rx.worker_interrupts); }
     queue_receive(worker);
+    if (!worker) { uart_tx_service(); }
 }
 int uart_getc(void)
 {

@@ -467,6 +467,7 @@ static bool timer_interrupt(unsigned *events)
     if (result == TICK_EARLY) { ++early; }
     timer_local_deadline(next_compare());
     timer_local_control(1);
+    uart_tx_service(); /* console transmit ring (task 525) */
     return true;
 }
 

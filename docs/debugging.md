@@ -133,3 +133,15 @@ cycles, four-CPU system calls and the overflow report.
 waited inside the kernel (task 524; today the sleep calls on the boot
 CPU) and `resumed` how many the kernel loop continued. The two match when
 every wait has finished.
+
+## Console transmit ring
+
+With `OUROS_CONSOLE_TX_RING` (the QEMU kernels by default;
+`scripts/build.ps1 -ConsoleTxRing on|off|auto`), console output that finds
+the PL011 transmit FIFO full waits in a 4 KiB ring instead of busy-waiting,
+and the boot CPU's timer tick moves it into the FIFO. `uarttx` prints how
+many bytes went straight out, through the ring or synchronously, how often
+a full ring had to wait, and the ring's peak and current depth.
+`uarttx throttle N` lets only N bytes per tick into the FIFO, which is how
+`scripts/test-console-tx-qemu.py` simulates a slow serial line in QEMU;
+`tests/pl011_tx_host.c` checks the ring against a simulated FIFO.
