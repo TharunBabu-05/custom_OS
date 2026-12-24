@@ -1,13 +1,16 @@
 """Measure a 64 MiB sequential read from OurFS v7 in QEMU (kernel plan task 533).
 
-The fixture image gets a fresh 96 MiB v7 /data partition with the large
-index, and the host transfer tool (scripts/v7-file-transfer.c) imports a
-64 MiB file with known contents. The handoff-test kernel then runs
-`PERF.ELF read /data/big64`, which reads the file twice in 4 KiB calls
+The fixture image gets a 96 MiB /data partition, and the host transfer
+tool (scripts/v7-file-transfer.c) formats it as a fresh large-index OurFS
+v7 volume holding a 64 MiB file with known contents. The handoff-test kernel then runs
+`PERF.ELF read /data/big64`, which reads the file twice in 512-byte calls
 and reports the cold and the warm pass. Both passes must return the same
 bytes. --record writes the timings to build/page-cache/<label>.json;
 --require-speedup BASELINE.json fails unless the warm pass is at least
-that many times faster than the recorded baseline's warm pass.
+--factor times faster than the recorded baseline's warm pass.
+--warm-factor N, which needs no baseline from the same machine, fails
+unless the warm pass is N times faster than the cold pass of the same run:
+without a page cache both passes read v7 from storage and take as long.
 """
 
 import argparse
@@ -47,15 +50,17 @@ def build_image(image, directory, compiler):
         raw.seek(0)
         first, sectors = FORMAT["data_partition"](raw.read(512), size // 512)
     digest = hashlib.sha256()
-    lines = [f"D 755 0 0 0 {b'/'.hex()}\n", f"F 644 0 0 {FILE_BYTES} {b'/big64'.hex()}\n"]
-    with subprocess.Popen([str(helper), "import", str(disk), str(first), str(sectors)], stdin=subprocess.PIPE,
-                          text=True) as process:
-        process.stdin.writelines(lines)
+    # restore formats a fresh large-index volume, then expects the root first.
+    lines = [f"D {0o755} 0 0 0 {b'/'.hex()}\n", f"F {0o644} 0 0 {FILE_BYTES} {b'/big64'.hex()}\n"]
+    # Binary pipe: a text pipe on Windows would end each line with CR LF.
+    with subprocess.Popen([str(helper), "restore", str(disk), str(first), str(sectors)],
+                          stdin=subprocess.PIPE) as process:
+        process.stdin.write("".join(lines).encode())
         for offset in range(0, FILE_BYTES, CHUNK):
             data = contents(offset)
             digest.update(data)
-            process.stdin.write(f"B {offset} {data.hex()}\n")
-        process.stdin.write(f"H {digest.hexdigest()}\n")
+            process.stdin.write(f"B {offset} {data.hex()}\n".encode())
+        process.stdin.write(f"H {digest.hexdigest()}\n".encode())
         process.stdin.close()
         assert process.wait() == 0, "v7 import failed"
     return disk
@@ -84,7 +89,7 @@ def measure(kernel, disk, memory):
             cold = guest.check("appterm 300 /boot/PERF.ELF read /data/big64", "PERF {\"name\":\"read-cold\"", 310)
             warm = guest.wait("PERF {\"name\":\"read-warm\"", 310)
             guest.wait("App resources restored", 60)
-            cache = [line for line in list(guest.recent) if "Page cache" in line]
+            cache = [guest.check("fileinfo", "Page cache").strip()]
         finally:
             process.kill()
             process.wait()
@@ -105,6 +110,7 @@ def main():
     parser.add_argument("--record", help="label to save the timings under build/page-cache")
     parser.add_argument("--require-speedup", type=Path, help="baseline JSON from an earlier --record")
     parser.add_argument("--factor", type=float, default=2.0)
+    parser.add_argument("--warm-factor", type=float)
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
         disk = build_image(options.image.resolve(), directory, options.host_compiler.resolve())
@@ -114,6 +120,12 @@ def main():
         output = ROOT / "build/page-cache"
         output.mkdir(parents=True, exist_ok=True)
         (output / f"{options.record}.json").write_text(json.dumps(passes, indent=2) + "\n")
+    if options.warm_factor:
+        ratio = passes["read-cold"]["us"] / passes["read-warm"]["us"]
+        assert ratio >= options.warm_factor, (passes, cache, ratio)
+        print(f"PASS: 64 MiB sequential v7 read: the warm pass ({passes['read-warm']['kib_s']} KiB/s) was "
+              f"{ratio:.1f}x the cold pass ({passes['read-cold']['kib_s']} KiB/s); {cache[0] if cache else ''}",
+              flush=True)
     if options.require_speedup:
         baseline = json.loads(options.require_speedup.read_text())
         ratio = baseline["read-warm"]["us"] / passes["read-warm"]["us"]

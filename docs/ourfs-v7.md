@@ -252,6 +252,21 @@ writeback acknowledgments. Its interchange mode swaps the architecture's
 boot partition while preserving the same checked v7 partition. It checks
 the file bytes, ownership and mode offline after each guest writes.
 
+## Page cache
+
+The kernel keeps clean pages of v7 regular files in a page cache
+(`filesystem/page_cache.c`, task 533). Pages are keyed by inode and page
+index and stamped with the volume revision; every v7 mutation advances
+the revision, so a cached page is never served after any change. A miss
+reads the missing run of up to 16 pages (64 KiB) with one v7 read. The
+cache uses at most a quarter of RAM (256 MiB at most), stops growing while
+less than an eighth of RAM is free, and then reuses its own pages in clock
+order. `fileinfo` prints `Page cache pages=.. limit=.. hits=.. misses=..
+filled=.. evictions=.. stale=.. failures=..` and `pageaudit` counts its
+frames as `cache`. Writes and file mappings do not use it yet.
+`scripts/test-page-cache-qemu.py` builds a 96 MiB large-index volume with
+a 64 MiB file and reads it twice from QEMU.
+
 ## Snapshot capacity, discard and compression
 
 Multi-transaction snapshots check free inode slots, inode-table growth and

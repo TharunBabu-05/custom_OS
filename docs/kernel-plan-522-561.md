@@ -300,6 +300,22 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   `scripts/test-broker-share-qemu.py --debug-kernel` audits 18,500 pages
   over 500 forks with no mismatch. On an 8 GiB Pi 5 the table grows from
   16 to 32 MiB; that boot is not verified.
+- **533 (2026-12-25): first part done on QEMU.** Clean OurFS v7 file data
+  is cached in whole pages (`filesystem/page_cache.c`, page kind `cache`),
+  keyed by inode and page and stamped with the v7 revision, so any v7
+  mutation retires every cached page. A miss reads up to 64 KiB with one
+  v7 call. Kernel reads and the worker read window both fill from it. The
+  cache holds up to a quarter of RAM and stops growing while less than an
+  eighth is free; `fileinfo` prints `Page cache ...`.
+  `scripts/test-page-cache-qemu.py` reads a 64 MiB v7 file twice in
+  512-byte calls. Before the change the warm pass took 13.9 s (4,728
+  KiB/s); now it takes 5.7 s (11,421 KiB/s), 2.4x. With the cache disabled
+  it still takes 13.6 s. The cold pass also improved, from 14.4 to 13.5 s,
+  because a miss now reads in one call (and kfile copies with `memcpy`).
+  The v7 crash, power-cut workload, durability and offline suites pass.
+  Still open: `write` and file mappings through the cache, dirty pages
+  with writeback by a kernel thread and `fsync`, and reclaim under
+  pressure (task 534).
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

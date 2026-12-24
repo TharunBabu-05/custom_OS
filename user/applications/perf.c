@@ -808,6 +808,33 @@ static bool writeback_queue(void)
     return true;
 }
 
+/* perf read PATH: read a file sequentially twice in 512-byte calls (the
+ * numbered read limit), first cold after boot and then warm, and report
+ * both passes (task 533). */
+static bool read_bench(const char *path)
+{
+    uint64_t sums[2] = {0}, sizes[2] = {0};
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        int64_t fd = uos_nfd_open(path, UOS_READ);
+        if (fd < 0) { return false; }
+        uint64_t start = (uint64_t)uos_time_us();
+        for (;;) {
+            int64_t n = uos_nfd_read((unsigned)fd, check, 512);
+            if (n < 0) {
+                (void)uos_nfd_close((unsigned)fd);
+                return false;
+            }
+            if (!n) { break; }
+            for (int64_t i = 0; i < n; i += 61) { sums[pass] = sums[pass] * 31 + check[i]; }
+            sizes[pass] += (uint64_t)n;
+        }
+        if (uos_nfd_close((unsigned)fd) || !result(pass ? "read-warm" : "read-cold", sizes[pass], start)) {
+            return false;
+        }
+    }
+    return sizes[0] && sizes[0] == sizes[1] && sums[0] == sums[1];
+}
+
 int app_main(void)
 {
     char mode[16], first[128], second[128], third[16];
@@ -816,6 +843,9 @@ int app_main(void)
     bool ok;
     if (argc == 1) {
         ok = fork_bench() && memory_bench() && pipe_bench();
+    } else if (argc == 3 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "read") &&
+               uos_arg(2, first, sizeof(first)) > 0) {
+        ok = read_bench(first);
     } else if (argc == 2 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "io-drain")) {
         ok = io_drain();
     } else if (argc == 2 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "io-pin-quota")) {
