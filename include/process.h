@@ -37,6 +37,11 @@ bool process_set_capacity(unsigned foreground, unsigned services);
 bool process_set_page_budgets(unsigned foreground, unsigned services);
 void process_page_budget_info(void);
 void process_asid_info(void);
+/* Page owners for pageaudit (task 532): every live process's page-table
+ * pages must be table frames, and its resident pages live user frames. */
+void process_page_owners(uint64_t *checked, uint64_t *bad);
+/* -DebugMemory kernels audit page owners after every fork. */
+void process_page_owner_stats(uint64_t *audits, uint64_t *faults, uint64_t *pages);
 void process_elf_share_info(void);
 void process_fork_info(void);
 void process_oom_info(void);

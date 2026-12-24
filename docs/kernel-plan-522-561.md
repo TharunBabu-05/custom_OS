@@ -288,6 +288,18 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   `exec`, `exit`, `wait` and signal delivery on the calling CPU under a
   process-table lock, and cross-CPU signals by IPI. Each call moved will
   lower the budget.
+- **532 (2026-12-24): done on QEMU; Pi 5 capture pending.** Each managed page
+  has a 16-byte frame record (0.4 % of RAM): buddy links, a reference count,
+  a kind and an owner. It replaces the sparse shared-page reference blocks;
+  shared, copy-on-write, page-table, heap, DMA and guest pages all use it.
+  `pageaudit` checks every frame against the bitmap and the per-CPU
+  magazines, and every live process's page tables and mapped pages against
+  their frames. `-DebugMemory` kernels run that owner check after every
+  fork. ktest cases on the host and in the kernel cover tagging, use after
+  free, double free and reference overflow at 65,535, and
+  `scripts/test-broker-share-qemu.py --debug-kernel` audits 18,500 pages
+  over 500 forks with no mismatch. On an 8 GiB Pi 5 the table grows from
+  16 to 32 MiB; that boot is not verified.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

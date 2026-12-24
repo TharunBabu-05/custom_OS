@@ -71,6 +71,9 @@ unsigned user_vm_merge(struct user_vm_space *, uint8_t, struct user_vm_space *, 
 unsigned user_vm_owned_pages(const struct user_vm_space *const *, unsigned count);
 /* Mark every space in the accounting group, then clear the marks. */
 unsigned user_vm_mark_owned(const struct user_vm_space *, bool mark);
+/* Check every resident page against its page frame (task 532): it must be a
+ * live user frame. Returns the pages checked and adds mismatches to *bad. */
+unsigned user_vm_audit_frames(const struct user_vm_space *, unsigned *bad);
 
 static inline bool user_mmap_address(uint64_t va)
 { return va >= USER_MMAP_BASE && va - USER_MMAP_BASE < USER_MMAP_SIZE; }

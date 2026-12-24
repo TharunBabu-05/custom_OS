@@ -328,6 +328,33 @@ the SMP work-queue lock, whose `smplock` test covers bakery withdrawal.
 `smpstart` prints `PMM lock: exclusive monitor on a write-back word.` or
 `PMM lock: bakery (uncached profile).` [Lock](../kernel/scheduler/smp_lock.c)
 
+## Page frame table
+
+Every managed physical page has a 16-byte frame record next to its buddy
+links (task 532): a reference count, a kind (`free`, `kernel`, `user`,
+`table`, `heap`, `dma`) and an owner. Allocation gives a page one
+reference and the kind of its pool; user pages, page-table pages, kernel
+heap backing and guest memory are retagged where they are allocated
+(`page_set_kind()`). A page freed or cached in a per-CPU magazine has no
+references. Sharing a page (copy-on-write fork, shared ELF text, guest
+memory) adds references up to 65,535; only user pages can be shared, and
+the old sparse reference blocks are gone. A free of a free page or of a
+shared page is refused and counted (`bad_frees`).
+
+`pageaudit` checks every frame against the bitmap (free frames have no
+references, used ones a kind, magazine pages are counted against the
+magazines, only user pages are shared) and every live process: its
+page-table pages must be table frames with one reference and every mapped
+image, stack, heap and `user_vm` page a live user frame. It prints
+`Page frames free=.. kernel=.. user=.. table=.. heap=.. dma=.. shared=..
+cached=.. bad_frees=..` and `PASS: page owners checked=N mismatched=0`.
+`-DebugMemory` kernels run the owner check after every fork and print
+`PAGEAUDIT:` on a mismatch (`fork_audits`, `fork_faults`, `fork_pages`).
+The `memory.page-frames` and `memory.page-sharing` ktest cases cover
+tagging, use after free, double free and reference overflow on the host
+and in the kernel; `scripts/test-broker-share-qemu.py --debug-kernel`
+audits 500 forks.
+
 ## Worker-local ARG and GETCWD
 
 Besides the four scalar calls, a slice now completes `UOS_SYS_ARG` and

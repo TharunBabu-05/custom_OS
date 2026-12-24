@@ -77,6 +77,7 @@ static bool map_blocks(unsigned pages, uintptr_t *base)
     }
     uint64_t physical;
     if (run != blocks || !page_alloc_aligned(pages, TABLE_ENTRIES, &physical)) { return false; }
+    (void)page_set_kind(physical, pages, PAGE_KIND_TABLE, 0);
     for (unsigned i = 0; i < blocks; ++i) {
         uint64_t address = physical + (uint64_t)i * TABLE_ENTRIES * PAGE_SIZE;
         middle[first + i] = mmu_page_descriptor(address, MMU_RW) & ~2ULL;
@@ -160,6 +161,7 @@ static enum mmu_heap_result map_heap(unsigned pages, uintptr_t *base, enum map_m
     for (; mapped < pages; ++mapped) {
         uint64_t data;
         if (!page_alloc(&data)) { break; }
+        (void)page_set_kind(data, 1, PAGE_KIND_HEAP, 0);
         uint64_t descriptor = mmu_page_descriptor(data, MMU_RW);
         if (!page_address(data) || !descriptor) {
             clean = false;
@@ -173,6 +175,7 @@ static enum mmu_heap_result map_heap(unsigned pages, uintptr_t *base, enum map_m
                 clean = page_free(data);
                 break;
             }
+            (void)page_set_kind(physical, 1, PAGE_KIND_TABLE, 0);
             if (!page_address(physical) || physical == data) {
                 clean = false;
                 break;

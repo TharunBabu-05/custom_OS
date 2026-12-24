@@ -213,6 +213,7 @@ static uint64_t *table_page(void)
 {
     uint64_t physical;
     if (!page_alloc(&physical)) { return NULL; }
+    (void)page_set_kind(physical, 1, PAGE_KIND_TABLE, 0);
     (void)page_zero(physical);
     return (void *)(uintptr_t)physical;
 }
@@ -417,6 +418,7 @@ static struct vm_page *new_page(enum user_vm_fault_result *result)
         (void)kfree(page);
         return NULL;
     }
+    (void)page_set_kind(physical, 1, PAGE_KIND_USER, 0);
     (void)page_zero(physical);
     *page = (struct vm_page){.physical = physical, .refs = 1};
     return page;
@@ -486,6 +488,7 @@ static struct user_vm_block *allocate_block(unsigned index)
         (void)kfree(block);
         return NULL;
     }
+    (void)page_set_kind(block->physical, LEAF_PAGES, PAGE_KIND_USER, 0);
     block->index = index;
     return block;
 }
@@ -1300,6 +1303,20 @@ unsigned user_vm_mark_owned(const struct user_vm_space *space, bool mark)
         }
     }
     return pages;
+}
+unsigned user_vm_audit_frames(const struct user_vm_space *space, unsigned *bad)
+{
+    unsigned checked = 0;
+    for (const struct user_vm_leaf *leaf = space->leaves; leaf; leaf = leaf->next) {
+        for (unsigned i = 0; i < LEAF_PAGES; ++i) {
+            const struct vm_page *page = leaf->pages[i];
+            if (!page || page->swap || !page->physical) { continue; }
+            struct page_frame_info frame;
+            ++checked;
+            if (!page_frame_info(page->physical, &frame) || !frame.refs || frame.kind != PAGE_KIND_USER) { ++*bad; }
+        }
+    }
+    return checked;
 }
 unsigned user_vm_owned_pages(const struct user_vm_space *const *spaces, unsigned count)
 {

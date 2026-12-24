@@ -386,6 +386,21 @@ bool page_monitor_command(const char *line)
         console_write(" frame_bytes=");
         console_u64(PMM_FRAME_BYTES);
         console_write("\n");
+        uint64_t owners, mismatched;
+        process_page_owners(&owners, &mismatched);
+        console_write(mismatched ? "FAIL: page owners checked=" : "PASS: page owners checked=");
+        console_u64(owners);
+        console_write(" mismatched=");
+        console_u64(mismatched);
+        uint64_t audits, faults, audited;
+        process_page_owner_stats(&audits, &faults, &audited);
+        console_write(" fork_audits=");
+        console_u64(audits);
+        console_write(" fork_faults=");
+        console_u64(faults);
+        console_write(" fork_pages=");
+        console_u64(audited);
+        console_write("\n");
         for (unsigned i = 0; i <= PAGE_POOL_COUNT; ++i) {
             console_write("Buddy pool=");
             console_u64(i);

@@ -143,6 +143,7 @@ bool mmu_device_window(uint64_t physical, size_t bytes, void (*access)(uintptr_t
         irq_restore(flags);
         return false;
     }
+    (void)page_set_kind(root, DEVICE_TABLE_PAGES, PAGE_KIND_TABLE, 0);
     bool ready = mmu_dma_buffer(root, DEVICE_TABLE_PAGES * PAGE_SIZE);
     if (ready) {
         const size_t words = PAGE_SIZE / sizeof(uint64_t);

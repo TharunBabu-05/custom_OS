@@ -63,6 +63,66 @@ static bool belongs_to(const struct process *p, const struct resource_group *gro
     return group ? branch != NULL : p->group == NULL;
 }
 
+static void table_owner(uint64_t physical, uint64_t *checked, uint64_t *bad)
+{
+    struct page_frame_info frame;
+    if (!physical) { return; }
+    ++*checked;
+    if (!page_frame_info(physical, &frame) || frame.refs != 1 || frame.kind != PAGE_KIND_TABLE) { ++*bad; }
+}
+
+/* Monitor context: no EL0 round is running while it walks address spaces. */
+void process_page_owners(uint64_t *checked, uint64_t *bad)
+{
+    *checked = *bad = 0;
+    for (const struct process *p = proc_tasks; p; p = p->next) {
+        if (p->thread_stack || !proc_live(p)) { continue; }
+        table_owner(p->tables.root.physical, checked, bad);
+        table_owner(p->tables.middle.physical, checked, bad);
+        for (unsigned i = 0; i < p->tables.count; ++i) { table_owner(p->tables.leaves[i].page.physical, checked, bad); }
+        /* Image, stack and heap pages: each must be a live user frame. */
+        for (unsigned i = 0; i < p->map_count; ++i) {
+            struct page_frame_info frame;
+            if (!page_frame_info(p->maps[i].physical, &frame)) { continue; } /* not managed RAM */
+            ++*checked;
+            if (!frame.refs || frame.kind != PAGE_KIND_USER) { ++*bad; }
+        }
+        unsigned mismatched = 0;
+        *checked += user_vm_audit_frames(&p->vm, &mismatched);
+        *bad += mismatched;
+    }
+}
+
+static uint64_t owner_audits, owner_faults, owner_pages;
+void proc_debug_page_owners(const char *where)
+{
+#ifdef OUROS_DEBUG_MEMORY
+    /* -DebugMemory: after every fork, every live address space must still
+     * map only live user frames from table frames. */
+    uint64_t checked, bad;
+    process_page_owners(&checked, &bad);
+    ++owner_audits;
+    owner_pages += checked;
+    if (bad) {
+        ++owner_faults;
+        console_write("PAGEAUDIT: ");
+        console_u64(bad);
+        console_write(" page owners mismatched after ");
+        console_write(where);
+        console_write("\n");
+    }
+#else
+    (void)where;
+#endif
+}
+
+void process_page_owner_stats(uint64_t *audits, uint64_t *faults, uint64_t *pages)
+{
+    *pages = owner_pages;
+    *audits = owner_audits;
+    *faults = owner_faults;
+}
+
 /* The syscall broker has quiesced every worker before walking address spaces. */
 void proc_group_vm_info(const struct resource_group *group, struct uos_cgroup_vm_info *info)
 {
@@ -297,6 +357,7 @@ static bool allocate_backing(struct process *p, uint64_t *physical)
         }
         return false;
     }
+    (void)page_set_kind(*physical, 1, PAGE_KIND_USER, (uint32_t)process_pid(p));
     (void)page_zero(*physical);
     return true;
 }
@@ -491,6 +552,7 @@ static bool allocate_table(struct user_table_page *out)
 {
     uint64_t physical;
     if (!page_alloc(&physical)) { return false; }
+    (void)page_set_kind(physical, 1, PAGE_KIND_TABLE, 0);
     if (!mmu_dma_buffer(physical, PAGE_SIZE)) {
         if (!page_free(physical)) { proc_child_cleanup_failed = true; }
         return false;

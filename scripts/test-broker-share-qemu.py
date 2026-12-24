@@ -10,7 +10,10 @@ descriptors. Afterwards:
 - no call the broker's table says it owns ran on a worker CPU
   (`Kernel latency broker ... violations=0`);
 - the share of brokered calls is no higher than the budget in
-  docs/kernel-broker-budget.json, which may only go down.
+  docs/kernel-broker-budget.json, which may only go down;
+- `pageaudit` finds every page frame consistent, no refused free and no
+  page still shared (task 532). With --debug-kernel (-DebugMemory) every
+  fork also audited all page owners, and none mismatched.
 """
 
 import argparse
@@ -99,7 +102,23 @@ def storms(guest, log, count):
     log.lines.clear()
 
 
-def run(kernel, image):
+def page_audit(guest, log, debug):
+    mark = len(log.lines)
+    guest.check("pageaudit", "page owners checked=")
+    report = log.lines[mark:]
+    assert any("PASS: PMM buddy/bitmap accounting." in line for line in report), report
+    frames = values(next(line for line in report if line.startswith("Page frames")))
+    owners = values(next(line for line in report if "page owners checked=" in line))
+    assert frames["bad_frees"] == 0 and frames["shared"] == 0, frames
+    assert owners["mismatched"] == 0 and owners["fork_faults"] == 0, owners
+    if debug:
+        assert owners["fork_audits"] >= 400 and owners["fork_pages"] >= 10 * owners["fork_audits"], owners
+        reports = [line for line in log.lines if "PAGEAUDIT:" in line or "KASAN-lite: poisoned" in line]
+        assert not reports, reports
+    return frames, owners
+
+
+def run(kernel, image, debug):
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
         disk = Path(directory) / "broker.img"
         shutil.copyfile(image, disk)
@@ -135,6 +154,7 @@ def run(kernel, image):
                 guest.wait("App resources restored", 60)
                 after = baseline(guest)
                 assert after == before, (before, after)
+                frames, owners = page_audit(guest, log, debug)
                 mark = len(log.lines)
                 guest.check("kernellatency", "Kernel latency broker owns=")
                 guest.check("fileinfo", "Open files: ")
@@ -145,12 +165,16 @@ def run(kernel, image):
                 budget = json.loads(BUDGET.read_text())
                 share = calls["brokered_permille"]
                 assert calls["local"] + calls["brokered"] > 1000, calls
-                assert share <= budget["max_brokered_permille"], (calls, budget)
+                # The budget is for the release-shaped kernel; -DebugMemory timing differs.
+                assert debug or share <= budget["max_brokered_permille"], (calls, budget)
                 print(f"PASS: four fork storms of 100 children on four CPUs left memory {after['allocated']}, "
                       f"{after['heap_objects']} heap objects, {after['asids_in_use']} ASIDs and "
                       f"{after['open_files']} open files at the baseline; the broker owns {table['owns']} call "
                       f"numbers with no violation, and {share} per mille of {calls['local'] + calls['brokered']} "
-                      f"slice calls were brokered (budget {budget['max_brokered_permille']}).", flush=True)
+                      f"slice calls were brokered (budget {budget['max_brokered_permille']}); page frames "
+                      f"consistent with {frames['user']} user and {frames['table']} table pages and no refused "
+                      f"free" + (f", {owners['fork_audits']} fork-time owner audits of {owners['fork_pages']} pages clean." if debug else "."),
+                      flush=True)
             finally:
                 process.kill()
                 process.wait()
@@ -159,6 +183,8 @@ def run(kernel, image):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("image", type=Path)
-    parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.bin")
+    parser.add_argument("--kernel", type=Path)
+    parser.add_argument("--debug-kernel", action="store_true", help="-DebugMemory kernel: check fork-time audits")
     options = parser.parse_args()
-    run(options.kernel.resolve(), options.image.resolve())
+    default = "build/debug-memory/handoff-test/kernel.bin" if options.debug_kernel else "build/handoff-test/kernel.bin"
+    run((options.kernel or ROOT / default).resolve(), options.image.resolve(), options.debug_kernel)

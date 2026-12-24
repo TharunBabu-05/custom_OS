@@ -58,6 +58,24 @@ unsigned page_zero(uint64_t physical)
     memset((void *)(uintptr_t)physical, 0, PAGE_SIZE);
     return 0;
 }
+bool page_frame_info(uint64_t physical, struct page_frame_info *out)
+{
+    bool inside = physical >= (uintptr_t)ram && physical - (uintptr_t)ram < PAGES * PAGE_SIZE;
+    bool live = inside && claimed[(physical - (uintptr_t)ram) / PAGE_SIZE];
+    *out = (struct page_frame_info){live, live ? PAGE_KIND_USER : PAGE_KIND_FREE, 0};
+    return inside;
+}
+bool page_set_kind(uint64_t physical, unsigned count, enum page_kind kind, uint32_t owner)
+{
+    (void)owner;
+    assert(kind == PAGE_KIND_TABLE || kind == PAGE_KIND_USER);
+    for (unsigned i = 0; i < count; ++i) {
+        uint64_t at = physical + (uint64_t)i * PAGE_SIZE;
+        assert(at >= (uintptr_t)ram && at - (uintptr_t)ram < PAGES * PAGE_SIZE);
+        assert(claimed[(at - (uintptr_t)ram) / PAGE_SIZE]);
+    }
+    return true;
+}
 bool page_free(uint64_t physical)
 {
     assert(physical >= (uintptr_t)ram && physical - (uintptr_t)ram < PAGES * PAGE_SIZE);

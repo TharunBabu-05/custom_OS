@@ -368,6 +368,7 @@ int64_t proc_fork_process(struct process *p, const struct exception_frame *f, un
     ++proc_children_spawned;
     ++proc_forks;
     proc_record_event(child, UOS_PROCESS_EVENT_START, 0);
+    proc_debug_page_owners("fork");
     return (int64_t)proc_visible_pid(p, child);
 fail:
     if (!user_vm_destroy(&child->vm, false)) { proc_child_cleanup_failed = true; }

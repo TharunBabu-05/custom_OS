@@ -1185,6 +1185,7 @@ void proc_latency_record(uint64_t slot, uint64_t ticks);
 void proc_slice_call_counts(uint64_t number, uint64_t *local, uint64_t *brokered);
 void proc_slice_calls_reset(void);
 bool proc_broker_owns(uint64_t number);
+void proc_debug_page_owners(const char *where);
 uint64_t proc_broker_violations(uint64_t *last_call);
 
 void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags);

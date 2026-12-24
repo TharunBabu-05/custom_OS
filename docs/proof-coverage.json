@@ -56,7 +56,7 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "935d5852dc9858a4d5b5e78e76f4f880101d7b5b949188cbc55adefdc9331dea",
+      "source_sha256": "d8fe147fa08c198ad347f9e3b40217e937ffa685767e3b5fd4ca4b29931ad3b3",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -67,7 +67,7 @@
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "5d95e5e95148316fa6ed70acf2976083ba199038b8f6f4e3df94994a3be58727",
+      "source_sha256": "f39d489019439f9985a6924140aff96f2c11603b63fd8786dca113277d3ba8d3",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "a51ee9cafac41156f64e5de11d277a8b1d2d8d944bb91015d0907c9ec197f48c",
+      "source_sha256": "c08ac419e3a2984309502d33e56cb9e79ae92f473fdd29eb1ed5208899645f99",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,7 +89,7 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "2f5403b407bfc998b07f6fc474e83ec0667ee9322069ba05d62c0fd621459000",
+      "source_sha256": "9c0f0c74a1f328860dad20442bee379beb1d703239072b161c6c1c23a0ba6288",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -297,13 +297,13 @@
     },
     "OurHV, isolation and virtual devices": {
       "maturity": "partial",
-      "source_sha256": "becdb68b8034e9d08d2c0dc9a3f70cffb8825eaeb8efd66dedab5ae7ffae7978",
+      "source_sha256": "494f337a93e9c933f6076f3a038a3153f9202c89344df296794c990737607487",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
       "capture_commit": "b6d669b",
       "status": "stale",
-      "changed_files": 12,
+      "changed_files": 13,
       "capture_date": "2026-12-05"
     },
     "Measured boot and integrity": {
