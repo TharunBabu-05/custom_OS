@@ -407,8 +407,11 @@ if ($InteractiveEdits) {
             [regex]::Matches($capture,'(?m)^PATH=/data/bin:/boot\r?$').Count -ne 4) {
             throw 'Expected active wake interrupts and four complete environment lines'
         }
-        $mask=[regex]::Match($capture,'worker_svc_mask=0x([0-9a-f]+)')
-        if (!$mask.Success -or !([Convert]::ToUInt64($mask.Groups[1].Value,16) -band 64)) {
+        # The capture holds one report per multicore run; ENV.ELF runs after
+        # an earlier one, so look for SCALAR_ENV_ENTRY (64) in any of them.
+        $masks=@([regex]::Matches($capture,'worker_svc_mask=0x([0-9a-f]+)') |
+            ForEach-Object { [Convert]::ToUInt64($_.Groups[1].Value,16) })
+        if (!@($masks | Where-Object { $_ -band 64 }).Count) {
             throw 'Expected workers to serve environment inventory'
         }
         if ((Get-FileHash -LiteralPath $disk -Algorithm SHA256).Hash -ne $original) { throw 'Interactive edits changed the scratch disk' }
