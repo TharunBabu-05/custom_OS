@@ -1186,6 +1186,8 @@ enum {
     PROC_LATENCY_FAULT
 };
 void proc_latency_record(uint64_t slot, uint64_t ticks);
+void proc_slice_call_counts(uint64_t number, uint64_t *local, uint64_t *brokered);
+void proc_slice_calls_reset(void);
 
 void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags);
 

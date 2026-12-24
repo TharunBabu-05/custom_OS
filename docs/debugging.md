@@ -156,6 +156,20 @@ no timer), and whether one is running. `scripts/test-kernel-compute-qemu.py`
 runs SECCHK keyring and checks the counts and the `UOS_SYS_KEYCTL` blocking
 time in `kernellatency`.
 
+## Brokered calls and worker file reads
+
+In multicore rounds a system call either runs on the calling CPU or ends
+the slice, and the boot CPU finishes it at the round boundary (it is
+brokered). `kernellatency` ends with `Kernel latency slice calls local=N
+brokered=M brokered_permille=P` and one `Kernel latency brokered svcN`
+line per call number that was brokered, most brokered first;
+`kernellatency reset` clears these too. `fileinfo` prints `Worker cached
+reads` with the outcome of every read a worker tried locally: `hits`, or
+the reason it was brokered (`busy`, `handle`, `mapped`, `source`, `lock`,
+`boot_plan_miss` for a `/boot` page not cached yet, `v7_revision` and
+`v7_window` for the checked v7 window, `ramfs`).
+`scripts/test-vfs-local-qemu.py` checks both on four CPUs (task 528).
+
 ## Lock validator
 
 `-DebugMemory` kernels check every `smp_lock` acquisition (task 527).

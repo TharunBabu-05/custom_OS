@@ -225,6 +225,19 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   (ADR 0002). `scripts/test-lockdep-qemu.py` runs a mixed workload with no
   report, then checks three seeded faults. The workload found a real
   use-after-free in the task 524 latency accounting, now fixed.
+- **528 (2026-12-24): first part done.** In multicore rounds, worker CPUs
+  answer `read`, `pread` and numbered reads of `/boot` and OurFS v7 `/data`
+  files from pages the boot CPU published before the round: the boot file
+  page cache and a checked 16 KiB v7 window per open file. A brokered read
+  fills the next 16 KiB, so a sequential reader is brokered about once per
+  16 KiB instead of once per uncached 512-byte sector. `kernellatency` now
+  lists every call that a slice handed to the boot CPU (`slice calls` and
+  `brokered svcN`), and `fileinfo` breaks worker read misses down by cause.
+  `scripts/test-vfs-local-qemu.py` runs `wc` and `cmp` over both file
+  systems on four CPUs: 266 of 270 reads ran on the calling CPU (before: 81
+  of 138). Still open: path `open`, `stat` and `readdir` on worker CPUs
+  (they need a lookup cache and a lock per mount), SVCFUZZ and a 10,000-file
+  `find` and `hash` stress under the lock checker.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

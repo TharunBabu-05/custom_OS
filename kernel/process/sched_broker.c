@@ -1211,7 +1211,7 @@ static unsigned slice_string_syscall(struct smp_user_slice *slice, struct except
     return 0;
 }
 
-bool process_slice_syscall(struct smp_user_slice *slice, struct exception_frame *f)
+static bool slice_syscall(struct smp_user_slice *slice, struct exception_frame *f)
 {
     if (slice->budgeted && slice->begin && timer_ticks() >= smp_slice_deadline(slice, slice->begin)) { return false; }
     if (proc_syscall_rule(slice->syscall_filter, f)) { return false; }
@@ -1258,6 +1258,33 @@ bool process_slice_syscall(struct smp_user_slice *slice, struct exception_frame 
     ++slice->scalar_calls;
     slice->scalar_kinds |= kind;
     return true;
+}
+
+/* Calls made inside multicore rounds: answered on the calling CPU, or ended
+ * the slice so the boot CPU finishes them at the round boundary. */
+static uint64_t slice_calls[2][UOS_SYS_LAST + 1];
+
+bool process_slice_syscall(struct smp_user_slice *slice, struct exception_frame *f)
+{
+    bool syscall = arch_frame_trap(f) == ARCH_TRAP_SYSCALL;
+    uint64_t number = syscall ? ARCH_SYSCALL_NUMBER(f) : UOS_SYS_LAST + 1;
+    bool handled = slice_syscall(slice, f);
+    if (number <= UOS_SYS_LAST) { __atomic_fetch_add(&slice_calls[handled][number], 1, __ATOMIC_RELAXED); }
+    return handled;
+}
+
+void proc_slice_call_counts(uint64_t number, uint64_t *local, uint64_t *brokered)
+{
+    *local = number <= UOS_SYS_LAST ? __atomic_load_n(&slice_calls[1][number], __ATOMIC_RELAXED) : 0;
+    *brokered = number <= UOS_SYS_LAST ? __atomic_load_n(&slice_calls[0][number], __ATOMIC_RELAXED) : 0;
+}
+
+void proc_slice_calls_reset(void)
+{
+    for (unsigned i = 0; i <= UOS_SYS_LAST; ++i) {
+        __atomic_store_n(&slice_calls[0][i], 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&slice_calls[1][i], 0, __ATOMIC_RELAXED);
+    }
 }
 
 static void run_boot_slice(void *context)

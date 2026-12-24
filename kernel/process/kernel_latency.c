@@ -56,10 +56,55 @@ static void slot_name(uint64_t slot)
     }
 }
 
+/* Calls made in multicore rounds. A brokered call ended its slice and was
+ * finished by the boot CPU; the rest ran on the CPU that made them. */
+static void slice_call_info(void)
+{
+    uint64_t local = 0, brokered = 0;
+    for (uint64_t n = 0; n <= UOS_SYS_LAST; ++n) {
+        uint64_t l, b;
+        proc_slice_call_counts(n, &l, &b);
+        local += l;
+        brokered += b;
+    }
+    console_write("Kernel latency slice calls local=");
+    console_u64(local);
+    console_write(" brokered=");
+    console_u64(brokered);
+    console_write(" brokered_permille=");
+    console_u64(local + brokered ? brokered * 1000 / (local + brokered) : 0);
+    console_write("\n");
+    /* Every call number that was brokered at least once, most brokered first. */
+    bool shown[UOS_SYS_LAST + 1] = {0};
+    for (;;) {
+        uint64_t best = UOS_SYS_LAST + 1, best_brokered = 0;
+        for (uint64_t n = 0; n <= UOS_SYS_LAST; ++n) {
+            uint64_t l, b;
+            proc_slice_call_counts(n, &l, &b);
+            if (!shown[n] && b > best_brokered) {
+                best = n;
+                best_brokered = b;
+            }
+        }
+        if (best > UOS_SYS_LAST) { break; }
+        shown[best] = true;
+        uint64_t l, b;
+        proc_slice_call_counts(best, &l, &b);
+        console_write("Kernel latency brokered svc");
+        console_u64(best);
+        console_write(" brokered=");
+        console_u64(b);
+        console_write(" local=");
+        console_u64(l);
+        console_write("\n");
+    }
+}
+
 void process_latency_info(bool reset)
 {
     if (reset) {
         proc_zero(&latency, sizeof(latency));
+        proc_slice_calls_reset();
         console_write("Kernel latency counters reset.\n");
         return;
     }
@@ -99,4 +144,5 @@ void process_latency_info(bool reset)
         console_u64(latency.count[best]);
         console_write("\n");
     }
+    slice_call_info();
 }

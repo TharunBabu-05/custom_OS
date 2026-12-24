@@ -625,6 +625,34 @@ void kfile_boot_cache_stats(uint64_t *hits, uint64_t *fills)
     *fills = boot_fills;
 }
 
+static struct boot_cache_page *boot_page_find(const struct description *f, uint32_t base, uint64_t generation)
+{
+    for (unsigned i = 0; i < BOOT_CACHE_PAGES; ++i) {
+        if (boot_pages[i].bytes && boot_pages[i].generation == generation && boot_pages[i].offset == base &&
+            net_equal((const unsigned char *)boot_pages[i].path, (const unsigned char *)f->path, sizeof(f->path))) {
+            return &boot_pages[i];
+        }
+    }
+    return NULL;
+}
+static enum fs_result
+boot_page_fill(const struct description *f, uint32_t base, uint64_t generation, struct boot_cache_page **filled)
+{
+    struct boot_cache_page *page = &boot_pages[boot_next++ % BOOT_CACHE_PAGES];
+    page->bytes = 0;
+    size_t expected = f->length - base, received;
+    if (expected > PAGE_SIZE) { expected = PAGE_SIZE; }
+    enum fs_result r = fat32_plan_read(f->plan, base, page->data, expected, &received, false);
+    if (r != FS_OK) { return r; }
+    if (received != expected) { return FS_IO; }
+    copy(page->path, f->path, sizeof(page->path));
+    page->generation = generation;
+    page->offset = base;
+    page->bytes = (uint32_t)received;
+    ++boot_fills;
+    *filled = page;
+    return FS_OK;
+}
 static enum fs_result
 read_boot_cached(const struct description *f, uint64_t offset, void *out, size_t bytes, size_t *got)
 {
@@ -635,27 +663,10 @@ read_boot_cached(const struct description *f, uint64_t offset, void *out, size_t
     *got = 0;
     while (*got < bytes) {
         uint32_t at = (uint32_t)(offset + *got), base = at & ~(uint32_t)(PAGE_SIZE - 1);
-        struct boot_cache_page *page = NULL;
-        for (unsigned i = 0; i < BOOT_CACHE_PAGES; ++i) {
-            if (boot_pages[i].bytes && boot_pages[i].generation == media_generation && boot_pages[i].offset == base &&
-                net_equal((const unsigned char *)boot_pages[i].path, (const unsigned char *)f->path, sizeof(f->path))) {
-                page = &boot_pages[i];
-                break;
-            }
-        }
+        struct boot_cache_page *page = boot_page_find(f, base, media_generation);
         if (!page) {
-            page = &boot_pages[boot_next++ % BOOT_CACHE_PAGES];
-            page->bytes = 0;
-            size_t expected = f->length - base, received;
-            if (expected > PAGE_SIZE) { expected = PAGE_SIZE; }
-            enum fs_result r = fat32_plan_read(f->plan, base, page->data, expected, &received, false);
+            enum fs_result r = boot_page_fill(f, base, media_generation, &page);
             if (r != FS_OK) { return r; }
-            if (received != expected) { return FS_IO; }
-            copy(page->path, f->path, sizeof(page->path));
-            page->generation = media_generation;
-            page->offset = base;
-            page->bytes = (uint32_t)received;
-            ++boot_fills;
         } else {
             ++boot_hits;
         }
@@ -665,6 +676,30 @@ read_boot_cached(const struct description *f, uint64_t offset, void *out, size_t
         *got += part;
     }
     return FS_OK;
+}
+/* Sequential readers on worker CPUs find the next pages already cached, so
+ * one brokered read serves the following READ_AHEAD_BYTES locally. */
+enum { READ_AHEAD_BYTES = 16384 };
+_Static_assert(READ_AHEAD_BYTES / PAGE_SIZE < BOOT_CACHE_PAGES, "read-ahead must not cycle the boot cache");
+static void warm_boot_pages(const struct description *f, uint64_t end)
+{
+    if (!f->plan || f->plan->volume->device.check_media || !end) { return; }
+    uint64_t media_generation = block_cache_generation();
+    uint32_t base = (uint32_t)((end - 1) & ~(uint64_t)(PAGE_SIZE - 1)) + PAGE_SIZE;
+    for (unsigned i = 0; i < READ_AHEAD_BYTES / PAGE_SIZE - 1 && base < f->length; ++i, base += PAGE_SIZE) {
+        struct boot_cache_page *page = boot_page_find(f, base, media_generation);
+        if (!page && boot_page_fill(f, base, media_generation, &page) != FS_OK) { return; }
+    }
+}
+/* Workers only copy from pages the boot CPU filled before this round. */
+static bool boot_page_peek(const struct description *f, uint64_t offset, void *buffer, size_t bytes)
+{
+    if (!f->plan || f->plan->volume->device.check_media) { return false; }
+    uint32_t base = (uint32_t)(offset & ~(uint64_t)(PAGE_SIZE - 1));
+    const struct boot_cache_page *page = boot_page_find(f, base, block_cache_generation());
+    if (!page || offset - base > page->bytes || bytes > page->bytes - (offset - base)) { return false; }
+    copy(buffer, page->data + (offset - base), bytes);
+    return true;
 }
 /* A read window is published only after the boot CPU has checked it through
  * v7. Workers never call the disk driver or populate a cache window. */
@@ -679,16 +714,20 @@ static bool checked_read(const struct description *file, uint64_t offset, void *
     return true;
 }
 
-static void warm_checked_page(struct description *file, uint64_t offset)
+static void warm_checked_page(struct description *file, uint64_t offset, size_t bytes)
 {
     if (!file->v7_inode || vfs_data_failed()) { return; }
     uint32_t base = (uint32_t)(offset & ~(PAGE_SIZE - 1));
-    if (file->checked_page && file->checked_revision == vfs_v7_revision() && file->checked_offset == base) { return; }
-    if (!file->checked_page) { file->checked_page = kmalloc(PAGE_SIZE); }
+    if (file->checked_page && file->checked_revision == vfs_v7_revision() && offset >= file->checked_offset &&
+        offset - file->checked_offset <= file->checked_bytes &&
+        bytes <= file->checked_bytes - (offset - file->checked_offset)) {
+        return;
+    }
+    if (!file->checked_page) { file->checked_page = kmalloc(READ_AHEAD_BYTES); }
     if (!file->checked_page) { return; }
     size_t count = 0;
     file->checked_revision = 0;
-    if (vfs_v7_read_inode(file->v7_inode, base, file->checked_page, PAGE_SIZE, &count) == FS_OK && count) {
+    if (vfs_v7_read_inode(file->v7_inode, base, file->checked_page, READ_AHEAD_BYTES, &count) == FS_OK && count) {
         file->checked_offset = base;
         file->checked_bytes = (uint32_t)count;
         file->checked_revision = vfs_v7_revision();
@@ -731,7 +770,7 @@ read_at(uint64_t owner, uint64_t handle, void *buffer, size_t capacity, uint64_t
     struct description *mapped = resident_page ? mapping_file(f) : NULL;
     operating = true;
     index_boot_file(f);
-    if (!mapped && n <= PAGE_SIZE) { warm_checked_page(f, offset); }
+    if (!mapped && n <= PAGE_SIZE) { warm_checked_page(f, offset, n); }
     enum fs_result r = FS_OK;
     while (actual < n) {
         uint64_t at = offset + actual, base = at & ~(PAGE_SIZE - 1);
@@ -759,6 +798,7 @@ read_at(uint64_t owner, uint64_t handle, void *buffer, size_t capacity, uint64_t
         }
         actual += got;
     }
+    if (r == FS_OK && !mapped && actual == n) { warm_boot_pages(f, offset + n); }
     operating = false;
     /* Pinned length and backend contracts require an exact read before EOF.
      * Unexpected shortening must not silently advance the application's cursor. */
@@ -834,25 +874,48 @@ bool kfile_slice_stat(uint64_t owner, uint64_t handle, struct kfile_status *stat
     cursor_leave(fd->file);
     return ok;
 }
+/* Worker-local read outcomes (task 528), counted from any CPU. */
+enum {
+    LOCAL_HIT,
+    LOCAL_BUSY,
+    LOCAL_HANDLE,
+    LOCAL_MAPPED,
+    LOCAL_SOURCE,
+    LOCAL_LOCK,
+    LOCAL_PLAN,
+    LOCAL_REVISION,
+    LOCAL_WINDOW,
+    LOCAL_RAMFS,
+    LOCAL_OUTCOMES
+};
+static uint64_t local_reads[LOCAL_OUTCOMES];
+static bool local_outcome(unsigned outcome)
+{
+    __atomic_fetch_add(&local_reads[outcome], 1, __ATOMIC_RELAXED);
+    return outcome == LOCAL_HIT;
+}
+
 bool kfile_cached_read(
     uint64_t owner, uint64_t handle, void *buffer, size_t capacity, uint64_t offset, bool positioned,
     bool ramfs_allowed, size_t *count)
 {
     if (!count || (!buffer && capacity)) { return false; }
     *count = 0;
-    if (operating) { return false; }
+    if (operating) { return local_outcome(LOCAL_BUSY); }
     const struct descriptor *fd = lookup(owner, handle);
-    if (!fd || !(fd->flags & KFILE_READ)) { return false; }
+    if (!fd || !(fd->flags & KFILE_READ)) { return local_outcome(LOCAL_HANDLE); }
     struct description *file = fd->file;
     if (resident_page) {
         for (unsigned i = 0; i < table_slots; ++i) {
-            if (description_at(i)->mappings) { return false; }
+            if (description_at(i)->mappings) { return local_outcome(LOCAL_MAPPED); }
         }
     }
     bool ramfs = ramfs_allowed && file->kind == VFS_REGULAR && vfs_slice_ramfs(file->path, false);
-    if ((!file->plan && !file->snapshot && !file->checked_page && !ramfs) || !cursor_enter(file)) { return false; }
+    if (!file->plan && !file->snapshot && !file->checked_page && !ramfs) { return local_outcome(LOCAL_SOURCE); }
+    if (!cursor_enter(file)) { return local_outcome(LOCAL_LOCK); }
     if (!positioned) { offset = file->offset; }
     bool ok = true;
+    unsigned miss = LOCAL_WINDOW;
     if (offset < file->length && capacity) {
         size_t available = file->length - (uint32_t)offset;
         if (capacity > available) { capacity = available; }
@@ -862,6 +925,7 @@ bool kfile_cached_read(
         } else if (ramfs) {
             unsigned prior;
             ok = namespace_enter(&prior);
+            miss = LOCAL_RAMFS;
             if (ok) {
                 enum fs_result r = file->ram_inode
                     ? ramfs_read_pin(file->ram_inode, (uint32_t)offset, buffer, capacity, count)
@@ -870,15 +934,22 @@ bool kfile_cached_read(
                 namespace_leave(prior);
             }
         } else if (file->plan) {
-            ok = fat32_plan_read(file->plan, (uint32_t)offset, buffer, capacity, count, true) == FS_OK;
+            ok = boot_page_peek(file, offset, buffer, capacity);
+            if (ok) {
+                *count = capacity;
+            } else {
+                ok = fat32_plan_read(file->plan, (uint32_t)offset, buffer, capacity, count, true) == FS_OK;
+            }
+            miss = LOCAL_PLAN;
         } else {
             ok = checked_read(file, offset, buffer, capacity);
+            miss = file->checked_revision != vfs_v7_revision() ? LOCAL_REVISION : LOCAL_WINDOW;
             if (ok) { *count = capacity; }
         }
     }
     if (ok && !positioned) { file->offset += (uint32_t)*count; }
     cursor_leave(file);
-    return ok;
+    return local_outcome(ok ? LOCAL_HIT : miss);
 }
 bool kfile_slice_seek(
     uint64_t owner, uint64_t handle, int64_t delta, enum kfile_whence whence, uint32_t *position,
@@ -1369,6 +1440,16 @@ void kfile_info(void)
     console_u64(hits);
     console_write(" fills=");
     console_u64(fills);
+    console_write("\n");
+    static const char *const outcome[LOCAL_OUTCOMES] = {"hits", "busy",           "handle",      "mapped",    "source",
+                                                        "lock", "boot_plan_miss", "v7_revision", "v7_window", "ramfs"};
+    console_write("Worker cached reads");
+    for (unsigned i = 0; i < LOCAL_OUTCOMES; ++i) {
+        console_write(" ");
+        console_write(outcome[i]);
+        console_write("=");
+        console_u64(__atomic_load_n(&local_reads[i], __ATOMIC_RELAXED));
+    }
     console_write("\n");
     console_write("Open files: ");
     console_u64(kfile_count());

@@ -94,6 +94,12 @@ before it is enabled by default, and a Pi capture before it is called "works".
   package verification and OurFS v7 scrub and repair as compute jobs, and a
   preemptible kernel with IRQs enabled outside spinlocks.
 
+- **Stage 3 (2026-12-24): started** (kernel plan task 528). Worker CPUs read
+  `/boot` and OurFS v7 files from caches the boot CPU fills between rounds,
+  with read-ahead, so most file reads no longer end the slice.
+  `kernellatency` reports, per syscall number, how often a call made in a
+  multicore round ran on its own CPU and how often it was brokered.
+
 ## Alternatives considered
 
 - **Rewrite as a fully preemptible SMP kernel in one step:** rejected. It
