@@ -205,7 +205,10 @@ struct exception_frame *arch_exception_return(struct exception_frame *f)
     unsigned cpu = smp_current_slot();
     uint64_t target;
     if (arch_frame_to_user(f)) {
-        target = return_top[cpu];
+        /* A thread without a kernel stack takes its next exception where
+         * the per-CPU design put it, below the kernel loop, never on the
+         * stack of the thread that ran before it (which may be parked). */
+        target = return_top[cpu] ? return_top[cpu] : resume_sp[cpu];
     } else if (f->elr == (uintptr_t)process_arch_return && resume_sp[cpu]) {
         target = resume_sp[cpu];
     } else {
