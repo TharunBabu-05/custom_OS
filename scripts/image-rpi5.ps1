@@ -4,13 +4,19 @@ param([ValidateSet('debug','header')][string]$Console = 'debug',[ValidateSet(1,2
       [string[]]$Repository,[switch]$SpareRecoveryTest,[switch]$WriteBack,[switch]$Uncached,[switch]$KeepBuildFiles,[switch]$BuildOnly,
       [ValidateRange(2,64)][int]$DataSizeGiB=2,[switch]$CompressBootAssets,[string[]]$TestBootFile,
       [switch]$CrashSymbols,[switch]$OurHVGuest,[switch]$ZlibPort,[switch]$LuaPort,[string]$ExecSigningKey,[switch]$AB,
-      [switch]$Rescue,[string[]]$PackageTrustPin)
+      [switch]$Rescue,[string[]]$PackageTrustPin,[switch]$Locked)
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
 . "$PSScriptRoot/disk-image-backups.ps1"
 . "$PSScriptRoot/reproducible.ps1"
 $extentVolume=$DataVersion -eq 6
 if ($Rescue -and ($Console -ne 'header' -or $AB)) { throw 'Use -Rescue with the separate header-console image.' }
+# The default image runs any ELF, so programs built with the SDK work. A
+# locked image runs only ELFs signed with this key; it is a separate build.
+if ($Locked -and !$ExecSigningKey) {
+    throw 'A locked image needs -ExecSigningKey with the P-256 private key whose signatures it will accept.'
+}
+if ($Locked -and ($Rescue -or $TestBootFile)) { throw 'A locked image cannot carry rescue or unsigned test files.' }
 if ($AB -and ($extentVolume -or $SpareRecoveryTest -or $TestBootFile -or $BuildOnly)) {
     throw 'A/B distribution requires a standard v1-v5 image with no test fixtures'
 }
@@ -235,6 +241,7 @@ if ($clusters -lt 65525 -or ($clusters+2)*4 -gt $fatSectors*$sector) { throw 'In
 $dataLba=$start+$reserved+2*$fatSectors
 $imageName=if ($DataVersion -eq 5) { $piProfile.Image.Replace('.img','-extents-v5.img') } else { $piProfile.Image }
 if ($Rescue) { $imageName=$imageName.Replace('.img','-rescue.img') }
+if ($Locked) { $imageName=$imageName.Replace('.img','-locked.img') }
 $image=Join-Path $out $imageName
 $temporary=Join-Path $work 'disk.img'
 function Put16([byte[]]$Buffer,[int]$Offset,[uint16]$Value) { [BitConverter]::GetBytes($Value).CopyTo($Buffer,$Offset) }
@@ -367,6 +374,8 @@ $manifest=[ordered]@{board='Raspberry Pi 5 Model B';status='EXPERIMENTAL';
     asset_revision=$assets.revision;wifi_revision=$WifiAssets.revision;console=$Console;files=$records;sdk_directory='SDK';library_directory='LIB';
     data_format=$DataVersion;data_lba=$dataStart;data_sectors=$dataSectors}
 if ($Rescue) { $manifest.startup_profile='rescue' }
+# 'enforced' runs only signed ELFs; 'off' runs any ELF, including SDK builds.
+$manifest.signed_execution=if ($ExecSigningKey) { 'enforced' } else { 'off' }
 if ($extentVolume) {
     $manifest.data_entries=@()
     $manifest.spare_recovery_test=[bool]$SpareRecoveryTest

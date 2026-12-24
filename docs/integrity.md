@@ -10,13 +10,13 @@ The kernel extends a SHA-256 chain with kernel text, read-only data, initialized
 
 A signed ELF ends with an embedded 104-byte trailer. It contains `OUROSSG1`, the 32-byte SHA-256 public-key ID and the two 32-byte big-endian ECDSA scalars. ECDSA P-256 signs SHA-256 over the ASCII domain `OurOS signed ELF v1` followed by SHA-256 over the exact ELF payload. The loader strips the trailer before parsing ELF offsets and checks the application, interpreter and each shared library before mapping that object. Signature enforcement prevents ptrace text writes and disables the remote kernel debugger.
 
-The ordinary image keeps execution compatible with unsigned binaries. To build an enforcing Pi 5 image with your own P-256 private PEM, run:
+The published images do not enforce signatures, so programs that anyone builds with the SDK run on them. Their manifest records `"signed_execution": "off"`. Anyone who controls a device and wants it to run only programs they signed builds a separate locked image with their own P-256 private PEM:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/image-rpi5.ps1 -Console header -DataVersion 5 -ExecSigningKey C:/keys/ouros-exec.pem
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/image-rpi5.ps1 -Console header -DataVersion 5 -Locked -ExecSigningKey C:/keys/ouros-exec.pem
 ```
 
-The enforcing profile ships as a full disk image. The image builder embeds only the public key, signs every staged ELF and shared library, and sets `ouros.enforce_sig=1`. To enroll public keys directly, export the raw P-256 point using `python scripts/sign-elf.py public PRIVATE.pem PUBLIC.bin`, then pass the resulting files as `-ExecPublicKey` to `scripts/build.ps1`. To sign a single binary, use `python scripts/sign-elf.py sign PRIVATE.pem INPUT.ELF OUTPUT.ELF`. Keep the kernel, its command line and the private signing key under trusted control.
+`-Locked` refuses to build without a key and writes `OurOS-Pi5-header-experimental-sd-extents-v5-locked.img`, whose manifest records `"signed_execution": "enforced"`. The image builder embeds only the public key, signs every staged ELF and shared library, and sets `ouros.enforce_sig=1`. The private key never enters the repository or the image. A later kernel feature could let a device owner enroll their own key on a published image instead. To enroll public keys directly, export the raw P-256 point using `python scripts/sign-elf.py public PRIVATE.pem PUBLIC.bin`, then pass the resulting files as `-ExecPublicKey` to `scripts/build.ps1`. To sign a single binary, use `python scripts/sign-elf.py sign PRIVATE.pem INPUT.ELF OUTPUT.ELF`. Keep the kernel, its command line and the private signing key under trusted control.
 
 ## Keyring and audit
 

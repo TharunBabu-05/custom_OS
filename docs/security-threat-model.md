@@ -55,6 +55,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/image-rpi5.ps1 -Cons
 
 Keep the release private key off the device and out of the repository.
 
+Published images run unsigned ELF programs, so SDK users can run their own
+builds. An attacker who can write to the boot or data partition can therefore
+add a program that runs. To close that on one device, build a locked image
+with `-Locked -ExecSigningKey KEY.pem`, which runs only programs signed with
+that key ([signed execution](integrity.md)).
+
 ## Signatures made on the device
 
 SSH host keys, TLS server keys, the keyring and `pkgbuild` sign with
