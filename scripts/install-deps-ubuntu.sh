@@ -16,6 +16,19 @@ sudo apt-get install -y \
     clang llvm lld qemu-system-arm qemu-system-misc qemu-system-x86 gdb-multiarch \
     device-tree-compiler dosfstools mtools parted file
 
+# The shared build definitions are PowerShell scripts. Install PowerShell 7
+# from Microsoft's package repository, as Microsoft documents for Ubuntu:
+# https://learn.microsoft.com/powershell/scripting/install/install-ubuntu
+if ! command -v pwsh >/dev/null 2>&1; then
+    repository=$(mktemp -d)
+    curl --fail --location --retry 2 --output "$repository/packages-microsoft-prod.deb" \
+        "https://packages.microsoft.com/config/ubuntu/$VERSION_ID/packages-microsoft-prod.deb"
+    sudo dpkg -i "$repository/packages-microsoft-prod.deb"
+    rm -rf -- "$repository"
+    sudo apt-get update
+    sudo apt-get install -y powershell
+fi
+
 source "$(dirname -- "${BASH_SOURCE[0]}")/arm-toolchain.sh"
 if [[ ! -x "$arm_dist/$arm_toolchain/bin/aarch64-none-elf-gcc" ]]; then
     mkdir -p -- "$arm_dist"
