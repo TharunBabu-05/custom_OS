@@ -128,3 +128,8 @@ is mapped). The diagnostic kernel's `kstacktest` runs a recursion on a
 fresh kernel stack, and `kstacktest overflow` deliberately overflows one.
 `scripts/test-kernel-stacks-qemu.py` covers 1,000 thread create and exit
 cycles, four-CPU system calls and the overflow report.
+
+`kstackinfo` also counts kernel waits: `parked` is how many system calls
+waited inside the kernel (task 524; today the sleep calls on the boot
+CPU) and `resumed` how many the kernel loop continued. The two match when
+every wait has finished.

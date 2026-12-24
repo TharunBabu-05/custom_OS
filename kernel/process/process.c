@@ -312,6 +312,32 @@ bool proc_free_task(unsigned slot)
     return kfree(p);
 }
 
+bool proc_kernel_wait(struct process *p, struct exception_frame *f)
+{
+    if (proc_remote_dispatch || proc_boot_slice || proc_service_slice || !p->kstack_top ||
+        proc_task_at(proc_current) != p) {
+        return false;
+    }
+    p->context = *f;
+    proc_save_user_registers(p);
+    /* Leave as a return to the kernel loop does (see process_exception). */
+    irq_process_deadline(0);
+    proc_fp_release();
+    exception_dispatch_handoff(false);
+    p->kparked = true;
+    uint64_t begin = timer_ticks();
+    arch_kernel_park(&p->kctx);
+    /* Resumed by the kernel loop once the wait completed. */
+    p->parked_ticks += timer_ticks() - begin;
+    exception_dispatch_handoff(true);
+    const struct process *space = proc_address_space(p);
+    proc_view_owner = space->owner;
+    vfs_identity(space->uid, space->gid);
+    proc_restore_user_registers(p->sp, p->thread_pointer);
+    *f = p->context;
+    return true;
+}
+
 uint64_t proc_kernel_stack(struct process *p)
 {
     if (p && !p->kstack_top) { (void)arch_kernel_stack_alloc(&p->kstack_top); }
@@ -1250,12 +1276,13 @@ bool proc_dispatch_exception(struct exception_frame *f, unsigned events, bool ir
         : trap == ARCH_TRAP_FP                ? PROC_LATENCY_FP_TRAP
                                               : PROC_LATENCY_FAULT;
     struct process *faulting = proc_task_at(proc_current);
-    uint64_t started = timer_ticks();
+    uint64_t started = timer_ticks(), parked = faulting->parked_ticks;
     bool handled = proc_settle_copy_fault(f, dispatch_user_exception(f, events, irq_ok));
     if ((slot == PROC_LATENCY_DATA_ABORT || slot == PROC_LATENCY_INSTRUCTION_ABORT) && !proc_live(faulting)) {
         slot = PROC_LATENCY_FATAL_FAULT;
     }
-    proc_latency_record(slot, timer_ticks() - started);
+    /* Time parked in a kernel wait does not block anything. */
+    proc_latency_record(slot, timer_ticks() - started - (faulting->parked_ticks - parked));
     vfs_identity(0, 0);
     proc_view_owner = 0;
     return handled;

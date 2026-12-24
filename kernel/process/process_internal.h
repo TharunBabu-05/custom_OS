@@ -258,6 +258,9 @@ struct process {
     unsigned char image_sha256[32];
     uint64_t sp, stack_low, stack_top, thread_pointer, thread_stack, owner, calls, dispatches, esr, far, pc;
     uint64_t kstack_top; /* this thread's kernel stack (0: the per-CPU stack); see proc_kernel_stack() */
+    struct task_context kctx; /* the parked kernel path while kparked */
+    uint64_t parked_ticks;
+    bool kparked;
     bool thread_detached;
     uint64_t user_ticks, ready_ticks, user_tick_remainder, ready_tick_remainder, symbol_bias;
     unsigned slot, last_cpu, page_charge, page_limit, descriptor_limit;
@@ -445,6 +448,13 @@ struct channel_state {
 /* The top of the thread's kernel stack, allocated on first use; 0 means
  * the thread takes its exceptions on the per-CPU stack. */
 uint64_t proc_kernel_stack(struct process *p);
+/* After the wait for p was armed (proc_wait_arm), wait inside the kernel:
+ * the handler's state stays on p's kernel stack, the kernel loop runs other
+ * work, and the call returns once the wait completed, with f updated from
+ * p->context (the result proc_wait_complete stored). Returns false where
+ * the handler must still return through proc_schedule instead: no kernel
+ * stack, multicore slices, services or brokered calls. */
+bool proc_kernel_wait(struct process *p, struct exception_frame *f);
 
 extern unsigned char process_arch_return[];
 

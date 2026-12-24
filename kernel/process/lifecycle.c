@@ -836,6 +836,13 @@ int proc_run(
                 if (!resume) { proc_dispatch(next, checkpoint); }
                 first = false;
                 struct process *p = proc_task_at(next);
+                if (p->kparked) {
+                    /* Continue a system call that waited in the kernel. */
+                    p->kparked = false;
+                    mmu_switch_context(proc_kernel_root);
+                    arch_kernel_resume(&p->kctx);
+                    continue;
+                }
                 if (!proc_deliver_signal(p, &p->context)) {
                     if (proc_live(p)) { proc_stop_process(p, FAULTED, 125, 0); }
                     continue;

@@ -250,6 +250,29 @@ static int churn(void)
     return 0;
 }
 
+static int sleeper(void *argument)
+{
+    for (unsigned i = 0; i < 20; ++i) { CHECK(uos_sleep_ms(5) == 0); }
+    ++*(volatile unsigned *)argument;
+    return 0;
+}
+
+/* thrchk sleep: two threads sleep 20 times each while the main thread
+ * keeps computing; the kernel parks the sleeps inside the kernel. */
+static int sleepers(void)
+{
+    volatile unsigned done = 0;
+    int64_t first = uos_thread_create(sleeper, (void *)&done, 0);
+    int64_t second = uos_thread_create(sleeper, (void *)&done, 0);
+    CHECK(first > 0 && second > 0);
+    uint64_t spins = 0;
+    while (done < 2) { ++spins; }
+    CHECK(uos_thread_join((uint64_t)first) == 0 && uos_thread_join((uint64_t)second) == 0);
+    CHECK(spins > 0 && uos_sleep_ms(1) == 0);
+    uos_puts("PASS: two threads slept 40 times while the main thread computed.\n");
+    return 0;
+}
+
 int app_main(void)
 {
     CHECK(thread_pointer() == 0 && uos_gettid() == uos_getpid());
@@ -259,6 +282,7 @@ int app_main(void)
         if (mode[0] == 'r') { return ring_lifetime(); }
         if (mode[0] == 'm') { return mutexes(); }
         if (mode[0] == 'c') { return churn(); }
+        if (mode[0] == 's') { return sleepers(); }
     }
     int64_t map = uos_mmap(0, PAGE, RW, ANON, 0, 0);
     CHECK(map > 0);

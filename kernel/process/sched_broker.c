@@ -704,6 +704,8 @@ bool proc_reschedule(struct exception_frame *frame, bool timer, bool deadline)
     if (keep && !deadline) { return true; }
     unsigned next = proc_next_ready(proc_scheduled_ordinal(proc_current) + 1, 0, slots);
     if (keep && next == proc_current) { return true; }
+    /* A thread parked in a kernel wait continues only from the kernel loop. */
+    if (next != NO_TASK && proc_task_at(next)->kparked) { goto kernel; }
     if (next != NO_TASK) {
         proc_dispatch(next, timer);
         struct process *p = proc_task_at(next);

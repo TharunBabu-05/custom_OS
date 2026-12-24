@@ -3,9 +3,11 @@
 1. 1,000 thread create and exit cycles (THRCHK churn) each run on their
    own kernel stack, and afterwards the kernel stack, page and heap
    counts are back at the baseline taken after a warm-up run.
-2. Four SVCFUZZ processes on four CPUs take their system calls on
+2. Sleeps of two threads wait inside the kernel (task 524) while the main
+   thread computes, and every parked sleep resumes from the kernel loop.
+3. Four SVCFUZZ processes on four CPUs take their system calls on
    per-thread stacks on the worker CPUs; no stack stays allocated.
-3. A recursion on a kernel stack runs into the guard page. The kernel
+4. A recursion on a kernel stack runs into the guard page. The kernel
    names the overflow and the stack and halts instead of faulting again.
 """
 
@@ -74,6 +76,14 @@ def workload(kernel, disk):
             assert after == before, (before, after)
             print(f"PASS: 1000 thread cycles used {end['allocated'] - base['allocated']} kernel stacks; "
                   f"pages {after[0]} MB and {after[1]} heap objects match the baseline.", flush=True)
+            guest.send("appterm 30 /boot/THRCHK.ELF sleep")
+            guest.wait("PASS: two threads slept 40 times while the main thread computed.", 40)
+            guest.wait("App resources restored", 30)
+            slept = stacks(guest)
+            parks = slept["parked"] - end["parked"]
+            assert parks >= 40 and slept["resumed"] == slept["parked"] and slept["live"] == 0, (end, slept)
+            print(f"PASS: {parks} sleeps waited inside the kernel and each one resumed from the kernel loop.",
+                  flush=True)
             guest.check("smpstart", "Secondary CPUs online=3")
             guest.check("smpirq on", "Secondary SGI routes ready")
             ids = re.findall(r"\bUOS_SYS_\w+\s*=\s*\d+", (ROOT / "include/user_abi.h").read_text())

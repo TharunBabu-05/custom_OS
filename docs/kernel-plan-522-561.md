@@ -188,6 +188,15 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   handoff-test builds enable it; the Pi 5 and Zero 2 W images keep the
   per-CPU stack (`build.ps1 -ThreadKernelStacks on` selects it) until a
   capture exists.
+- **524, first part (2026-12-24).** A system call can wait inside the kernel:
+  `proc_kernel_wait()` parks the handler on the thread's kernel stack
+  (`arch_kernel_park`), the boot CPU's kernel loop runs other work and later
+  continues the handler (`arch_kernel_resume`), and `proc_reschedule()` never
+  switches to a parked thread directly. `UOS_SYS_SLEEP_MS` and
+  `UOS_SYS_SLEEP_US` use it on the boot CPU; multicore slices, services and
+  brokered calls keep the old wait path. Still open: pipe, futex and event
+  waits, wakeups that do not need the boot CPU, and the DPOR and fairness
+  checks.
 - **561, first part (2026-12-24).** The in-kernel test runner:
   `ktest [SUITE]` runs suites from `kernel/ktest` (allocators, scheduler
   queues, RAMFS) in the kernel and natively on the host; see

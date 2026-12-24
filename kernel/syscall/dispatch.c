@@ -526,7 +526,7 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
             return true;
         }
         ++p->sleeps;
-        return proc_schedule(f, false);
+        return proc_kernel_wait(p, f) || proc_schedule(f, false);
     }
     bool use_fuse = !p->thread_stack && vfs_mounted_aux(VFS_FUSE) && fuse_file_call(ARCH_SYSCALL_NUMBER(f));
     uint64_t original = ARCH_SYSCALL_ARG(f, 0);
