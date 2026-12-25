@@ -127,12 +127,14 @@ deepest use seen when a stack was released (each stack is painted when it
 is mapped). The diagnostic kernel's `kstacktest` runs a recursion on a
 fresh kernel stack, and `kstacktest overflow` deliberately overflows one.
 `scripts/test-kernel-stacks-qemu.py` covers 1,000 thread create and exit
-cycles, four-CPU system calls and the overflow report.
+cycles, four-CPU system calls, services that wait and end during sessions,
+and the overflow report.
 
 `kstackinfo` also counts kernel waits: `parked` is how many system calls
 waited inside the kernel (task 524; today the sleep calls on the boot
 CPU) and `resumed` how many the kernel loop continued. The two match when
-every wait has finished.
+every wait has finished. Services never park: they outlive the session they
+wait in, and the monitor's service step would enter a parked one at EL0.
 
 ## Console transmit ring
 

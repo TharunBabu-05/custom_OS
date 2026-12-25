@@ -314,8 +314,11 @@ bool proc_free_task(unsigned slot)
 
 bool proc_kernel_wait(struct process *p, struct exception_frame *f)
 {
-    if (proc_remote_dispatch || proc_boot_slice || proc_service_slice || !p->kstack_top ||
-        proc_task_at(proc_current) != p || !smp_lock_may_block(smp_current_slot())) {
+    /* A service outlives the session it waits in, and the monitor's service
+     * step enters it at EL0. Its next system call would then overwrite the
+     * parked frames, so a service always waits through its saved context. */
+    if (proc_remote_dispatch || proc_boot_slice || proc_service_slice || p->slot >= SERVICE_SLOT_BASE ||
+        !p->kstack_top || proc_task_at(proc_current) != p || !smp_lock_may_block(smp_current_slot())) {
         return false;
     }
     p->context = *f;

@@ -114,7 +114,8 @@ struct arch_fault {
  *   User entry and kernel context switch (arch.h, process_internal.h, task.h):
  *     arch_enter_user process_arch_return task_context_switch
  *   Per-thread kernel stacks (arch.h): arch_kernel_stack_alloc
- *     arch_kernel_stack_free arch_kernel_stack_select arch_kernel_stack_stats
+ *     arch_kernel_stack_free arch_kernel_stack_pages arch_kernel_stack_select
+ *     arch_kernel_stack_stats
  *   Kernel waits (arch.h): arch_kernel_park arch_kernel_resume
  *   Hardware debug (arch.h): arch_debug_program arch_debug_watch_available
  *   FP/SIMD state (fpsimd.h): fp_save fp_load fp_zero fp_access
@@ -138,14 +139,16 @@ void arch_enter_user(
 /* Per-thread kernel stacks with an unmapped guard. alloc returns false
  * (and *top = 0) when they are disabled or exhausted; the thread then uses
  * the per-CPU stack. free may be called on the current stack: the release
- * waits until the CPU runs elsewhere. select names the stack of the thread
- * the next return to user mode resumes on this CPU. */
+ * waits until the CPU runs elsewhere. pages is the memory a stack holds (0
+ * for no stack). select names the stack of the thread the next return to
+ * user mode resumes on this CPU. */
 struct arch_kernel_stack_stats {
     uint64_t allocated, freed, deepest, parked, resumed;
     unsigned live, peak, deferred, failures;
 };
 bool arch_kernel_stack_alloc(uint64_t *top);
 void arch_kernel_stack_free(uint64_t top);
+unsigned arch_kernel_stack_pages(uint64_t top);
 void arch_kernel_stack_select(uint64_t top);
 struct arch_kernel_stack_stats arch_kernel_stack_stats(void);
 

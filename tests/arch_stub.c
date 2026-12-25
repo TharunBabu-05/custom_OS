@@ -68,6 +68,11 @@ bool arch_kernel_stack_alloc(uint64_t *top)
     return false;
 }
 void arch_kernel_stack_free(uint64_t top) { (void)top; }
+unsigned arch_kernel_stack_pages(uint64_t top)
+{
+    (void)top;
+    return 0;
+}
 void arch_kernel_stack_select(uint64_t top) { (void)top; }
 struct arch_kernel_stack_stats arch_kernel_stack_stats(void) { return (struct arch_kernel_stack_stats){0}; }
 void arch_kernel_park(struct task_context *save) { (void)save; }

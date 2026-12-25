@@ -552,7 +552,7 @@ static struct background_resources background_usage(void)
         usage.cleanup_failed |= s->cleanup_failed;
         if (!p) { continue; }
         usage.pages += user_vm_mark_owned(&p->vm, true);
-        usage.pages += PROCESS_CONTEXT_PAGES + 2 + p->tables.count;
+        usage.pages += PROCESS_CONTEXT_PAGES + 2 + p->tables.count + arch_kernel_stack_pages(p->kstack_top);
         for (unsigned j = 0; j < p->map_count; ++j) {
             unsigned slot = proc_shared_elf_slot(&p->maps[j]);
             if (slot >= ELF_SHARED_LIMIT) {

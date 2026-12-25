@@ -7,7 +7,11 @@
    the kernel (task 524), and every parked wait resumes from the kernel loop.
 3. Four SVCFUZZ processes on four CPUs take their system calls on
    per-thread stacks on the worker CPUs; no stack stays allocated.
-4. A recursion on a kernel stack runs into the guard page. The kernel
+4. Services wait in one session after another while the monitor steps them
+   in between: no parked wait is left behind, and a service that ends
+   during a session gives its kernel stack back without failing the
+   session's resource check.
+5. A recursion on a kernel stack runs into the guard page. The kernel
    names the overflow and the stack and halts instead of faulting again.
 """
 
@@ -56,15 +60,63 @@ def churn(guest, cycles):
     guest.wait("App resources restored", 30)
 
 
+def ready(guest):
+    guest.wait("Kernel monitor ready")
+    time.sleep(0.3)
+    guest.check("storageinit", "/boot: FAT32")
+    guest.check("irqinit", "GICv2 initialization")
+    guest.check("timerstart", "Periodic physical timer started")
+
+
+def session(guest, command, marker, timeout=20):
+    """Run a foreground session; stop at once if it fails or the kernel does."""
+    guest.send(command)
+    seen, deadline = False, time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        line = guest.wait("", max(0.1, deadline - time.monotonic()))
+        assert "FAIL" not in line and "FATAL" not in line, line
+        seen |= marker in line
+        if "App resources restored" in line:
+            assert seen, f"{command} ended without {marker!r}"
+            return
+    raise AssertionError(f"{command} did not finish in {timeout} s")
+
+
+def services(kernel, disk):
+    with boot(kernel, disk) as process:
+        guest = Console(process)
+        try:
+            ready(guest)
+            for command in ("svc start -n parent /boot/IPCECHO.ELF serve parent",
+                            "svc start -n child -d parent -r 1 /boot/CORECHK.ELF service-crash",
+                            "svc start -n side /boot/IPCECHO.ELF serve side"):
+                guest.check(command, "Service started")
+            time.sleep(1)  # each has run, and the child has used its restart
+            for call in range(6):
+                session(guest, f"appexec /boot/IPCECHO.ELF call side call-{call}", f"IPC echo matched: call-{call}")
+                time.sleep(0.1)  # the monitor steps the services
+            idle = stacks(guest)
+            assert idle["parked"] == idle["resumed"] > 0 and idle["live"] == 2, idle
+            print(f"PASS: services waited through 6 sessions; {idle['parked']} parked waits all resumed.", flush=True)
+            # The service and the session run equally long and the session starts later.
+            guest.check("svc start -n ending /boot/PERF.ELF timer 4000", "Service started")
+            time.sleep(0.2)
+            running = stacks(guest)
+            assert running["live"] == 3, running
+            session(guest, "appterm 60 /boot/PERF.ELF timer 4000", "timer", 70)
+            ended = stacks(guest)
+            assert ended["live"] == 2 and ended["freed"] == running["freed"] + 2, (running, ended)
+            print("PASS: a service that ended during a session returned its kernel stack.", flush=True)
+        finally:
+            process.kill()
+            process.wait()
+
+
 def workload(kernel, disk):
     with boot(kernel, disk) as process:
         guest = Console(process)
         try:
-            guest.wait("Kernel monitor ready")
-            time.sleep(0.3)
-            guest.check("storageinit", "/boot: FAT32")
-            guest.check("irqinit", "GICv2 initialization")
-            guest.check("timerstart", "Periodic physical timer started")
+            ready(guest)
             churn(guest, 10)  # warm the block cache and shared ELF pages
             before, base = usage(guest), stacks(guest)
             assert base["live"] == 0 and base["failures"] == 0, base
@@ -139,6 +191,7 @@ def run(kernel, image):
         disk = Path(directory) / "kernel-stacks.img"
         shutil.copyfile(image, disk)
         workload(kernel, disk)
+        services(kernel, disk)
         overflow(kernel, disk)
 
 

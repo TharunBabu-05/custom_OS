@@ -161,6 +161,8 @@ void arch_kernel_stack_free(uint64_t top)
     irq_restore(flags);
 }
 
+unsigned arch_kernel_stack_pages(uint64_t top) { return top ? KSTACK_PAGES : 0; }
+
 void arch_kernel_stack_select(uint64_t top) { return_top[smp_current_slot()] = top; }
 
 struct arch_kernel_stack_stats arch_kernel_stack_stats(void)
