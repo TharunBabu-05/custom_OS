@@ -625,6 +625,22 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   last one whose writes were flushed. It runs with the v7 host tests in CI;
   skipping the replay or losing a flushed epoch makes it fail. Mapped-file
   writeback joins it with the page cache (task 533).
+- **561, coverage and soak (2026-12-25): implemented; verification pending
+  in CI.** `scripts/coverage-floor.py` builds the ktest, run-queue, user VM,
+  block-queue and heap host suites with gcov and enforces per-file line
+  floors in [`coverage-floor.json`](coverage-floor.json). Floors only rise.
+  Today: 79.4 % of 2,808 lines, with `run_queue.c`, `edf.c`,
+  `deadline_queue.c` and `block_queue.c` at 100 %, `heap.c` 88 %,
+  `user_vm.c` 83 %, `pages.c` 68 % and `ramfs.c` 64 %. CI runs it.
+  `scripts/soak-smp-qemu.py` repeats a four-CPU workload (FPCHK
+  migration, CPU offline/online cycles, a fork storm, page owner audit and
+  vmaudit) and fails on any FAIL or on lost free pages. CI runs 10 minutes;
+  the 12-hour run is `--minutes 720`. The soak found two bugs, both fixed:
+  the tickless monitor ignored input after a multicore session, and an
+  offline could lose a CPU in deep idle. After the fixes, 114 iterations in
+  10 minutes passed with no page lost. Still open: QEMU-level coverage of
+  the kernel image, syscall conformance and fuzzing on RV64 and x86-64
+  (they need 557–558), and a recorded 12-hour run.
 - **561, first part (2026-12-24).** The in-kernel test runner:
   `ktest [SUITE]` runs suites from `kernel/ktest` (allocators, scheduler
   queues, RAMFS) in the kernel and natively on the host; see

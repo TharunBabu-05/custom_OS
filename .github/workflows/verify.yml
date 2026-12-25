@@ -182,6 +182,8 @@ jobs:
           & scripts/test-cluster.ps1 -Prepare -Fixtures build/handoff-test/distributed-fixtures
           python scripts/test-media-host.py --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/coverage-floor.py --host-compiler $env:OUROS_HOST_CC
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $editorFixture = Join-Path $PWD 'build/desktop-check/QTESTED.BIN'
           [IO.File]::WriteAllText($editorFixture, ("editor recovery record`n" * 3000), [Text.Encoding]::ASCII)
           $fixtures = @(Get-ChildItem build/handoff-test/toolchain-fixtures,build/handoff-test/distributed-fixtures,build/handoff-test/native-fixtures,build/desktop-check -File -Filter 'QTEST*' | ForEach-Object FullName)
@@ -347,6 +349,8 @@ jobs:
           python scripts/test-limits-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-init-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/soak-smp-qemu.py $image --minutes 10
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify boot, platform and release checks
         if: matrix.group == 'boot-platform'
