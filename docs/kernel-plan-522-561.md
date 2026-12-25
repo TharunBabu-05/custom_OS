@@ -509,6 +509,17 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   VFS rename and unlink path, worker-CPU file calls that see only the
   primary group, and OurFS v7 ownership checks beyond the data extent
   layer.
+- **550 (2026-12-25): event sets implemented; verification pending in CI.**
+  `UOS_SYS_EVENT_WAIT` with `UOS_EVENT_SET` manages up to four persistent
+  sets per process of up to 256 entries each, over every existing event
+  source: descriptors (files, pipes, sockets), timers, signals, child exit,
+  channels, mailboxes, listeners, UDP and TCP. Each entry is level, edge or
+  one-shot and carries a cookie, and a wait returns the ready entries.
+  `POSIXCHK.ELF events` (`scripts/test-event-set-qemu.py`) runs eight
+  timers, a pipe edge, a one-shot child exit, a signal, then level pipe and
+  file entries in one loop. Still open: the 256-connection and 64-timer
+  server (TCP has 4 slots and a process 8 timers), rebuilding the older
+  multi-source waits on top of sets, and the DPOR model of set wakeups.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

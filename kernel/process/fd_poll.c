@@ -1,8 +1,25 @@
 #include "process_internal.h"
 
+struct event_set_entry {
+    struct uos_event event;
+    uint64_t cookie;
+    uint32_t flags;
+    uint16_t level;
+    bool used, disarmed;
+};
+struct event_set {
+    struct event_set_entry entries[UOS_EVENT_SET_ENTRIES];
+    unsigned count;
+};
+
 void proc_poll_close(struct process *p)
 {
     proc_ring_drop(p);
+    for (unsigned i = 0; i < UOS_EVENT_SETS; ++i) {
+        (void)kfree(p->event_sets[i]);
+        p->event_sets[i] = NULL;
+    }
+    p->event_set_wait = 0;
     if (p->poll_items) {
         (void)kfree(p->poll_items);
         p->poll_items = NULL;
@@ -273,32 +290,129 @@ void proc_poll_refresh(struct process *p, uint64_t now, bool expired)
     proc_wait_complete(p, result);
 }
 
+static int64_t event_valid(struct process *p, const struct uos_event *event)
+{
+    const struct process *space = proc_address_space(p);
+    if (p->thread_stack && event->source != UOS_EVENT_FD) { return UOS_EACCES; }
+    bool network = event->source == UOS_EVENT_UDP || event->source == UOS_EVENT_TCP;
+    unsigned allowed = UOS_EVENT_READ |
+        ((network || event->source == UOS_EVENT_CHANNEL || event->source == UOS_EVENT_FD) ? UOS_EVENT_WRITE : 0);
+    if (event->source == UOS_EVENT_TCP ||
+        (event->source == UOS_EVENT_FD && event->object < UOS_NUMBERED_FD_MAX &&
+         space->numbered[event->object].kind == FD_TCP)) {
+        allowed |= UOS_EVENT_FIN_ACK;
+    }
+    if (event->source < UOS_EVENT_LISTENER || event->source > UOS_EVENT_FD || !event->events ||
+        (event->events & ~allowed) || (event->source == UOS_EVENT_SIGNAL && event->object)) {
+        return UOS_ERROR;
+    }
+    return network && !(p->permissions & UOS_ALLOW_NETWORK) ? UOS_EACCES : 0;
+}
+
+/* Probe every armed entry of a set and write up to capacity reports. Edge
+ * entries keep the level they last saw, so each rise reports once. */
+static int64_t set_probe(struct process *p, struct event_set *set, uint64_t out, unsigned capacity, uint64_t now)
+{
+    unsigned ready = 0;
+    for (unsigned i = 0; i < UOS_EVENT_SET_ENTRIES && ready < capacity; ++i) {
+        struct event_set_entry *e = &set->entries[i];
+        if (!e->used || e->disarmed) { continue; }
+        unsigned bits = event_ready(p, &e->event, now) & readiness_mask(e->event.events);
+        unsigned report = e->flags & UOS_ESET_EDGE ? bits & ~(unsigned)e->level : bits;
+        e->level = (uint16_t)bits;
+        if (!report) { continue; }
+        struct uos_event_ready row = {e->cookie, e->event.source, e->event.events, (uint16_t)report};
+        proc_user_copy(p, out + (uint64_t)ready * sizeof(row), &row, sizeof(row), true);
+        if (e->flags & UOS_ESET_ONESHOT) { e->disarmed = true; }
+        ++ready;
+    }
+    return ready;
+}
+
+static struct event_set *set_at(struct process *p, uint64_t id)
+{
+    struct process *space = proc_address_space(p);
+    return id && id <= UOS_EVENT_SETS ? space->event_sets[id - 1] : NULL;
+}
+
+static int64_t set_ctl(struct process *p, struct event_set *set, uint64_t address)
+{
+    struct uos_event_set_ctl ctl;
+    if (!proc_user_range(p, address, sizeof(ctl), false)) { return UOS_EFAULT; }
+    proc_user_copy(p, address, &ctl, sizeof(ctl), false);
+    if (ctl.flags & ~(uint32_t)(UOS_ESET_EDGE | UOS_ESET_ONESHOT)) { return UOS_ERROR; }
+    struct event_set_entry *match = NULL, *free_entry = NULL;
+    for (unsigned i = 0; i < UOS_EVENT_SET_ENTRIES; ++i) {
+        struct event_set_entry *e = &set->entries[i];
+        if (e->used && e->event.source == ctl.event.source && e->event.object == ctl.event.object) { match = e; }
+        if (!e->used && !free_entry) { free_entry = e; }
+    }
+    if (ctl.op == UOS_ESET_DEL) {
+        if (!match) { return UOS_ENOENT; }
+        *match = (struct event_set_entry){0};
+        --set->count;
+        return 0;
+    }
+    if (ctl.op != UOS_ESET_ADD && ctl.op != UOS_ESET_MOD) { return UOS_ERROR; }
+    int64_t valid = event_valid(p, &ctl.event);
+    if (valid) { return valid; }
+    if (ctl.op == UOS_ESET_ADD && match) { return UOS_EEXIST; }
+    if (ctl.op == UOS_ESET_MOD && !match) { return UOS_ENOENT; }
+    struct event_set_entry *e = match ? match : free_entry;
+    if (!e) { return UOS_ENOSPC; }
+    if (!match) { ++set->count; }
+    *e = (struct event_set_entry){.event = ctl.event, .cookie = ctl.cookie, .flags = ctl.flags, .used = true};
+    e->event.revents = 0;
+    return 0;
+}
+
+static int64_t event_set_call(struct process *p, const struct exception_frame *f)
+{
+    uint64_t op = ARCH_SYSCALL_ARG(f, 0), id = ARCH_SYSCALL_ARG(f, 1), address = ARCH_SYSCALL_ARG(f, 2);
+    struct process *space = proc_address_space(p);
+    if (op == UOS_ESET_CREATE) {
+        for (unsigned i = 0; i < UOS_EVENT_SETS; ++i) {
+            if (space->event_sets[i]) { continue; }
+            space->event_sets[i] = kcalloc(1, sizeof(struct event_set));
+            return space->event_sets[i] ? (int64_t)i + 1 : UOS_ENOMEM;
+        }
+        return UOS_ENOSPC;
+    }
+    struct event_set *set = set_at(p, id);
+    if (!set) { return UOS_EBADF; }
+    if (op == UOS_ESET_CLOSE) {
+        space->event_sets[id - 1] = NULL;
+        return kfree(set) ? 0 : UOS_ERROR;
+    }
+    if (op == UOS_ESET_CTL) { return set_ctl(p, set, address); }
+    if (op != UOS_ESET_WAIT) { return UOS_ERROR; }
+    uint64_t capacity = ARCH_SYSCALL_ARG(f, 4), ms = ARCH_SYSCALL_ARG(f, 5);
+    if (!capacity || capacity > UOS_EVENT_SET_ENTRIES || ms > UOS_WAIT_MAX_MS) { return UOS_ERROR; }
+    if (!proc_user_range(p, address, capacity * sizeof(struct uos_event_ready), true)) { return UOS_EFAULT; }
+    int64_t ready = set_probe(p, set, address, (unsigned)capacity, timer_ticks());
+    if (ready || !ms) { return ready; }
+    if (!proc_wait_arm(p, EVENT_WAIT, proc_wait_until(ms))) { return UOS_ERROR; }
+    proc_remember_wait_fds(p);
+    p->wait_address = address;
+    p->event_count = (unsigned)capacity;
+    p->event_set_wait = (unsigned)id;
+    ++p->sleeps;
+    return 0;
+}
+
 int64_t proc_event_call(struct process *p, const struct exception_frame *f)
 {
     if (ARCH_SYSCALL_ARG(f, 3) == UOS_EVENT_POLL) { return poll_call(p, f); }
+    if (ARCH_SYSCALL_ARG(f, 3) == UOS_EVENT_SET) { return event_set_call(p, f); }
     uint64_t address = ARCH_SYSCALL_ARG(f, 0), count = ARCH_SYSCALL_ARG(f, 1), ms = ARCH_SYSCALL_ARG(f, 2);
     if (!count || count > UOS_EVENT_MAX || ms > UOS_WAIT_MAX_MS) { return UOS_ERROR; }
     struct uos_event events[UOS_EVENT_MAX];
     size_t bytes = (size_t)count * sizeof(events[0]);
     if (!proc_user_range(p, address, bytes, true)) { return UOS_EFAULT; }
     proc_user_copy(p, address, events, bytes, false);
-    const struct process *space = proc_address_space(p);
     for (unsigned i = 0; i < count; ++i) {
-        const struct uos_event *event = &events[i];
-        if (p->thread_stack && event->source != UOS_EVENT_FD) { return UOS_EACCES; }
-        bool network = event->source == UOS_EVENT_UDP || event->source == UOS_EVENT_TCP;
-        unsigned allowed = UOS_EVENT_READ |
-            ((network || event->source == UOS_EVENT_CHANNEL || event->source == UOS_EVENT_FD) ? UOS_EVENT_WRITE : 0);
-        if (event->source == UOS_EVENT_TCP ||
-            (event->source == UOS_EVENT_FD && event->object < UOS_NUMBERED_FD_MAX &&
-             space->numbered[event->object].kind == FD_TCP)) {
-            allowed |= UOS_EVENT_FIN_ACK;
-        }
-        if (event->source < UOS_EVENT_LISTENER || event->source > UOS_EVENT_FD || !event->events ||
-            (event->events & ~allowed) || (event->source == UOS_EVENT_SIGNAL && event->object)) {
-            return UOS_ERROR;
-        }
-        if (network && !(p->permissions & UOS_ALLOW_NETWORK)) { return UOS_EACCES; }
+        int64_t valid = event_valid(p, &events[i]);
+        if (valid) { return valid; }
     }
     int64_t ready = event_probe(p, events, (unsigned)count, timer_ticks(), false);
     if (ready || !ms) {
@@ -316,6 +430,20 @@ int64_t proc_event_call(struct process *p, const struct exception_frame *f)
 
 void proc_event_refresh(struct process *p, uint64_t now, bool expired)
 {
+    if (p->event_set_wait) {
+        struct event_set *set = set_at(p, p->event_set_wait);
+        size_t span = p->event_count * sizeof(struct uos_event_ready);
+        if (!set || !proc_user_range(p, p->wait_address, span, true)) {
+            p->event_set_wait = 0;
+            proc_wait_complete(p, set ? UOS_EFAULT : UOS_EBADF);
+            return;
+        }
+        int64_t ready = set_probe(p, set, p->wait_address, p->event_count, now);
+        if (!ready && !expired) { return; }
+        p->event_set_wait = 0;
+        proc_wait_complete(p, ready);
+        return;
+    }
     size_t bytes = p->event_count * sizeof(struct uos_event);
     if (!proc_user_range(p, p->wait_address, bytes, true)) {
         proc_wait_complete(p, UOS_EFAULT);

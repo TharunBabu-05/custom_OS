@@ -661,6 +661,39 @@ struct uos_poll_fd {
     uint64_t cursor;
 };
 _Static_assert(sizeof(struct uos_poll_fd) == 24, "poll descriptor ABI size");
+/* Event sets (task 550): a persistent interest list over every event source.
+ * Pass UOS_EVENT_SET as argument four of UOS_SYS_EVENT_WAIT:
+ *   (UOS_ESET_CREATE, 0, 0, SET)                     -> set id
+ *   (UOS_ESET_CTL, id, &uos_event_set_ctl, SET)       add, modify or delete
+ *   (UOS_ESET_WAIT, id, out, SET, capacity, ms)       -> ready count
+ *   (UOS_ESET_CLOSE, id, 0, SET)
+ * Level entries report while ready, edge entries when a bit rises, one-shot
+ * entries once until modified. Each report carries the entry's cookie. */
+enum {
+    UOS_EVENT_SET = 0x45534554,
+    UOS_ESET_CREATE = 1,
+    UOS_ESET_CTL,
+    UOS_ESET_WAIT,
+    UOS_ESET_CLOSE,
+    UOS_ESET_ADD = 1,
+    UOS_ESET_MOD,
+    UOS_ESET_DEL,
+    UOS_ESET_EDGE = 1,
+    UOS_ESET_ONESHOT = 2,
+    UOS_EVENT_SET_ENTRIES = 256,
+    UOS_EVENT_SETS = 4
+};
+struct uos_event_set_ctl {
+    uint32_t op, flags;
+    uint64_t cookie;
+    struct uos_event event;
+};
+struct uos_event_ready {
+    uint64_t cookie;
+    uint32_t source;
+    uint16_t events, revents;
+};
+_Static_assert(sizeof(struct uos_event_set_ctl) == 32 && sizeof(struct uos_event_ready) == 16, "event set ABI sizes");
 enum { UOS_NET_STATS_VERSION = 1, UOS_SOCKET_INFO_VERSION = 1 };
 /* Session counters reset on a successful start and remain readable after
  * shutdown. Address and slot counts describe the current state. */

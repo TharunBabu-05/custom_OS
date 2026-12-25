@@ -444,6 +444,97 @@ static int signal_checks(void)
     return 0;
 }
 
+/* POSIXCHK events (task 550): one event set watches eight timers (level),
+ * a pipe (edge), a child's exit (one-shot) and a pending signal (level);
+ * then the pipe switches to level and a regular file joins. */
+static int64_t eset(unsigned op, uint64_t id, uint64_t address, uint64_t capacity, uint64_t ms)
+{ return uos_call(UOS_SYS_EVENT_WAIT, op, id, address, UOS_EVENT_SET, capacity, ms); }
+static int64_t eset_ctl(int64_t set, uint32_t op, uint32_t flags, uint64_t cookie, uint32_t source, uint64_t object)
+{
+    struct uos_event_set_ctl ctl = {op, flags, cookie, {.object = object, .source = source, .events = UOS_EVENT_READ}};
+    return eset(UOS_ESET_CTL, (uint64_t)set, (uintptr_t)&ctl, 0, 0);
+}
+
+static int event_checks(void)
+{
+    enum { TIMERS = 8 };
+    int64_t set = eset(UOS_ESET_CREATE, 0, 0, 0, 0), timers[TIMERS];
+    if (set <= 0) { return 110; }
+    for (unsigned i = 0; i < TIMERS; ++i) {
+        timers[i] = uos_timer_open();
+        if (timers[i] < 0 || uos_timer_arm((uint64_t)timers[i], 20 + 20 * i, 0) ||
+            eset_ctl(set, UOS_ESET_ADD, 0, 100 + i, UOS_EVENT_TIMER, (uint64_t)timers[i])) {
+            return 111;
+        }
+    }
+    int fds[2];
+    if (pipe(fds) || eset_ctl(set, UOS_ESET_ADD, UOS_ESET_EDGE, 200, UOS_EVENT_FD, (uint64_t)fds[0]) ||
+        eset_ctl(set, UOS_ESET_ADD, 0, 200, UOS_EVENT_FD, (uint64_t)fds[0]) != UOS_EEXIST) {
+        return 112;
+    }
+    pid_t child = fork();
+    if (child < 0) { return 113; }
+    if (!child) {
+        (void)usleep(60000);
+        _exit(write(fds[1], "x", 1) == 1 ? 0 : 1);
+    }
+    if (eset_ctl(set, UOS_ESET_ADD, UOS_ESET_ONESHOT, 400, UOS_EVENT_CHILD, (uint64_t)child) ||
+        eset_ctl(set, UOS_ESET_ADD, 0, 500, UOS_EVENT_SIGNAL, 0)) {
+        return 114;
+    }
+    unsigned fired = 0, order_ok = 1, pipe_edges = 0, exits = 0, signals = 0;
+    struct uos_event_ready out[16];
+    int64_t until = uos_time_us() + 3000000;
+    while ((fired < TIMERS || !exits || !pipe_edges || !signals) && uos_time_us() < until) {
+        int64_t n = eset(UOS_ESET_WAIT, (uint64_t)set, (uintptr_t)out, 16, 500);
+        if (n < 0) { return 115; }
+        for (int64_t i = 0; i < n; ++i) {
+            uint64_t cookie = out[i].cookie;
+            if (cookie >= 100 && cookie < 100 + TIMERS) {
+                order_ok &= cookie == 100 + fired;
+                ++fired;
+                if (fired == 1 && kill(getpid(), SIGUSR1)) { return 116; }
+                if (eset_ctl(set, UOS_ESET_DEL, 0, 0, UOS_EVENT_TIMER, (uint64_t)timers[cookie - 100])) { return 117; }
+            } else if (cookie == 200) {
+                ++pipe_edges;
+            } else if (cookie == 400) {
+                ++exits;
+            } else if (cookie == 500) {
+                ++signals;
+                if (uos_signal_wait(10) != SIGUSR1 || eset_ctl(set, UOS_ESET_DEL, 0, 0, UOS_EVENT_SIGNAL, 0)) {
+                    return 118;
+                }
+            }
+        }
+    }
+    if (fired != TIMERS || !order_ok || pipe_edges != 1 || exits != 1 || signals != 1) {
+        printf(
+            "FAIL: events timers=%u order=%u pipe_edges=%u exits=%u signals=%u\n", fired, order_ok, pipe_edges, exits,
+            signals);
+        return 119;
+    }
+    /* The byte is still unread: edge stays quiet, level reports every time. */
+    if (eset(UOS_ESET_WAIT, (uint64_t)set, (uintptr_t)out, 16, 50) != 0) { return 120; }
+    if (eset_ctl(set, UOS_ESET_MOD, 0, 201, UOS_EVENT_FD, (uint64_t)fds[0])) { return 121; }
+    for (unsigned round = 0; round < 2; ++round) {
+        if (eset(UOS_ESET_WAIT, (uint64_t)set, (uintptr_t)out, 16, 0) != 1 || out[0].cookie != 201) { return 122; }
+    }
+    int file = open("/boot/SPIN.ELF", O_RDONLY);
+    if (file < 0 || eset_ctl(set, UOS_ESET_ADD, 0, 300, UOS_EVENT_FD, (uint64_t)file) ||
+        eset(UOS_ESET_WAIT, (uint64_t)set, (uintptr_t)out, 16, 0) != 2) {
+        return 123;
+    }
+    int status;
+    if (waitpid(child, &status, 0) != child || eset(UOS_ESET_CLOSE, (uint64_t)set, 0, 0, 0) ||
+        eset(UOS_ESET_WAIT, (uint64_t)set, (uintptr_t)out, 16, 0) != UOS_EBADF) {
+        return 124;
+    }
+    printf(
+        "PASS: event set: %u timers in order, pipe edge once, child exit one-shot, signal, level pipe and file.\n",
+        fired);
+    return 0;
+}
+
 /* POSIXCHK creds (task 549): a permission matrix for owner, group and other
  * with read, write and execute, a supplementary group, a temporary drop to
  * an unprivileged effective ID that the saved ID can undo, and a full drop
@@ -541,6 +632,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[1], "threads")) { return thread_libc(); }
         if (!strcmp(argv[1], "signals")) { return signal_checks(); }
         if (!strcmp(argv[1], "creds")) { return credential_checks(); }
+        if (!strcmp(argv[1], "events")) { return event_checks(); }
         if (!strcmp(argv[1], "tty")) { return tty_checks(); }
         if (!strcmp(argv[1], "suspend")) { return suspend_checks(); }
         if (!strcmp(argv[1], "owner")) { return extent_owner(true); }

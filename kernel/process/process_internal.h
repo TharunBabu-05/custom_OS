@@ -319,6 +319,9 @@ struct process {
     struct fd_deferred fd_deferred;
     struct poll_table *poll_table;
     struct uos_poll_fd *poll_items;
+    /* Event sets (task 550) and the set a blocked wait watches (1-based). */
+    struct event_set *event_sets[UOS_EVENT_SETS];
+    unsigned event_set_wait;
     size_t local_stdio_bytes;
     unsigned ring_minimum, ring_completed;
     struct pending_io_ring *ring_pending;
