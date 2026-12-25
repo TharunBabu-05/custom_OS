@@ -52,8 +52,10 @@ static void increment(uint64_t *value)
 /* tests/pl011_tx_host.c simulates the registers. */
 uint32_t pl011_test_read(unsigned offset);
 void pl011_test_write(unsigned offset, uint32_t value);
-static uint32_t read_reg(unsigned offset) { return pl011_test_read(offset); }
-static void write_reg(unsigned offset, uint32_t value) { pl011_test_write(offset, value); }
+/* The simulated registers ignore the base, which init still records; reading
+ * it here keeps Clang's -Wunused-but-set-global quiet. */
+static uint32_t read_reg(unsigned offset) { return pl011_test_read(offset + (unsigned)(uart_base & 0)); }
+static void write_reg(unsigned offset, uint32_t value) { pl011_test_write(offset + (unsigned)(uart_base & 0), value); }
 #define BARRIER() __atomic_thread_fence(__ATOMIC_SEQ_CST)
 #else
 static uint32_t read_reg(unsigned offset)
