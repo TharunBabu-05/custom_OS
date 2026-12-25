@@ -252,7 +252,9 @@ int64_t proc_fork_process(struct process *p, const struct exception_frame *f, un
     for (unsigned i = 0; i < proc_total; ++i) { children += proc_is_child(proc_current, proc_task_at(i)); }
     unsigned slot = proc_free_foreground_slot();
     if (p->limits[UOS_RLIMIT_NPROC] && children >= p->limits[UOS_RLIMIT_NPROC]) { return UOS_EAGAIN; }
-    if (children >= UOS_JOB_MAX || slot == NO_TASK || proc_pid_sequence >= (1ULL << 60) - 1) { return UOS_ENOSPC; }
+    /* Free task slots (proclimits) and RLIMIT_NPROC bound the children; the
+     * shell's job table (UOS_JOB_MAX) does not limit fork. */
+    if (slot == NO_TASK || proc_pid_sequence >= (1ULL << 60) - 1) { return UOS_ENOSPC; }
     struct process *child = proc_allocate_task(slot);
     if (!child) { return UOS_ENOMEM; }
     child->owner = (1ULL << 63) | ++proc_pid_sequence;

@@ -364,6 +364,18 @@ static int storm(void)
     return 0;
 }
 
+/* Block until the parent closes the pipe. An empty pipe reads as UOS_EAGAIN. */
+static void wide_child(unsigned reader)
+{
+    char byte;
+    int64_t got;
+    while ((got = uos_nfd_read(reader, &byte, 1)) == UOS_EAGAIN) {
+        struct uos_poll_fd wait = {.fd = (int)reader, .events = UOS_EVENT_READ};
+        if (uos_poll(&wait, 1, UOS_WAIT_MAX_MS) < 0) { break; }
+    }
+    child_exit(got == 0 ? 0 : 3);
+}
+
 /* forkchk wide: keep 300 children alive at once, blocked on a pipe, so
  * more than 255 address spaces need ASIDs together (task 541). */
 static int wide(void)
@@ -375,9 +387,8 @@ static int wide(void)
     for (unsigned i = 0; i < WIDE; ++i) {
         int64_t child = uos_fork();
         if (!child) {
-            char byte;
             (void)uos_nfd_close((unsigned)pipe_fds[1]);
-            child_exit(uos_nfd_read((unsigned)pipe_fds[0], &byte, 1) == 0 ? 0 : 3);
+            wide_child((unsigned)pipe_fds[0]);
         }
         CHECK(child > 0);
         children[i] = child;

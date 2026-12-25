@@ -6,6 +6,10 @@ process limit and runs `FORKCHK.ELF wide`: 300 children stay live at once,
 blocked on a pipe, then exit. `asidinfo` must report 16-bit ASIDs, at
 least 300 assignments and no eviction, so no ASID was taken from a live
 address space and no full TLB flush was needed.
+
+The run takes about two seconds. Its 60-second budget also catches a
+scheduler pass that grows with the square of the number of processes:
+a list walk in proc_task_at() once made 260 children take 105 seconds.
 """
 
 import argparse
@@ -20,6 +24,21 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 DIAG = runpy.run_path(str(ROOT / "scripts/test-qemu-diagnostics.py"))
 Console = DIAG["Console"]
+BUDGET = 60  # seconds for 300 live children
+
+
+def wide(guest):
+    """Run the 300 children; report the first failure instead of waiting for the budget."""
+    guest.send(f"appterm {BUDGET} /boot/FORKCHK.ELF wide")
+    passed, deadline = False, time.monotonic() + BUDGET + 20
+    while time.monotonic() < deadline:
+        line = guest.wait("", max(0.1, deadline - time.monotonic()))
+        assert "FAIL" not in line and "FATAL" not in line, line
+        passed |= "PASS: 300 children were live at once" in line
+        if "App resources restored" in line:
+            assert passed, "FORKCHK ended before 300 children were live"
+            return
+    raise AssertionError(f"300 children were not live within {BUDGET} s")
 
 
 def run(kernel, image):
@@ -39,8 +58,7 @@ def run(kernel, image):
                 guest.check("irqinit", "GICv2 initialization")
                 guest.check("timerstart", "Periodic physical timer started")
                 guest.check("proclimits 320 3", "Process capacity: foreground=320 services=3")
-                guest.check("appterm 600 /boot/FORKCHK.ELF wide", "PASS: 300 children were live at once", 620)
-                guest.wait("App resources restored", 60)
+                wide(guest)
                 info = guest.check("asidinfo", "EL0 ASIDs bits=")
             finally:
                 process.kill()

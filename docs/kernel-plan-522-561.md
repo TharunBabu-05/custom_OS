@@ -361,7 +361,11 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   until a capture), TCR_EL1.AS selects 16-bit ASIDs where ID_AA64MMFR0
   reports them; the allocator then hands out up to 4,095 ASIDs instead of
   255, `asidinfo` reports `bits=16`, and `scripts/test-asid-qemu.py` keeps 300
-  address spaces live (`FORKCHK.ELF wide`) with no eviction. Still open:
+  address spaces live (`FORKCHK.ELF wide`) with no eviction. That test first
+  passed on 2026-12-25, after three fixes: fork no longer stops at 4 children,
+  the children wait on the empty pipe instead of exiting, and
+  `proc_task_at()` finds a task by a direct table instead of a list walk
+  (300 live children take 1.3 s; 260 took 105 s before). Still open:
   2 MiB blocks for the linear map and automatic large anonymous regions
   (explicit `MAP_HUGETLB` blocks exist; automatic ones would not be
   swappable), and the page-table and TLB-invalidation comparison.

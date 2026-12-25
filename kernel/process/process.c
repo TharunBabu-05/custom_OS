@@ -266,6 +266,11 @@ struct supervised_service **proc_service_link(unsigned slot)
     return link;
 }
 
+/* The scheduler looks up every slot on each pass, so the first slots have a
+ * direct entry; only slots above the table walk the sorted list. */
+enum { DIRECT_SLOTS = 512 };
+static struct process *direct_tasks[DIRECT_SLOTS];
+
 static struct process **task_link(unsigned slot)
 {
     struct process **link = &proc_tasks;
@@ -275,6 +280,7 @@ static struct process **task_link(unsigned slot)
 
 struct process *proc_task_at(unsigned slot)
 {
+    if (slot < DIRECT_SLOTS) { return direct_tasks[slot]; }
     if (slot < SERVICE_SLOT_BASE) {
         struct process *p = *task_link(slot);
         return p && p->slot == slot ? p : NULL;
@@ -295,6 +301,7 @@ struct process *proc_allocate_task(unsigned slot)
         p->last_cpu = RUN_QUEUE_CPUS;
         p->next = *link;
         *link = p;
+        if (slot < DIRECT_SLOTS) { direct_tasks[slot] = p; }
     }
     return p;
 }
@@ -306,6 +313,7 @@ bool proc_free_task(unsigned slot)
     if (!p || p->slot != slot) { return false; }
     if (proc_fp_hw == p) { proc_fp_release(); }
     *link = p->next;
+    if (slot < DIRECT_SLOTS) { direct_tasks[slot] = NULL; }
     proc_drop_group(p->group);
     arch_kernel_stack_free(p->kstack_top);
     proc_inventory_dirty = true;

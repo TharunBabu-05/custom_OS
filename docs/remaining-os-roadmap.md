@@ -61,7 +61,9 @@ hardware discovery, driver ownership and extra devices for physical tests.
 ## Process and service capacity
 
 The kernel keeps heap-backed foreground process and supervised service lists.
-Run queues and deadlines attach directly to task records. Batch teardown
+Run queues and deadlines attach directly to task records. The first 512
+foreground slots are looked up directly; higher slots walk the sorted list.
+Batch teardown
 prints the available per-task reports and keeps the first eight for later
 monitor queries.
 `svc stop NAME` keeps the restart configuration and stop report.
