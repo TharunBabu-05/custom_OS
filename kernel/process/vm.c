@@ -71,11 +71,33 @@ static void table_owner(uint64_t physical, uint64_t *checked, uint64_t *bad)
     if (!page_frame_info(physical, &frame) || frame.refs != 1 || frame.kind != PAGE_KIND_TABLE) { ++*bad; }
 }
 
+/* Every address space: the foreground task list, then each supervised
+ * service's task. Service tasks are not on proc_tasks. */
+struct space_walk {
+    const struct process *task;
+    const struct supervised_service *service;
+    bool services;
+};
+
+static const struct process *walk_next(struct space_walk *w)
+{
+    if (!w->services) {
+        w->task = w->task ? w->task->next : proc_tasks;
+        if (w->task) { return w->task; }
+        w->services = true;
+    }
+    do {
+        w->service = w->service ? w->service->next : proc_services;
+    } while (w->service && !w->service->task);
+    return w->service ? w->service->task : NULL;
+}
+
 /* Monitor context: no EL0 round is running while it walks address spaces. */
 void process_page_owners(uint64_t *checked, uint64_t *bad)
 {
     *checked = *bad = 0;
-    for (const struct process *p = proc_tasks; p; p = p->next) {
+    struct space_walk walk = {0};
+    for (const struct process *p; (p = walk_next(&walk)) != NULL;) {
         if (p->thread_stack || !proc_live(p)) { continue; }
         table_owner(p->tables.root.physical, checked, bad);
         table_owner(p->tables.middle.physical, checked, bad);
@@ -103,7 +125,8 @@ static struct {
 static void audit_spaces(void)
 {
     ++vm_audit.audits;
-    for (const struct process *p = proc_tasks; p; p = p->next) {
+    struct space_walk walk = {0};
+    for (const struct process *p; (p = walk_next(&walk)) != NULL;) {
         if (p->thread_stack || !proc_live(p) || !p->tables.root.physical) { continue; }
         struct user_mmu_audit audit;
         user_mmu_audit(p->tables.root.physical, USER_VA_BASE, USER_MMAP_BASE + USER_MMAP_SIZE, &audit);
