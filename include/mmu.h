@@ -56,6 +56,13 @@ struct mmu_fault_expect {
 };
 /* Set the GP bit on executable kernel pages built after this (task 564). */
 void mmu_guard_text(bool guarded);
+/* Branch protection (task 564): CPU support, and the kernel's instruction
+ * key A. The boot CPU draws it (boot=true); secondaries read the same key.
+ * False when PAC is unsupported or not built in. */
+bool branch_pac_supported(void);
+bool branch_bti_supported(void);
+bool branch_protection_key(uint64_t key[2], bool boot);
+void arch_pac_enable(uint64_t key_lo, uint64_t key_hi);
 /* Pure bounded identity-map policy and descriptor construction, host-testable.
  * A failed plan preserves output; failed table builds are marked not ready.
  * Tables are built before activation and remain immutable afterward. */

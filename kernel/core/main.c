@@ -1440,6 +1440,11 @@ static void command(const char *line)
         console_write("Unknown command. Type help.\n");
     }
 }
+/* kernel_main never returns, so it signs no return address of its own: it
+ * turns on pointer authentication for every function it calls (task 564). */
+#ifdef OUROS_BRANCH_PROTECTION
+__attribute__((target("branch-protection=bti")))
+#endif
 void kernel_main(uintptr_t dtb, unsigned long boot_el)
 {
     /* Before any EL0 code runs or a secondary CPU starts. */
@@ -1515,6 +1520,12 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     boot_mark("early-mmu", mmu_ensure_enabled());
 #else
     if (cached_heap) { boot_mark("early-mmu", mmu_ensure_enabled()); }
+#endif
+#ifdef OUROS_BRANCH_PROTECTION
+    /* A PAC depends on the translation regime, so no signed frame may span
+     * the MMU enable: turn signing on only once the MMU is on (task 564). */
+    uint64_t key[2];
+    if (mmu_enabled() && branch_protection_key(key, true)) { arch_pac_enable(key[0], key[1]); }
 #endif
     bool heap_ready = heap_init_with_pages(cached_heap ? cache_heap_pages : page_alloc_run);
     boot_mark("heap", heap_ready);

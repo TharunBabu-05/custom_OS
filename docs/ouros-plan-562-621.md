@@ -197,9 +197,28 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 3 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 4 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **564 (2026-12-25): done; QEMU verified locally, CI pending.** QEMU
+  builds seal `__ro_after_init` data read-only before startup; the page
+  tables, vectors and syscall dispatch were read-only already. The seal
+  rewrites the read-only kernel tables through a writable arena alias.
+  The image is mapped in 4 KiB pages, so no block needed splitting. C is
+  built with `-mbranch-protection=standard`, with 2746 signing functions
+  and 737 `BTI C` pads. On `-cpu max`, instruction key A and EnIA turn on
+  once the MMU is on, and kernel text is guarded with GP. Two ordering
+  findings: EL1 needs HCR_EL2.APK and API, and no signed frame may span the
+  MMU enable, because the PAC depends on the translation regime.
+  `hardentest` faults and contains a store to sealed data, a forged return
+  address and a branch to a non-landing pad (`test-hardening-qemu.py`). The
+  fd-race, broker-share, SMP lifecycle, KASAN and lockdep suites pass on
+  `-cpu max`. The lockdep suite first showed that QEMU emulates each PAC in
+  software: the sanitizer hooks, which run on every access, now get landing
+  pads but no return signing, and keyring signing on the debug kernel takes
+  9.4 s again instead of more than 60. Open: user processes share the kernel's key A (EL0 does not
+  use PAC today), and the Pi images keep the protections off until a
+  capture exists.
 - **566 (2026-12-25): done; QEMU verified locally, CI pending.**
   `build.ps1 -DataRaces` builds a `-DebugMemory` kernel with a KCSAN-style
   watchpoint sampler in place of the address sanitizer. GCC cannot combine

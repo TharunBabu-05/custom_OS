@@ -131,6 +131,43 @@ and [EL1 activation ordering](https://github.com/ARM-software/arm-trusted-firmwa
 Our tables, policy, activation/probes and handlers are implemented in-tree;
 no TF-A translation library or external kernel is linked.
 
+### Read-only after init, PAC and BTI (task 564)
+
+QEMU builds (`virt`, `handoff-test`) turn on three protections. Pi images
+keep their current code until a Pi 5 capture exists, and `build.ps1`
+selects each one: `-RoAfterInit` and `-BranchProtection`, each
+`auto|on|off`.
+
+- **Read-only after init.** `include/ro_after_init.h` places data marked
+  `__ro_after_init` in its own pages (`.data..ro_after_init` in
+  `qemu_virt.ld` and `rpi5.ld`). Today that is the board description, the
+  entry EL, the DTB pointer, the randomized heap base and the PAC key. Just
+  before the startup dispatch, on one CPU with no process yet,
+  `mmu_seal_ro_after_init()` sets AP[2] on each of those descriptors. The
+  kernel tables are mapped read-only, so the seal writes each leaf table
+  through a writable arena alias (`mmu_heap_alias()`) and then flushes the
+  TLB. The page tables, the vectors (text) and the syscall dispatch (a
+  switch in text) were read-only already.
+- **PAC.** C files are built with `-mbranch-protection=standard`, so
+  non-leaf functions sign their return address with `PACIASP` and check
+  it with `AUTIASP`. Both are HINTs that older CPUs skip. A PAC depends on
+  the translation regime, so `kernel_main` loads instruction key A (from
+  RNDR or the boot seed) and sets SCTLR_EL1.EnIA only once the MMU is on.
+  `smp_worker_main` does the same after its CPU's MMU is on. Both are built
+  without return signing because they never return. `prepare_el1` sets
+  HCR_EL2.APK and API so EL1 can use its keys untrapped. Backtraces strip
+  the code with `XPACLRI` (`include/pac.h`).
+- **BTI.** On a CPU with FEAT_BTI, kernel text pages get the GP bit, so an
+  indirect branch must land on a `BTI C` or `PACIASP`. Assembly entry
+  points reached by `BLR` carry `BTI C` (as `HINT #34`).
+
+`hardentest` checks all three: a store to an `__ro_after_init` variable, a
+return through a corrupted signed address (an FPAC fault, or an
+instruction abort without FEAT_FPAC), and a `BLR` to an instruction that
+is not a landing pad. Each must fault and be contained; the probe handler
+clears PSTATE.BTYPE before it resumes. `scripts/test-hardening-qemu.py`
+runs it on `-cpu max`.
+
 ## Verification
 
 - Native policy tests cover Pi 8 GiB/QEMU maps, independent raw descriptor

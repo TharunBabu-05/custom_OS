@@ -6,6 +6,7 @@
 #include "irq.h"
 #include "task.h"
 #include "arm_platform.h"
+#include "hardening.h"
 #include "ro_after_init.h"
 extern unsigned char __text_start[], __text_end[], __rodata_end[], __kernel_end[], __stack_guard[], __stack_bottom[],
     __stack_top[];
@@ -19,6 +20,8 @@ extern void mmu_arch_enable(uint64_t root, uint64_t tcr, uint64_t mair, uint64_t
 extern unsigned mmu_probe_read(uintptr_t address);
 extern unsigned mmu_probe_write(uintptr_t address);
 extern unsigned mmu_probe_exec(uintptr_t address);
+extern unsigned mmu_probe_pac(void), mmu_probe_bti(void);
+extern unsigned char mmu_probe_pac_fault[], mmu_probe_pac_resume[], mmu_probe_bti_target[], mmu_probe_bti_resume[];
 static struct mmu_tables tables;
 static struct mmu_plan plan;
 static struct mmu_fault_expect expected;
@@ -310,6 +313,9 @@ static void initialize(void)
         state.result = MMU_CPU;
         goto failed;
     }
+#ifdef OUROS_BRANCH_PROTECTION
+    mmu_guard_text(branch_bti_supported()); /* BTI landing pads exist only in these builds. */
+#endif
     state.result = mmu_tables_build(&tables, (uintptr_t)tables.entries, &plan);
     if (state.result != MMU_OK) { goto failed; }
     if (!mmu_heap_prepare(tables.entries[0])) {
@@ -497,6 +503,23 @@ uintptr_t mmu_handle_probe_abort(uint64_t esr, uintptr_t pc, uintptr_t far)
     state.last_esr = esr;
     return expected.resume;
 }
+/* A probe that matches an exception class (task 564). */
+static bool
+probe_class(unsigned (*run)(void), unsigned ec, uintptr_t pc, uintptr_t resume, bool any_pc, const char *name)
+{
+    state.observed = false;
+    expected = (struct mmu_fault_expect){.ec = ec, .pc = pc, .resume = resume, .any_pc = any_pc, .armed = true};
+    __asm__ volatile("dsb sy" ::: "memory");
+    unsigned fault = run();
+    expected.armed = false;
+    console_write("probe=");
+    console_write(name);
+    console_write(" ESR=");
+    console_hex(state.observed ? state.last_esr : 0);
+    console_write(fault && state.observed ? " caught\n" : " NOT PROTECTED\n");
+    return fault && state.observed;
+}
+
 static bool probe(uintptr_t address, bool write, bool execute, bool translation)
 {
     state.observed = false;
@@ -739,6 +762,54 @@ static void kernel_wx_walk(const uint64_t *table, unsigned level, struct kernel_
 
 static const char hardening_rodata[] = "OurOS read-only data probe";
 
+/* Branch protection (task 564). One instruction key A, from boot entropy,
+ * serves every CPU; kernel_main and smp_worker_main load it and never
+ * return. */
+static uint64_t pac_key[2] __ro_after_init;
+static bool pac_on __ro_after_init;
+
+static uint64_t isar1(void)
+{
+    uint64_t value;
+    __asm__ volatile("mrs %0, id_aa64isar1_el1" : "=r"(value));
+    return value;
+}
+bool branch_pac_supported(void)
+{
+    uint64_t value = isar1();
+    return ((value >> 4) & 0xf) || ((value >> 8) & 0xf); /* APA or API: address key A. */
+}
+static bool pac_fpac(void)
+{
+    uint64_t value = isar1();
+    return ((value >> 4) & 0xf) >= 4 || ((value >> 8) & 0xf) >= 4;
+}
+bool branch_bti_supported(void)
+{
+    uint64_t pfr1;
+    __asm__ volatile("mrs %0, id_aa64pfr1_el1" : "=r"(pfr1));
+    return (pfr1 & 0xf) != 0;
+}
+bool branch_protection_key(uint64_t key[2], bool boot)
+{
+#ifdef OUROS_BRANCH_PROTECTION
+    if (!branch_pac_supported()) { return false; }
+    if (boot) {
+        const char *source;
+        pac_key[0] = hardening_kaslr_entropy(&source);
+        pac_key[1] = hardening_kaslr_entropy(&source);
+        pac_on = true;
+    }
+    key[0] = pac_key[0];
+    key[1] = pac_key[1];
+    return pac_on;
+#else
+    (void)key;
+    (void)boot;
+    return false;
+#endif
+}
+
 /* Read-only after init (task 564). The kernel's tables are mapped
  * read-only, so each 4 KiB descriptor of the section is rewritten through a
  * writable arena alias of its table page. Boot runs this on one CPU before
@@ -809,6 +880,19 @@ static void hardening_test(void)
     bool rodata = probe((uintptr_t)hardening_rodata, true, false, false);
     bool data = heap && probe((uintptr_t)heap, false, true, false);
     bool ro = sealed_pages > 0 && probe((uintptr_t)&ro_probe, true, false, false) && ro_probe == 0x726f2d696e6974ULL;
+    uint64_t sctlr_value;
+    __asm__ volatile("mrs %0, sctlr_el1" : "=r"(sctlr_value));
+    bool pac_enabled = (sctlr_value >> 31) & 1, guarded = false;
+#ifdef OUROS_BRANCH_PROTECTION
+    guarded = branch_bti_supported();
+#endif
+    /* Without FEAT_FPAC, RET branches to the poisoned address instead. */
+    bool pac_ok = pac_enabled &&
+        probe_class(mmu_probe_pac, pac_fpac() ? 0x1c : 0x21, (uintptr_t)mmu_probe_pac_fault,
+                    (uintptr_t)mmu_probe_pac_resume, !pac_fpac(), "forged return address");
+    bool bti_ok = guarded &&
+        probe_class(mmu_probe_bti, 0x0d, (uintptr_t)mmu_probe_bti_target, (uintptr_t)mmu_probe_bti_resume, false,
+                    "branch to a non-landing pad");
     irq_restore(flags);
     (void)kfree(heap);
     uint64_t isar1, pfr1;
@@ -819,14 +903,24 @@ static void hardening_test(void)
     console_write(pac ? "available" : "absent");
     console_write(" BTI=");
     console_write(bti ? "available" : "absent");
-    console_write(" (kernel not yet built with branch protection)\n");
+#ifdef OUROS_BRANCH_PROTECTION
+    console_write(" branch_protection=built PAC_key_A=");
+    console_write(
+        pac_enabled ? (pac_ok ? "enabled forged_return=faulted" : "enabled forged_return=NOT_PROTECTED") : "off");
+    console_write(" BTI_text=");
+    console_write(guarded ? (bti_ok ? "guarded bad_branch=faulted" : "guarded bad_branch=NOT_PROTECTED") : "off");
+    console_write("\n");
+#else
+    console_write(" (kernel not built with branch protection)\n");
+#endif
     console_write("ro_after_init pages=");
     console_u64(sealed_pages > 0 ? (unsigned)sealed_pages : 0);
     console_write(
         sealed_pages > 0 ? (ro ? " sealed, write faulted\n" : " sealed, write NOT PROTECTED\n")
                          : " not sealed in this build\n");
     console_write(
-        !wx.both && text && rodata && data && (sealed_pages <= 0 || ro)
+        !wx.both && text && rodata && data && (sealed_pages <= 0 || ro) && (!pac_enabled || pac_ok) &&
+                (!guarded || bti_ok)
             ? "PASS: kernel W^X, text and read-only data writes and heap execution all faulted and were contained.\n"
             : "FAIL: kernel hardening check.\n");
 }

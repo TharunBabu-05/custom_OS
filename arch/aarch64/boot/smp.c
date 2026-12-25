@@ -386,10 +386,19 @@ static void execute_queue(struct smp_worker *w, uint64_t request)
     publish(&w->reply, request);
 }
 
+/* Never returns: it loads the kernel's PAC key for what it calls (task 564). */
+#ifdef OUROS_BRANCH_PROTECTION
+__attribute__((target("branch-protection=bti")))
+#endif
 _Noreturn CPU_LIFECYCLE_CODE void smp_worker_main(struct smp_worker *w, uint64_t entry_el)
 {
     w->entry_el = entry_el;
     if (!mmu_enable_secondary()) { worker_poweroff(w, BAD_MMU); }
+#ifdef OUROS_BRANCH_PROTECTION
+    /* After the MMU is on, as on the boot CPU: a PAC depends on it. */
+    uint64_t key[2];
+    if (branch_protection_key(key, false)) { arch_pac_enable(key[0], key[1]); }
+#endif
     publish(&w->phase, READY);
     unsigned slot = (unsigned)(w - smp_workers);
     cpu_idle_start(slot + 1);

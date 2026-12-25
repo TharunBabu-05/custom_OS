@@ -5,8 +5,10 @@ and executable at EL1. It then stores to kernel text and to read-only data
 and fetches an instruction from a heap page through the MMU probe handler;
 each access must fault and be contained. Boot must have sealed the
 ro_after_init section read-only (task 564), and a store to it must fault
-too. The run uses `-cpu max`, so the report also shows whether the CPU
-offers PAC and BTI.
+too. The run uses `-cpu max`, which has PAC and BTI: the kernel is built
+with -mbranch-protection=standard, so it must sign return addresses with
+instruction key A and guard its text, and a forged return address and a
+branch to a non-landing pad must each fault and be contained.
 """
 
 import argparse
@@ -48,6 +50,7 @@ def run(kernel, image):
     assert fields["writable_and_executable"] == 0 and fields["executable"] > 0, mappings
     assert verdict.startswith("PASS"), verdict
     assert re.search(r"ro_after_init pages=[1-9]\d* sealed, write faulted", sealed), sealed
+    assert "PAC_key_A=enabled forged_return=faulted" in cpu and "BTI_text=guarded bad_branch=faulted" in cpu, cpu
     print(f"PASS: {mappings.strip()}; {cpu.strip()}; {sealed.strip()}; text, read-only data, ro_after_init and "
           "heap execution faults contained.",
           flush=True)

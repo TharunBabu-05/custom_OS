@@ -1,5 +1,8 @@
 .macro prepare_el1 scratch
     mov \scratch, #0x80000000    /* HCR_EL2.RW: AArch64 EL1, no stage 2. */
+#ifdef OUROS_BRANCH_PROTECTION
+    orr \scratch, \scratch, #(3 << 40) /* APK, API: EL1 uses its PAC keys untrapped (task 564). */
+#endif
     msr hcr_el2, \scratch
     isb
     mov \scratch, #3

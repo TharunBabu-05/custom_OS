@@ -7,6 +7,7 @@ param([ValidateSet('check','virt','rpi5','rpi_zero2w','handoff-test')][string]$T
       [ValidateSet('auto','on','off')][string]$ThreadKernelStacks='auto',
       [ValidateSet('auto','on','off')][string]$Asid16='auto',
       [ValidateSet('auto','on','off')][string]$RoAfterInit='auto',
+      [ValidateSet('auto','on','off')][string]$BranchProtection='auto',
       [ValidateSet('auto','on','off')][string]$Kaslr='auto',
       [ValidateSet('auto','on','off')][string]$Tickless='auto',
       [ValidateSet('auto','on','off')][string]$ConsoleTxRing='auto')
@@ -145,6 +146,12 @@ try {
             ($ThreadKernelStacks -eq 'auto' -and $Target -in @('virt','handoff-test') -and !$kasanFull)) {
             $common+='-DOUROS_THREAD_KERNEL_STACKS'
         }
+        # PAC return-address signing and BTI landing pads (task 564). The kernel
+        # enables them when the CPU has them (QEMU -cpu max). Pi images keep
+        # the current code until a Pi 5 capture exists.
+        $pacBti=$BranchProtection -eq 'on' -or
+            ($BranchProtection -eq 'auto' -and $Target -in @('virt','handoff-test'))
+        if ($pacBti) { $common+='-DOUROS_BRANCH_PROTECTION' }
         # Read-only after init (task 564). Pi images keep the boot-only data
         # writable until a Pi 5 capture exists.
         if ($RoAfterInit -eq 'on' -or ($RoAfterInit -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
@@ -268,7 +275,14 @@ try {
             # Keep shared CPU paths on the Armv8.0 baseline for the A53 and A76 profiles.
             $sourceCpu=if ($source -in $lists.BaselineCpu) { 'cortex-a53' } else { $cpu }
             $seed=if ($Compiler -eq 'Gcc') { @("-frandom-seed=$source") } else { @() }
-            $arguments=$common + $optimize + $seed + @("-mcpu=$sourceCpu",'-c',$source,'-o',$object)
+            $branch=@()
+            if ($pacBti -and $source.EndsWith('.c')) {
+                # The sanitizer hooks run on every memory access: landing pads
+                # only, no return signing (QEMU emulates each PAC in software).
+                $branch=if ($source -in @('kernel/memory/hardening.c','kernel/memory/races.c')) {
+                    @('-mbranch-protection=bti') } else { @('-mbranch-protection=standard') }
+            }
+            $arguments=$common + $optimize + $seed + $branch + @("-mcpu=$sourceCpu",'-c',$source,'-o',$object)
             if ($Rebuild -or !(Test-ObjectCurrent $object ($arguments -join ' '))) {
                 Invoke-Tool gcc ($arguments + @('-MMD','-MF',"$object.d"))
                 Set-Content -Encoding ASCII -NoNewline -LiteralPath "$object.cmd" -Value ($arguments -join ' ')

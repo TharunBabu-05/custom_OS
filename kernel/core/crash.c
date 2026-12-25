@@ -1,6 +1,7 @@
 #include "crash.h"
 #include "console.h"
 #include "hardening.h"
+#include "pac.h"
 #include "crypto.h"
 #include "flight.h"
 #include "memory.h"
@@ -91,8 +92,8 @@ static void capture(
         uint64_t fp = f->x[29];
         while (pending.count < FRAMES && fp >= sp && fp <= top - 16 && !(fp & 15)) {
             uint64_t record[2];
-            if (!read(ctx, fp, record, sizeof(record)) || record[1] < 4) { break; }
-            pending.pcs[pending.count++] = record[1] - 4;
+            if (!read(ctx, fp, record, sizeof(record)) || pac_strip(record[1]) < 4) { break; }
+            pending.pcs[pending.count++] = pac_strip(record[1]) - 4;
             if (record[0] <= fp) { break; }
             fp = record[0];
         }
