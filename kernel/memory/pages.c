@@ -1,5 +1,6 @@
 #include "memory.h"
 #include "flight.h"
+#include "hardening.h"
 #if (defined(__riscv) || defined(__x86_64__)) && !__STDC_HOSTED__
 #include <string.h>
 unsigned page_zero(uint64_t physical)
@@ -164,6 +165,9 @@ static void frames_take(uint32_t first, unsigned count)
             frame->owner = 0;
         }
     }
+#ifdef OUROS_KASAN_FULL
+    hardening_pages(first, count, true);
+#endif
 }
 
 static void frames_drop(uint32_t first, unsigned count)
@@ -176,6 +180,9 @@ static void frames_drop(uint32_t first, unsigned count)
             frame->owner = 0;
         }
     }
+#ifdef OUROS_KASAN_FULL
+    hardening_pages(first, count, false);
+#endif
 }
 
 /* A free must hold exactly the one reference of an unshared page. */
@@ -184,6 +191,9 @@ static bool frames_releasable(uint64_t physical, unsigned count)
     for (uint64_t page = physical / PAGE_SIZE; page < physical / PAGE_SIZE + count; ++page) {
         const struct page_frame *frame = link_at((uint32_t)page);
         if (!frame || frame->refs != 1) {
+#ifdef OUROS_KASAN_FULL
+            hardening_page_bad_free(page);
+#endif
             ++stats.bad_frees;
             stats.last_bad_free = page * PAGE_SIZE;
             return false;
@@ -980,6 +990,9 @@ static bool free_range(uint64_t physical, unsigned count)
 {
     const struct memory_range *range = allocated_range(physical, count);
     if (!range) {
+#ifdef OUROS_KASAN_FULL
+        hardening_page_bad_free(physical / PAGE_SIZE);
+#endif
         ++stats.bad_frees;
         stats.last_bad_free = physical;
         return false;

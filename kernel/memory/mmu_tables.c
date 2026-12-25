@@ -2,6 +2,7 @@
  * See docs/mmu.md for Arm descriptor/control-register references. */
 #include "mmu.h"
 #include "task.h"
+#include "hardening.h"
 #define AF (1ULL << 10)
 #define PXN (1ULL << 53)
 #define UXN (1ULL << 54)
@@ -139,6 +140,11 @@ mmu_plan_make(const struct memory_map *map, enum mmu_profile profile, const stru
           (fb.size && !mmu_plan_range(&p, fb.base, (size_t)fb.size, MMU_RW))))) {
         return MMU_ARGUMENT;
     }
+#ifdef OUROS_KASAN_FULL
+    /* Sanitizer fake frames hold lock words and atomics (task 565). */
+    uint64_t kasan = hardening_kasan_reserved();
+    if (kasan && dma.size && !change(&p, KASAN_SHADOW_BASE, kasan, MMU_WB)) { return MMU_ARGUMENT; }
+#endif
     const struct mmu_region pi[] = {
         {0x1000000000ULL, 0x80000000ULL, MMU_DEVICE}, {0x1c00000000ULL, 0x400000, MMU_DEVICE}};
     const struct mmu_region qemu[] = {

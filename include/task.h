@@ -4,7 +4,13 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "arch.h"
+/* The whole-kernel sanitizer's stack redzones (task 565, -DebugMemory)
+ * need twice the room. */
+#ifdef OUROS_KASAN_FULL
+enum { TASK_LIMIT = 4, TASK_STACK_BYTES = 32768, TASK_GUARD_BYTES = 4096, TASK_STACK_STRIDE = 36864 };
+#else
 enum { TASK_LIMIT = 4, TASK_STACK_BYTES = 16384, TASK_GUARD_BYTES = 4096, TASK_STACK_STRIDE = 20480 };
+#endif
 enum { NETWORK_STACK_SLOT = TASK_LIMIT - 1, TASK_STACK_COUNT = TASK_LIMIT + 1 };
 enum task_status { TASK_UNUSED, TASK_READY, TASK_RUNNING, TASK_SLEEPING, TASK_MUTEX_WAIT, TASK_EXITED, TASK_CANCELLED };
 enum task_result { TASK_OK, TASK_ARGUMENT, TASK_STATE, TASK_FULL, TASK_OVERFLOW };

@@ -120,6 +120,9 @@ try {
         if ($DebugMemory) {
             $out=$out.Replace('build/','build/debug-memory/')
             $common+='-DOUROS_DEBUG_MEMORY'
+            # Whole-kernel sanitizer (task 565) on QEMU targets: the shadow
+            # sits at a fixed address above the image in qemu_virt.ld.
+            if ($Target -in @('virt','handoff-test')) { $common+='-DOUROS_KASAN_FULL' }
         }
         # The diagnostic profile (default) keeps known-answer self-test
         # commands. The release profile builds into its own directory and
@@ -127,7 +130,13 @@ try {
         if ($KernelProfile -eq 'diagnostic') { $common+='-DOUROS_SELFTESTS' } else { $out="$out-release" }
         # Per-thread kernel stacks (kernel plan task 523). QEMU targets use them;
         # Pi images keep the per-CPU stack until a Pi 5 capture exists.
-        if ($ThreadKernelStacks -eq 'on' -or ($ThreadKernelStacks -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
+        # The whole-kernel sanitizer (task 565) shadows stacks at a fixed
+        # offset from RAM, so -DebugMemory keeps the per-CPU stacks in RAM.
+        if ($DebugMemory -and $ThreadKernelStacks -eq 'on' -and $Target -in @('virt','handoff-test')) {
+            throw '-DebugMemory QEMU builds use per-CPU kernel stacks; drop -ThreadKernelStacks on.'
+        }
+        if ($ThreadKernelStacks -eq 'on' -or
+            ($ThreadKernelStacks -eq 'auto' -and $Target -in @('virt','handoff-test') -and !$DebugMemory)) {
             $common+='-DOUROS_THREAD_KERNEL_STACKS'
         }
         # 16-bit ASIDs where the CPU reports them (task 541). Pi images keep
@@ -227,8 +236,15 @@ try {
                 $optimize=@($optimize)+@('-fstack-protector-strong','-mstack-protector-guard=sysreg',
                     '-mstack-protector-guard-reg=tpidrro_el0','-mstack-protector-guard-offset=0')
                 if ($source -notin @('kernel/memory/heap.c','lib/memory.c')) {
-                    $optimize+=@('-fsanitize=kernel-address','--param=asan-instrumentation-with-call-threshold=0',
-                        '--param=asan-stack=0','--param=asan-globals=0')
+                    $optimize+=@('-fsanitize=kernel-address','--param=asan-instrumentation-with-call-threshold=0')
+                    if ($Target -in @('virt','handoff-test')) {
+                        # Stack redzones, fake frames for use after return,
+                        # and global redzones (task 565).
+                        $optimize+=@('-fasan-shadow-offset=0x3a200000','--param=asan-stack=1',
+                            '--param=asan-globals=1','--param=asan-use-after-return=1')
+                    } else {
+                        $optimize+=@('--param=asan-stack=0','--param=asan-globals=0')
+                    }
                 }
             }
             # Keep shared CPU paths on the Armv8.0 baseline for the A53 and A76 profiles.

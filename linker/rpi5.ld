@@ -18,6 +18,11 @@ SECTIONS
     .rodata : {
         KEEP(*(.rodata.pi5_console))
         *(.rodata .rodata.*)
+        /* -DebugMemory constructors: the sanitizer registers globals (task
+         * 565). Other builds have none, and nothing moves. */
+        __init_array_start = ALIGN(8);
+        KEEP(*(SORT(.init_array.*))) KEEP(*(.init_array))
+        __init_array_end = .;
         . = ALIGN(4096);
     } :code
     __rodata_end = .;
@@ -50,6 +55,6 @@ SECTIONS
         . += 0x10000; __stack_top = .;
     } :data
     __kernel_end = .;
-    /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
+    /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.fini_array*) }
     ASSERT(__kernel_end <= __boot_dtb_start, "Image overlaps reserved DTB region")
 }

@@ -30,6 +30,17 @@ _Static_assert(IPI_MAP + MMU_SMP_RESTORE < (1u << IPI_SHIFT), "IPI operation fit
 #define HV_BIT (1ULL << 58)
 #define MAX_SEQUENCE ((HV_BIT >> 1) - 1)
 #define STACK_CANARY 0x6f75726f73736d70ULL
+/* A secondary CPU's stack. The whole-kernel sanitizer's stack redzones
+ * (task 565, -DebugMemory) need more than one page. */
+#ifdef OUROS_KASAN_FULL
+#define STACK_BYTES (4 * PAGE_SIZE)
+static bool stack_alloc(uint64_t *page) { return page_alloc_run(STACK_BYTES / PAGE_SIZE, page); }
+static bool stack_free(uint64_t page) { return page_free_run(page, STACK_BYTES / PAGE_SIZE); }
+#else
+#define STACK_BYTES PAGE_SIZE
+static bool stack_alloc(uint64_t *page) { return page_alloc(page); }
+static bool stack_free(uint64_t page) { return page_free(page); }
+#endif
 #define CPU_LIFECYCLE_CODE __attribute__((section(".text.cpu_lifecycle")))
 
 struct smp_worker {
@@ -487,7 +498,7 @@ static CPU_LIFECYCLE_CODE bool discover(const void *dtb)
 }
 
 static bool stack_intact(const struct smp_worker *w)
-{ return *(const volatile uint64_t *)(uintptr_t)(w->stack_top - PAGE_SIZE) == STACK_CANARY; }
+{ return *(const volatile uint64_t *)(uintptr_t)(w->stack_top - STACK_BYTES) == STACK_CANARY; }
 
 static bool release_stack(struct smp_worker *w)
 {
@@ -498,7 +509,7 @@ static bool release_stack(struct smp_worker *w)
         console_write("page lease release unverified.\n");
         return false;
     }
-    if (!page_free(w->stack_top - PAGE_SIZE)) {
+    if (!stack_free(w->stack_top - STACK_BYTES)) {
         w->retained = true;
         cpu_label(w);
         console_write("stack release failed.\n");
@@ -624,12 +635,12 @@ static bool start_worker(struct smp_worker *w)
     }
 #endif
     uint64_t page;
-    if (!page_alloc(&page)) {
+    if (!stack_alloc(&page)) {
         console_write("No page for secondary CPU stack.\n");
         return false;
     }
-    if (!mmu_dma_buffer(page, PAGE_SIZE)) {
-        (void)page_free(page);
+    if (!mmu_dma_buffer(page, STACK_BYTES)) {
+        (void)stack_free(page);
         console_write("Secondary CPU stack requires writable Normal-NC RAM.\n");
         return false;
     }
@@ -641,7 +652,7 @@ static bool start_worker(struct smp_worker *w)
     publish(&w->request, 0);
     publish(&w->ipi_request, 0);
     publish(&w->ipi_reply, 0);
-    publish(&w->stack_top, page + PAGE_SIZE);
+    publish(&w->stack_top, page + STACK_BYTES);
     __asm__ volatile("dsb sy" ::: "memory");
     int32_t status = psci_call_args(conduit, PSCI_CPU_ON, w->affinity, (uintptr_t)smp_secondary_entry, (uintptr_t)w);
     if (status) {
@@ -788,7 +799,7 @@ static void information(void)
         console_u64(w->verified);
         if (w->stack_top) {
             console_write(" stack=");
-            console_hex(w->stack_top - PAGE_SIZE);
+            console_hex(w->stack_top - STACK_BYTES);
         }
         console_write(" resumes=");
         console_u64(w->resumes);

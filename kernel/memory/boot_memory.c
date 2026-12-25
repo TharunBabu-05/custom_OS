@@ -2,6 +2,7 @@
 #include "console.h"
 #include "mmu.h"
 #include "framebuffer.h"
+#include "hardening.h"
 extern unsigned char __kernel_start[], __kernel_end[];
 static struct memory_map boot_map;
 static const char *status = "not initialized";
@@ -35,6 +36,20 @@ void memory_boot_init(uintptr_t dtb, const char *board, uint64_t console, bool c
         status = "boot reservation limit or overflow; allocator disabled";
         return;
     }
+#ifdef OUROS_KASAN_FULL
+    /* The compiler writes stack shadow at a fixed offset, so the shadow of
+     * the first RAM bank must sit right above the image (task 565). */
+    uint64_t kasan = hardening_kasan_bytes(boot_map.ram[0].size);
+    bool dtb_clear = !have_dtb || dtb + boot_map.dtb_size <= KASAN_SHADOW_BASE || dtb >= KASAN_SHADOW_BASE + kasan;
+    if (first != KASAN_RAM_BASE || boot_map.ram[0].size < KASAN_SHADOW_BASE - KASAN_RAM_BASE + kasan ||
+        kernel_end > KASAN_SHADOW_BASE || !dtb_clear ||
+        !memory_reserve(&boot_map, KASAN_SHADOW_BASE, kasan, "KASAN shadow")) {
+        status = "KASAN shadow needs the first RAM bank at 0x40000000 and free RAM above the image and DTB; "
+                 "allocator disabled";
+        return;
+    }
+    hardening_kasan_init(boot_map.ram[0].size);
+#endif
     const struct platform_boot handoff = {
         .profile = board,
         .firmware = have_dtb ? "firmware-fdt" : "board-default",

@@ -332,6 +332,9 @@ static void *malloc_locked(size_t bytes, bool prefer_virtual)
     page->requested = bytes;
     hardening_shadow((uintptr_t)out, pages, bytes);
 #endif
+#ifdef OUROS_KASAN_FULL
+    hardening_heap_object((uintptr_t)out, true);
+#endif
     ++stats.objects;
     if (run) {
         ++stats.run_objects;
@@ -445,9 +448,15 @@ static bool free_locked(void *p)
     unsigned slot;
     struct heap_page *page = owner(p, &slot);
     if (!page) {
+#ifdef OUROS_KASAN_FULL
+        hardening_heap_bad_free((uintptr_t)p);
+#endif
         ++stats.rejected_frees;
         return false;
     }
+#ifdef OUROS_KASAN_FULL
+    hardening_heap_object((uintptr_t)p, false);
+#endif
     size_t size = page->size, backing = backing_size(size);
     unsigned pages = (unsigned)(backing / PAGE_SIZE);
     bool run = pages > 1;

@@ -12,7 +12,15 @@ SECTIONS
     __text_start = .;
     .text : { KEEP(*(.text.boot)) *(.text .text.*) . = ALIGN(4096); } :code
     __text_end = .;
-    .rodata : { *(.rodata .rodata.*) . = ALIGN(4096); } :code
+    .rodata : {
+        *(.rodata .rodata.*)
+        /* -DebugMemory constructors: the sanitizer registers globals (task
+         * 565). Other builds have none, and nothing moves. */
+        __init_array_start = ALIGN(8);
+        KEEP(*(SORT(.init_array.*))) KEEP(*(.init_array))
+        __init_array_end = .;
+        . = ALIGN(4096);
+    } :code
     __rodata_end = .;
     . = ALIGN(4096);
     .data : {
@@ -42,6 +50,6 @@ SECTIONS
         __stack_top = .;
     } :data
     __kernel_end = .;
-    /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
+    /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.fini_array*) }
     ASSERT(__kernel_end < 0x41000000, "Early image exceeds its 16 MiB RAM contract")
 }
