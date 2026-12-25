@@ -132,6 +132,7 @@ enum descriptor_kind {
     FD_IPC_CHANNEL,
     FD_LOCAL,
     FD_WATCH,
+    FD_PRESSURE,
     FD_KIND_COUNT
 };
 
@@ -380,6 +381,7 @@ struct supervised_service {
     unsigned roll_port, roll_state;
     unsigned retries_left, retry_limit, permissions, uid, gid, page_limit, bind_port;
     unsigned cpu_quota_ms, cpu_period_ms, descriptors;
+    bool critical; /* never chosen by the OOM policy */
     struct tcp_binding binding;
     char sandbox_root[96];
     uint8_t sandbox_peer[4], sandbox_interface;
@@ -430,6 +432,11 @@ struct vm_region {
 
 struct oom_state {
     uint64_t requests, victims, unresolved, reclaimed, last_pid, last_score;
+    /* Last stop report (task 536): memory in pages, score per mille of the
+     * victim's allowance. */
+    uint64_t last_charge, last_heap, last_resident, last_allowance;
+    char last_path[48];
+    bool last_service;
 };
 
 enum { VT_COUNT = 4 };
@@ -1186,6 +1193,7 @@ void proc_slice_call_counts(uint64_t number, uint64_t *local, uint64_t *brokered
 void proc_slice_calls_reset(void);
 bool proc_broker_owns(uint64_t number);
 void proc_debug_page_owners(const char *where);
+uint64_t proc_memory_pressure_sequence(void);
 uint64_t proc_broker_violations(uint64_t *last_call);
 
 void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags);

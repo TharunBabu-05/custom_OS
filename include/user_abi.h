@@ -446,6 +446,10 @@ struct uos_memory_pressure {
     uint64_t quota_failures, fragmentation_failures, backing_failures, mapping_failures;
 };
 _Static_assert(sizeof(struct uos_memory_pressure) == 48, "memory pressure ABI size");
+struct uos_pressure_notice {
+    uint64_t sequence, free_pages, min_pages, low_pages, reclaim_runs, oom_stops;
+};
+_Static_assert(sizeof(struct uos_pressure_notice) == 48, "pressure notice ABI size");
 /* One coherent snapshot of the active foreground batch. No kernel addresses,
  * arguments, credentials, cwd or environment are exported. Unused bytes zero. */
 enum { UOS_PROCESS_MAX = 3, UOS_PROCESS_VERSION = 1, UOS_PROCESS_SELF = 1, UOS_PROCESS_CHILD = 2 };
@@ -871,7 +875,11 @@ enum uos_numbered_fd_op {
     UOS_NFD_PTY,
     UOS_NFD_SYNC,
     UOS_NFD_TCP_LISTEN_CONFIG,
-    UOS_NFD_FSTAT
+    UOS_NFD_FSTAT,
+    /* Open a memory-pressure descriptor (task 536): readable when reclaim,
+     * a refused user allocation or an OOM stop happened since the last read,
+     * or while free memory is below the low watermark. Read one notice. */
+    UOS_NFD_PRESSURE_OPEN
 };
 enum { UOS_FS_CREATE = 1, UOS_FS_MODIFY = 2, UOS_FS_DELETE = 4, UOS_FS_RENAME = 8, UOS_FS_OVERFLOW = 16 };
 enum { UOS_FS_RECURSIVE = 32 };

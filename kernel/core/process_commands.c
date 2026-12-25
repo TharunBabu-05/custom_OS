@@ -122,6 +122,7 @@ static bool service_parse(const char *p, struct service_spec *row)
             return false;
         }
     }
+    if (take_option(&p, 'c')) { row->limits.critical = true; }
     if (take_option(&p, 'r')) {
         char retries[4];
         if (word(&p, retries, sizeof(retries)) != 1 ||
@@ -353,7 +354,7 @@ usage:
         "       svc roll OLD CANDIDATE PORT ELF [arguments]\n"
         "       svc matrix\n"
         "       svc sched INTERVAL_SECONDS BUDGET_SECONDS -n NAME [options] ELF [arguments]\n"
-        "       svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-u ACCOUNT] [-p TCP_PORT] [-r RETRIES] [-b primary|secondary ADDRESS] [-L PAGES FDS CPU_MS PERIOD_MS] ELF [arguments]\n");
+        "       svc start [-n NAME [-d DEPENDENCY]] [-m MASK] [-u ACCOUNT] [-p TCP_PORT] [-c] [-r RETRIES] [-b primary|secondary ADDRESS] [-L PAGES FDS CPU_MS PERIOD_MS] ELF [arguments]\n");
 }
 static void capacity_command(const char *arguments)
 {

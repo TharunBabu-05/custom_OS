@@ -86,6 +86,8 @@ static void fd_object_close(uint64_t owner, uint64_t token, unsigned kind)
         (void)udp_close(owner, token);
     } else if (kind == FD_WATCH) {
         vfs_watch_close((void *)(uintptr_t)token);
+    } else if (kind == FD_PRESSURE) {
+        (void)token; /* nothing outside the reference */
     } else {
         (void)tcp_close(owner, token, proc_ticks_ms(timer_ticks(), timer_frequency()));
     }
@@ -539,6 +541,8 @@ static int64_t numbered_object_open(struct process *p, uint64_t operation, uint6
             owner = proc_fd_owner(p, p->numbered[arg]);
             return numbered_install_object(p, slot, FD_TCP, tcp_accept(owner, p->numbered[arg].token), owner);
         case UOS_NFD_TIMER_OPEN: return numbered_install_object(p, slot, FD_TIMER, user_timer_open(owner), owner);
+        case UOS_NFD_PRESSURE_OPEN:
+            return numbered_install_object(p, slot, FD_PRESSURE, (int64_t)proc_memory_pressure_sequence(), owner);
         case UOS_NFD_PORT_LISTEN:
         case UOS_NFD_PORT_CONNECT: {
             bool listen = operation == UOS_NFD_PORT_LISTEN;
@@ -578,7 +582,7 @@ int64_t proc_numbered_control(struct process *p, const struct exception_frame *f
     }
     if ((operation >= UOS_NFD_UDP_OPEN && operation <= UOS_NFD_TCP_ACCEPT) || operation == UOS_NFD_TIMER_OPEN ||
         (operation >= UOS_NFD_PORT_LISTEN && operation <= UOS_NFD_PORT_ACCEPT) || operation == UOS_NFD_SOCKET ||
-        operation == UOS_NFD_ACCEPT || operation == UOS_NFD_TCP_LISTEN_CONFIG) {
+        operation == UOS_NFD_ACCEPT || operation == UOS_NFD_TCP_LISTEN_CONFIG || operation == UOS_NFD_PRESSURE_OPEN) {
         return numbered_object_open(p, operation, slot, arg, flags);
     }
     if (slot >= UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
@@ -1024,6 +1028,43 @@ watch_fd_read(struct process *p, struct numbered_fd fd, uint64_t address, size_t
     return sizeof(event);
 }
 
+/* Memory pressure (task 536). The reference's token is the sequence the
+ * holder has seen; a read reports the current state and catches up. */
+uint64_t proc_memory_pressure_sequence(void)
+{
+    struct page_reclaim_stats reclaim = page_reclaim_stats();
+    return reclaim.direct_runs + reclaim.background_runs + reclaim.user_refusals + proc_oom.victims;
+}
+
+static unsigned pressure_fd_ready(struct process *p, struct numbered_fd fd, uint64_t now)
+{
+    (void)p;
+    (void)now;
+    struct page_reclaim_stats reclaim = page_reclaim_stats();
+    bool low = reclaim.low && reclaim.free < reclaim.low;
+    return fd.object && (low || proc_memory_pressure_sequence() != fd.object->token) ? UOS_EVENT_READ : 0;
+}
+
+static int64_t
+pressure_fd_read(struct process *p, struct numbered_fd fd, uint64_t address, size_t bytes, bool reading, bool legacy)
+{
+    (void)legacy;
+    if (!reading || !fd.object) { return UOS_EBADF; }
+    if (bytes != sizeof(struct uos_pressure_notice)) { return UOS_ERROR; }
+    struct page_reclaim_stats reclaim = page_reclaim_stats();
+    struct uos_pressure_notice notice = {
+        .sequence = proc_memory_pressure_sequence(),
+        .free_pages = reclaim.free,
+        .min_pages = reclaim.min,
+        .low_pages = reclaim.low,
+        .reclaim_runs = reclaim.direct_runs + reclaim.background_runs,
+        .oom_stops = proc_oom.victims};
+    if (notice.sequence == fd.object->token && !(reclaim.low && reclaim.free < reclaim.low)) { return UOS_EAGAIN; }
+    fd.object->token = notice.sequence;
+    proc_user_copy(p, address, &notice, sizeof(notice), true);
+    return (int64_t)sizeof(notice);
+}
+
 static const struct descriptor_ops fd_ops[FD_KIND_COUNT] = {
     [FD_FILE] = {stream_fd_transfer, stream_fd_ready, stream_fd_close},
     [FD_INPUT] = {stream_fd_transfer, stream_fd_ready, stream_fd_close},
@@ -1036,7 +1077,8 @@ static const struct descriptor_ops fd_ops[FD_KIND_COUNT] = {
     [FD_IPC_LISTENER] = {NULL, proc_ipc_fd_ready, ipc_fd_close},
     [FD_IPC_CHANNEL] = {ipc_fd_transfer, proc_ipc_fd_ready, ipc_fd_close},
     [FD_LOCAL] = {proc_local_fd_transfer, local_fd_ready, NULL},
-    [FD_WATCH] = {watch_fd_read, watch_fd_ready, NULL}};
+    [FD_WATCH] = {watch_fd_read, watch_fd_ready, NULL},
+    [FD_PRESSURE] = {pressure_fd_read, pressure_fd_ready, NULL}};
 
 int64_t
 proc_descriptor_transfer(struct process *p, uint64_t slot, uint64_t address, uint64_t bytes, bool reading, bool legacy)
@@ -1045,7 +1087,9 @@ proc_descriptor_transfer(struct process *p, uint64_t slot, uint64_t address, uin
     slot = nospec_index(slot, UOS_NUMBERED_FD_MAX);
     const struct process *space = proc_address_space(p);
     struct numbered_fd fd = space->numbered[slot];
-    size_t limit = fd.kind == FD_WATCH ? sizeof(struct uos_fs_event) : sizeof(p->pipe_buffer);
+    size_t limit = fd.kind == FD_WATCH ? sizeof(struct uos_fs_event)
+        : fd.kind == FD_PRESSURE       ? sizeof(struct uos_pressure_notice)
+                                       : sizeof(p->pipe_buffer);
     if (bytes > limit) { return UOS_ERROR; }
     if (!proc_user_range(p, address, (size_t)bytes, reading)) { return UOS_EFAULT; }
     const struct descriptor_ops *ops = &fd_ops[fd.kind];

@@ -157,6 +157,8 @@ static inline int64_t uos_nfd_tcp_accept(unsigned fd) { return uos_call2(UOS_SYS
 static inline int64_t uos_nfd_tcp_shutdown_write(unsigned fd)
 { return uos_call2(UOS_SYS_NUMBERED_FD, UOS_NFD_TCP_SHUTDOWN, fd); }
 static inline int64_t uos_nfd_timer_open(void) { return uos_call2(UOS_SYS_NUMBERED_FD, UOS_NFD_TIMER_OPEN, 0); }
+/* Memory-pressure descriptor: poll for UOS_EVENT_READ, read one notice. */
+static inline int64_t uos_nfd_pressure_open(void) { return uos_call2(UOS_SYS_NUMBERED_FD, UOS_NFD_PRESSURE_OPEN, 0); }
 static inline int64_t uos_nfd_timer_arm_us(unsigned fd, uint64_t delay, uint64_t interval)
 { return uos_call4(UOS_SYS_NUMBERED_FD, UOS_NFD_TIMER_ARM_US, fd, delay, interval); }
 static inline int64_t uos_nfd_timer_disarm(unsigned fd)

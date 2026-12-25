@@ -103,11 +103,41 @@ static int hold(uint64_t parent, unsigned bytes)
     return message.bytes == 1 && message.data[0] == 'Q' ? 0 : fail("holder reply");
 }
 
+/* oomchk pressurefd: a memory-pressure descriptor becomes readable while
+ * this process fills memory, before anything is stopped (task 536). */
+static int pressure_notice(void)
+{
+    int64_t fd = uos_nfd_pressure_open();
+    if (fd < 0) { return fail("pressure descriptor open"); }
+    struct uos_pressure_notice notice;
+    if (uos_nfd_read((unsigned)fd, &notice, sizeof(notice)) != UOS_EAGAIN) { return fail("idle pressure notice"); }
+    int64_t base = uos_mmap(0, 40 * MIB, UOS_READ | UOS_WRITE, UOS_MAP_ANON | UOS_MAP_PRIVATE, 0, 0);
+    if (base <= 0) { return fail("pressure mapping"); }
+    volatile unsigned char *data = (void *)(uintptr_t)base;
+    for (unsigned at = 0; at < 40 * MIB; at += PAGE) {
+        data[at] = (unsigned char)(at / PAGE + 1);
+        if (at % (64 * PAGE)) { continue; }
+        struct uos_poll_fd event = {.fd = (int32_t)fd, .events = UOS_EVENT_READ};
+        if (uos_poll(&event, 1, 0) == 1 && (event.revents & UOS_EVENT_READ)) {
+            if (uos_nfd_read((unsigned)fd, &notice, sizeof(notice)) != (int64_t)sizeof(notice) || !notice.sequence ||
+                !notice.low_pages || notice.min_pages >= notice.low_pages) {
+                return fail("pressure notice contents");
+            }
+            (void)uos_munmap((void *)(uintptr_t)base, 40 * MIB);
+            (void)uos_nfd_close((unsigned)fd);
+            uos_puts("PASS: memory-pressure descriptor reported pressure before any stop.\n");
+            return 0;
+        }
+    }
+    return fail("no pressure notice while filling memory");
+}
+
 int app_main(void)
 {
     if (uos_argc() == 2) {
         char mode[16];
         int64_t length = uos_arg(1, mode, sizeof(mode));
+        if (length > 0 && mode[0] == 'p') { return pressure_notice(); }
         if (length > 0 && mode[0] == 's') {
             return swap_roundtrip(length > 4 && mode[4] == 'w', length > 4 && mode[4] == 't');
         }

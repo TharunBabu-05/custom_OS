@@ -788,29 +788,61 @@ bool process_restore_disk_swap(void)
     return true;
 }
 
+/* OOM policy (task 536): the victim is the eligible process using the
+ * most memory relative to its allowance (its page limit, or all managed
+ * pages without one), in per mille; services take part unless started
+ * critical (svc start -c). Session roots, parents, pipeline stages and
+ * processes with dirty shared file mappings are never chosen. */
+static uint64_t oom_allowance(const struct process *p)
+{
+    uint64_t managed = pages_stats().managed_pages;
+    return p->page_limit ? p->page_limit : (managed ? managed : 1);
+}
+
+static bool oom_candidate(const struct process *p, const struct process *request_space)
+{
+    if (!proc_live(p) || p == request_space || p->pipe_stage || p->thread_stack) { return false; }
+    for (unsigned j = 1; j < proc_total; ++j) {
+        if (proc_is_child(p->slot, proc_task_at(j))) { return false; }
+    }
+    return user_vm_discardable(&p->vm);
+}
+
 static bool oom_reap(struct process *requester)
 {
     ++proc_oom.requests;
     const struct process *request_space = proc_address_space(requester);
     struct process *victim = NULL;
-    uint64_t best_score = 0, best_pid = 0;
-    for (unsigned i = 1; i < proc_total; ++i) {
-        struct process *p = proc_task_at(i);
-        if (!proc_live(p) || p == request_space || p->parent >= proc_total || p->pipe_stage || p->thread_stack) {
-            continue;
-        }
-        bool proc_has_children = false;
-        for (unsigned j = 1; j < proc_total; ++j) { proc_has_children |= proc_is_child(i, proc_task_at(j)); }
-        if (proc_has_children || !user_vm_discardable(&p->vm)) { continue; }
-        uint64_t score = page_budget_oom_score(p->page_charge, p->heap.live, p->vm.resident);
-        uint64_t pid = process_pid(p);
-        if (page_budget_oom_prefer(score, pid, best_score, best_pid)) {
-            victim = p;
-            best_score = score;
-            best_pid = pid;
+    uint64_t best_score = 0, best_pid = 0, best_raw = 0;
+    bool best_service = false;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        const struct supervised_service *s = pass ? proc_services : NULL;
+        for (unsigned i = 1; pass ? s != NULL : i < proc_total; pass ? (void)(s = s->next) : (void)++i) {
+            struct process *p = pass ? s->task : proc_task_at(i);
+            if (!p || (pass && s->critical) || (!pass && p->parent >= proc_total) || !oom_candidate(p, request_space)) {
+                continue;
+            }
+            uint64_t raw = page_budget_oom_score(p->page_charge, p->heap.live, p->vm.resident);
+            uint64_t score = raw * 1000 / oom_allowance(p), pid = process_pid(p);
+            if (page_budget_oom_prefer(score, pid, best_score, best_pid)) {
+                victim = p;
+                best_score = score;
+                best_pid = pid;
+                best_raw = raw;
+                best_service = pass != 0;
+            }
         }
     }
     if (!victim) { return false; }
+    proc_oom.last_charge = victim->page_charge;
+    proc_oom.last_heap = victim->heap.live;
+    proc_oom.last_resident = victim->vm.resident;
+    proc_oom.last_allowance = oom_allowance(victim);
+    proc_oom.last_service = best_service;
+    size_t n = proc_length(victim->path);
+    if (n >= sizeof(proc_oom.last_path)) { n = sizeof(proc_oom.last_path) - 1; }
+    proc_copy(proc_oom.last_path, victim->path, n);
+    proc_oom.last_path[n] = 0;
     /* User roots on other cores are quiescent during brokered faults. Keep
      * the exit record available to wait after returning all backing. */
     struct memory_range general = {0, PMM_ADDRESS_LIMIT};
@@ -821,6 +853,19 @@ static bool oom_reap(struct process *requester)
     ++proc_oom.victims;
     proc_oom.last_pid = best_pid;
     proc_oom.last_score = best_score;
+    console_write("OOM: stopped pid=");
+    console_u64(best_pid);
+    console_write(best_service ? " service path=" : " path=");
+    console_write(proc_oom.last_path);
+    console_write(" reason=no-memory-after-reclaim pages=");
+    console_u64(best_raw);
+    console_write(" allowance=");
+    console_u64(proc_oom.last_allowance);
+    console_write(" score_permille=");
+    console_u64(best_score);
+    console_write(" requester=");
+    console_u64(process_pid(requester));
+    console_write("\n");
     return clean;
 }
 
@@ -839,6 +884,22 @@ void process_oom_info(void)
     console_write(" last_score=");
     console_u64(proc_oom.last_score);
     console_write("\n");
+    if (proc_oom.victims) {
+        console_write("OOM last victim path=");
+        console_write(proc_oom.last_path);
+        console_write(proc_oom.last_service ? " service=yes" : " service=no");
+        console_write(" charge=");
+        console_u64(proc_oom.last_charge);
+        console_write(" heap=");
+        console_u64(proc_oom.last_heap);
+        console_write(" resident=");
+        console_u64(proc_oom.last_resident);
+        console_write(" allowance=");
+        console_u64(proc_oom.last_allowance);
+        console_write(" score_permille=");
+        console_u64(proc_oom.last_score);
+        console_write("\n");
+    }
 }
 
 static bool move_service_page(uint64_t source, uint64_t destination)

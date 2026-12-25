@@ -450,11 +450,21 @@ and the last write error. `scripts/test-swap-qemu.py` runs a 768 MiB
 working set in a 256 MiB guest.
 
 If page reclaim leaves a general mapping fault short of physical pages,
-the kernel can reap a foreground leaf child and retry.
-The score is the process's page-budget charge plus its live heap pages and
-resident general-mapping pages. Equal scores favor the oldest PID.
-The policy protects the requester, session roots, parents, pipeline stages,
-services, and processes with dirty shared file mappings. If the retry
+the kernel stops one process and retries (task 536). Candidates are
+foreground leaf processes and services not started critical
+(`svc start -c` marks one critical). Each is scored by its memory (the
+page-budget charge plus live heap pages and resident general-mapping
+pages) in per mille of its allowance: its page limit, or all managed pages
+without one. The highest score loses; equal scores favor the oldest PID.
+The policy protects the requester, session roots, parents, pipeline
+stages, critical services, and processes with dirty shared file mappings.
+Each stop prints `OOM: stopped pid=.. path=.. reason=.. pages=..
+allowance=.. score_permille=.. requester=..`, and `oominfo` repeats the
+last victim. A process can watch for pressure: `UOS_NFD_PRESSURE_OPEN`
+returns a descriptor that polls readable after any reclaim run, refused
+user allocation or OOM stop since its last read, or while free memory is
+below the low watermark, and a read returns a `uos_pressure_notice`
+(`EAGAIN` when nothing happened). If the retry
 cannot obtain backing, the requester is stopped and its resources are
 released. Quota, permission, and file I/O failures follow their existing
 error paths.

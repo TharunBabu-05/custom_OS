@@ -349,6 +349,13 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   are single 4 KiB reads (swap read-ahead is open). A file left by an
   earlier boot holds only ciphertext under a key that no longer exists;
   `swapon` refuses an existing file rather than deleting it.
+- **536 (2026-12-25): implemented; verification pending in CI.** Victims are
+  scored in per mille of their allowance (page limit, or all managed pages),
+  services take part unless started with `svc start -c`, each stop prints a
+  structured `OOM: stopped` report that `oominfo` repeats, and
+  `UOS_NFD_PRESSURE_OPEN` (appended to the ABI) gives a pollable pressure
+  descriptor. `scripts/test-oom-policy-qemu.py` and `OOMCHK.ELF pressurefd`
+  check them.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

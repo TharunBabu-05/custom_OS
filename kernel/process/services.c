@@ -375,6 +375,7 @@ bool process_service_start_limited(
     s->uid = limits->uid;
     s->gid = limits->gid;
     s->page_limit = limits->pages;
+    s->critical = limits->critical;
     s->bind_port = limits->bind_port;
     s->cpu_quota_ms = limits->cpu_quota_ms;
     s->cpu_period_ms = limits->cpu_period_ms;

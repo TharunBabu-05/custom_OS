@@ -60,6 +60,7 @@ struct process_service_limits {
     unsigned interval_seconds, budget_seconds;
     unsigned cpu_quota_ms, cpu_period_ms, descriptors;
     bool custom_retries;
+    bool critical;
     struct tcp_binding binding;
     char sandbox_root[96];
     uint8_t sandbox_peer[4], sandbox_interface;
