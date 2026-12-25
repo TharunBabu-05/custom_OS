@@ -563,9 +563,14 @@ struct smp_worker_counts smp_count_workers(void)
     return counts;
 }
 
+/* A CPU lifecycle transition takes microseconds on hardware. The budget only
+ * decides when to declare it lost; one second was too short for a loaded
+ * QEMU host (the flaky "transition unverified" and an SMP soak), so wait up
+ * to TRANSITION_SECONDS (task 561). */
+enum { TRANSITION_SECONDS = 5 };
 static bool await_phase(const struct smp_worker *w, uint64_t phase, uint64_t next)
 {
-    uint64_t start = timer_ticks(), hz = timer_frequency();
+    uint64_t start = timer_ticks(), hz = timer_frequency() * TRANSITION_SECONDS;
     do {
         uint64_t observed = acquire(&w->phase);
         if (observed == next) { return stack_intact(w); }
@@ -669,7 +674,8 @@ static bool start_worker(struct smp_worker *w)
 
 static CPU_LIFECYCLE_CODE bool reap_offline(struct smp_worker *w)
 {
-    uint64_t start = timer_ticks(), hz = timer_frequency();
+    /* As await_phase: CPU_OFF is quick on hardware, slow on a loaded host. */
+    uint64_t start = timer_ticks(), hz = timer_frequency() * 5;
     uint64_t next_poll = 0;
     do {
         uint64_t phase = acquire(&w->phase);
@@ -1687,7 +1693,8 @@ static void timer_information(void)
 }
 
 /* CPU offline and online (task 545). Offline moves the CPU's UART route
- * home, drops its SGI route and powers it off with PSCI CPU_OFF; a CPU with
+ * home and powers it off with PSCI CPU_OFF (the worker closes its own SGI
+ * and timer routes first); a CPU with
  * pending batch work or a bound peripheral IRQ is refused. Multicore EL0
  * sessions take their CPU set from the CPUs online when they start. */
 static bool cpu_offline(unsigned slot)
@@ -1704,11 +1711,14 @@ static bool cpu_offline(unsigned slot)
         console_write("owns a peripheral IRQ route; close it before offline.\n");
         return false;
     }
-    if (!irq_release_worker_serial(1u << slot) || (ipi_controller && !route_workers(1u << slot, false))) {
+    if (!irq_release_worker_serial(1u << slot)) {
         cpu_label(w);
-        console_write("IRQ routes did not move; offline refused.\n");
+        console_write("UART route did not move; offline refused.\n");
         return false;
     }
+    /* Keep the SGI route until the worker stops: a worker in deep idle
+     * wakes only by SGI, and it closes its own routes on the way to
+     * CPU_OFF (worker_irq_off), as in smp_shutdown. */
     publish(&w->request, STOP_REQUEST);
     wake_workers();
     return reap_offline(w) && affinity_state(w) == PSCI_OFF;
