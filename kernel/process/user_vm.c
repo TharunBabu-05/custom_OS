@@ -24,7 +24,8 @@ struct elf_backing {
     unsigned char data[];
 };
 struct user_vma {
-    struct user_vma *next;
+    struct user_vma *next, *left, *right; /* sorted list, and AVL index by first */
+    int height;
     struct mapped_file *file;
     struct elf_backing *image;
     uint64_t first, end, offset;
@@ -187,12 +188,95 @@ static bool extent(uint64_t first, uint64_t bytes, uint64_t *end)
 static bool rights(uint64_t protection)
 { return !protection || protection == UOS_READ || protection == (UOS_READ | UOS_WRITE); }
 
+/* Areas never overlap, so their start addresses are unique AVL keys. The
+ * sorted list stays for ordered walks; lookups take O(log n) (task 539). */
+static int index_height(const struct user_vma *n) { return n ? n->height : 0; }
+static void index_fix(struct user_vma *n)
+{
+    int l = index_height(n->left), r = index_height(n->right);
+    n->height = 1 + (l > r ? l : r);
+}
+static struct user_vma *index_rotate(struct user_vma *n, bool left)
+{
+    struct user_vma *child = left ? n->right : n->left;
+    if (left) {
+        n->right = child->left;
+        child->left = n;
+    } else {
+        n->left = child->right;
+        child->right = n;
+    }
+    index_fix(n);
+    index_fix(child);
+    return child;
+}
+static struct user_vma *index_balance(struct user_vma *n)
+{
+    index_fix(n);
+    int skew = index_height(n->left) - index_height(n->right);
+    if (skew > 1) {
+        if (index_height(n->left->left) < index_height(n->left->right)) { n->left = index_rotate(n->left, true); }
+        return index_rotate(n, false);
+    }
+    if (skew < -1) {
+        if (index_height(n->right->right) < index_height(n->right->left)) { n->right = index_rotate(n->right, false); }
+        return index_rotate(n, true);
+    }
+    return n;
+}
+static struct user_vma *index_insert(struct user_vma *root, struct user_vma *area)
+{
+    if (!root) {
+        area->left = area->right = NULL;
+        area->height = 1;
+        return area;
+    }
+    if (area->first < root->first) {
+        root->left = index_insert(root->left, area);
+    } else {
+        root->right = index_insert(root->right, area);
+    }
+    return index_balance(root);
+}
+static struct user_vma *index_take_min(struct user_vma *root, struct user_vma **minimum)
+{
+    if (!root->left) {
+        *minimum = root;
+        return root->right;
+    }
+    root->left = index_take_min(root->left, minimum);
+    return index_balance(root);
+}
+static struct user_vma *index_remove(struct user_vma *root, const struct user_vma *area)
+{
+    if (!root) { return NULL; }
+    if (area->first < root->first) {
+        root->left = index_remove(root->left, area);
+    } else if (area->first > root->first) {
+        root->right = index_remove(root->right, area);
+    } else {
+        if (!root->left || !root->right) { return root->left ? root->left : root->right; }
+        struct user_vma *successor;
+        struct user_vma *rest = index_take_min(root->right, &successor);
+        successor->left = root->left;
+        successor->right = rest;
+        root = successor;
+    }
+    return index_balance(root);
+}
+
 static struct user_vma *area_at(const struct user_vm_space *vm, uint64_t address)
 {
-    for (struct user_vma *area = vm->areas; area && area->first <= address; area = area->next) {
-        if (address < area->end) { return area; }
+    struct user_vma *floor = NULL;
+    for (struct user_vma *n = vm->index; n;) {
+        if (n->first <= address) {
+            floor = n;
+            n = n->right;
+        } else {
+            n = n->left;
+        }
     }
-    return NULL;
+    return floor && address < floor->end ? floor : NULL;
 }
 
 static struct user_vm_leaf *leaf_at(const struct user_vm_space *vm, unsigned index)
@@ -384,6 +468,7 @@ int64_t user_vm_map(
         .huge = huge,
         .jit = jit};
     *link = area;
+    vm->index = index_insert(vm->index, area);
     return (int64_t)address;
 }
 
@@ -1015,9 +1100,13 @@ static bool split_range(struct user_vm_space *vm, uint64_t first, uint64_t end)
     }
     if (low) {
         split_area(left, first, low);
+        vm->index = index_insert(vm->index, low);
         if (right == left) { right = low; }
     }
-    if (high) { split_area(right, end, high); }
+    if (high) {
+        split_area(right, end, high);
+        vm->index = index_insert(vm->index, high);
+    }
     return true;
 }
 
@@ -1202,6 +1291,7 @@ int64_t user_vm_unmap(struct user_vm_space *vm, uint64_t *root, uint16_t asid, u
     while (*link && (*link)->first < end) {
         struct user_vma *area = *link;
         *link = area->next;
+        vm->index = index_remove(vm->index, area);
         clean = free_area(area) && clean;
     }
     return clean ? 0 : UOS_ERROR;
@@ -1272,6 +1362,7 @@ bool user_vm_clone(struct user_vm_space *target, uint64_t *root, const struct us
         if (copy->image) { ++copy->image->refs; }
         *link = copy;
         link = &copy->next;
+        target->index = index_insert(target->index, copy);
     }
     if (source->middle && !(target->middle = table_page())) { goto fail; }
     target->table_pages = target->middle != NULL;

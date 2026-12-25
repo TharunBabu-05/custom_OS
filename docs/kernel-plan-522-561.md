@@ -365,6 +365,14 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   2 MiB blocks for the linear map and automatic large anonymous regions
   (explicit `MAP_HUGETLB` blocks exist; automatic ones would not be
   swappable), and the page-table and TLB-invalidation comparison.
+- **539 (2026-12-25): region tree done; wider range open.** Each address
+  space indexes its mapped areas in an AVL tree by start address beside the
+  sorted list, so fault and access lookups take O(log n). The user VM host
+  test creates 10,000 randomly placed mappings, unmaps and splits 4,000
+  pages and checks every lookup against a page model; a lookup took 20 ns at
+  100 areas and 84 ns at 10,000. Still open: lifting the 1 GiB mmap arena
+  (one middle table today) and the 4-region legacy limit, which needs the
+  TTBR0-only user layout of task 537.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

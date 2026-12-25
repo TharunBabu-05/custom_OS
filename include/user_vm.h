@@ -19,6 +19,7 @@ struct user_vm_usage {
 };
 struct user_vm_space {
     struct user_vma *areas;
+    struct user_vma *index; /* AVL tree of the same areas by start (task 539) */
     struct user_vm_leaf *leaves;
     struct user_vm_block *blocks;
     struct user_vm_io_pins *io_pins;

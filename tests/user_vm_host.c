@@ -5,6 +5,7 @@
 #include "kfile.h"
 #include "mmu.h"
 #include "user_vm.h"
+#include <time.h>
 #include "user_abi.h"
 #include "page_swap.h"
 
@@ -110,6 +111,14 @@ static unsigned char saved_page[PAGE_SIZE];
 static bool saved, swap_io_error;
 bool page_swap_available(void) { return !saved; }
 bool page_swap_is_disk(unsigned slot) { return slot == 1; }
+/* One slot of swap: the run store is never offered (task 535). */
+bool page_swap_has_disk(void) { return false; }
+unsigned page_swap_store_run(const uint64_t *physical, unsigned count)
+{
+    (void)physical;
+    (void)count;
+    return 0;
+}
 unsigned page_swap_store(const void *page)
 {
     assert(!saved);
@@ -436,6 +445,71 @@ static void immutable_image_pages(void)
     puts("PASS: executable and immutable file mapping share one resident page with private-write isolation.");
 }
 
+/* Task 539: 10,000 mappings with randomized placement through the AVL
+ * index. Lookups must match a page model, and lookup cost must stay flat
+ * as the number of areas grows. */
+static uint64_t lcg_state = 0x9e3779b97f4a7c15ULL;
+static uint64_t lcg(void)
+{
+    lcg_state = lcg_state * 6364136223846793005ULL + 1442695040888963407ULL;
+    return lcg_state >> 17;
+}
+static double lookup_ns(const struct user_vm_space *vm)
+{
+    enum { PROBES = 2000000 };
+    unsigned hits = 0;
+    clock_t start = clock();
+    for (unsigned i = 0; i < PROBES; ++i) {
+        hits += user_vm_access(vm, USER_MMAP_BASE + (lcg() % (USER_MMAP_SIZE / PAGE_SIZE)) * PAGE_SIZE, false);
+    }
+    clock_t end = clock();
+    assert(hits <= PROBES);
+    return (double)(end - start) * 1e9 / CLOCKS_PER_SEC / PROBES;
+}
+static void many_regions(void)
+{
+    enum { PAGES = USER_MMAP_SIZE / PAGE_SIZE, TARGET = 10000 };
+    static unsigned char model[PAGES];
+    struct user_vm_space vm = {0};
+    const unsigned rw = UOS_READ | UOS_WRITE, flags = UOS_MAP_PRIVATE | UOS_MAP_ANON;
+    unsigned created = 0;
+    double small = 0;
+    while (created < TARGET) {
+        uint64_t page = lcg() % (PAGES - 4), count = 1 + lcg() % 3;
+        int64_t r =
+            user_vm_map(&vm, root, USER_MMAP_BASE + page * PAGE_SIZE, count * PAGE_SIZE, rw, flags, 1, 0, 0, true);
+        bool free_run = true;
+        for (uint64_t i = 0; i < count; ++i) { free_run &= !model[page + i]; }
+        assert(free_run ? r == (int64_t)(USER_MMAP_BASE + page * PAGE_SIZE) : r == UOS_EEXIST);
+        if (r < 0) { continue; }
+        for (uint64_t i = 0; i < count; ++i) { model[page + i] = 1; }
+        if (++created == 100) { small = lookup_ns(&vm); }
+    }
+    double large = lookup_ns(&vm);
+    for (unsigned i = 0; i < 20000; ++i) {
+        uint64_t page = lcg() % PAGES;
+        assert(user_vm_access(&vm, USER_MMAP_BASE + page * PAGE_SIZE, false) == (model[page] != 0));
+    }
+    /* Unmap random single pages: whole areas go, larger ones split. */
+    for (unsigned i = 0; i < 4000; ++i) {
+        uint64_t page = lcg() % PAGES;
+        if (!model[page]) { continue; }
+        assert(!user_vm_unmap(&vm, root, 1, USER_MMAP_BASE + page * PAGE_SIZE, PAGE_SIZE));
+        model[page] = 0;
+    }
+    for (unsigned i = 0; i < 20000; ++i) {
+        uint64_t page = lcg() % PAGES;
+        assert(user_vm_access(&vm, USER_MMAP_BASE + page * PAGE_SIZE, false) == (model[page] != 0));
+    }
+    assert(user_vm_destroy(&vm, false) && !vm.index && !vm.areas);
+    /* 100x the areas may cost a few more tree levels, never 100x. */
+    assert(large < small * 4 + 50);
+    printf(
+        "PASS: 10000 randomly placed mappings, 4000 unmaps and splits; lookup %.0f ns at 100 areas, %.0f ns at "
+        "10000.\n",
+        small, large);
+}
+
 int main(void)
 {
     uintptr_t base = ((uintptr_t)arena + UOS_HUGE_PAGE_SIZE - 1) & ~(UOS_HUGE_PAGE_SIZE - 1);
@@ -446,5 +520,6 @@ int main(void)
     reclaim_cursor();
     immutable_image_pages();
     blocks_and_reclaim();
+    many_regions();
     return 0;
 }
