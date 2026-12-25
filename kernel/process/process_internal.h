@@ -677,6 +677,7 @@ unsigned proc_effective_quantum(const struct process *p);
 void proc_fair_charge(struct process *p, uint64_t elapsed);
 /* Monitor-loop idle wait (task 543). */
 void proc_monitor_wait(uint64_t flags);
+void proc_thp_collapse_step(void);
 /* The real-time priority a task runs at: its own or an inherited one. */
 unsigned proc_effective_rt(const struct process *p);
 

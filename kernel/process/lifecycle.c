@@ -290,6 +290,9 @@ int64_t proc_fork_process(struct process *p, const struct exception_frame *f, un
         p->tables.writeback, &proc_table_ops);
     if (built == USER_MMU_RELEASE) { proc_child_cleanup_failed = true; }
     if (built != USER_MMU_OK) { goto fail; }
+    /* Transparent blocks would be copied whole: split them first so the
+     * child shares their pages copy-on-write (task 567). */
+    if (!user_vm_split_transparent(&p->vm, p->asid)) { goto fail; }
     unsigned charge = proc_image_charge(child->map_count, &child->tables, &p->vm);
     if (!proc_resize_charge(child, charge) || !user_vm_clone(&child->vm, child->tables.root.entries, &p->vm)) {
         goto fail;

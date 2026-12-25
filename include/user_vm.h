@@ -33,9 +33,14 @@ uint64_t user_vm_mapped_bytes(const struct user_vm_space *);
 /* Transparent 2 MiB blocks for large private anonymous areas (task 541). */
 struct user_vm_thp_stats {
     bool enabled;
-    uint64_t blocks, splits, fallbacks;
+    uint64_t blocks, splits, fallbacks, collapses, reclaim_splits;
 };
 void user_vm_set_thp(bool enabled);
+/* Split every transparent block into pages (before fork, task 567). */
+bool user_vm_split_transparent(struct user_vm_space *, uint16_t asid);
+/* Collapse up to budget fully populated 2 MiB slots into blocks. The address
+ * space must be quiesced; returns how many were collapsed. */
+unsigned user_vm_collapse(struct user_vm_space *, uint16_t asid, unsigned budget);
 struct user_vm_thp_stats user_vm_thp_stats(void);
 /* The boot CPU edits quiesced process address spaces. This slot is shared
  * with a replacement root only during publication of that process's tables. */

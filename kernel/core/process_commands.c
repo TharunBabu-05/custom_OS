@@ -483,6 +483,10 @@ bool process_command(const char *line)
         console_u64(thp.splits);
         console_write(" fallbacks=");
         console_u64(thp.fallbacks);
+        console_write(" collapses=");
+        console_u64(thp.collapses);
+        console_write(" reclaim_splits=");
+        console_u64(thp.reclaim_splits);
         console_write("\n");
         return true;
     }

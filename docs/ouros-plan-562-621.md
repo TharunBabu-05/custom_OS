@@ -197,7 +197,34 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-No task has started.
+Tasks done: 1 of 60. Each entry says what changed, how it was tested, and
+what is still open.
+
+- **567 (2026-12-25): done; QEMU verified locally, CI pending.** Transparent
+  2 MiB blocks are on by default (`thp off` still turns them off). When an
+  address space has no 4 KiB page that reclaim can swap, reclaim splits one
+  transparent block into pages, which later passes age and swap. Fork splits
+  the parent's transparent blocks first, so the child shares their pages
+  copy-on-write instead of copying 2 MiB at a time. With no user slice
+  running, each idle wait collapses one fully populated slot back into a
+  block. A slot qualifies when all 512 pages are resident, private and
+  unshared, a read-write anonymous area covers the whole slot, no I/O pin
+  touches it, and free memory is above the high watermark by two blocks.
+  `thp` now reports `collapses=` and `reclaim_splits=`. Tests:
+  `tests/user_vm_host.c` covers collapse with the data kept and its
+  refusals (policy off, a hole, a page shared with a child, a swapped page,
+  a partial area, low memory), the fork split and the reclaim split. A
+  mutation that turns the default off, or one that stops reclaim splitting,
+  fails it. `scripts/test-thp-qemu.py` checks that the boot default is on
+  and that `PERF.ELF collapse 16` (16 MiB faulted in 4 KiB pages) gets 8
+  slots collapsed with its data intact. It also asserts the fill speedup: at
+  least 6×. Task 541 measured 11×, but on this host the old and new kernels
+  both range from 8× to 10× (134–159 ms against 1.30–1.39 s), so the floor
+  allows for host noise. The reclaim and OOM policy tests pass with the
+  policy on. The swap test's 768 MiB working set verified every page with
+  no swap error; its last step, `swapoff` then reusing a swap file name,
+  found a separate `swapoff` bug that the next commit fixes. The OOM test
+  needed an OOMCHK fix (72c804f): it failed on the old kernel too.
 
 ## Pi 5 captures when hardware returns
 

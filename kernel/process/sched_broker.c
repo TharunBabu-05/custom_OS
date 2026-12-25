@@ -606,6 +606,17 @@ static uint64_t next_process_deadline(void)
     return deadline;
 }
 
+/* Idle-time collapse of populated 4 KiB slots into 2 MiB blocks (task 567):
+ * at most one slot per idle wait, and only while no user slice runs, so
+ * every address space is quiesced as reclaim requires. */
+void proc_thp_collapse_step(void)
+{
+    if (proc_remote_dispatch || proc_boot_slice || proc_service_slice) { return; }
+    for (struct process *p = proc_tasks; p; p = p->next) {
+        if (p->asid && !p->thread_stack && proc_live(p) && user_vm_collapse(&p->vm, p->asid, 1)) { return; }
+    }
+}
+
 void proc_idle_wait(uint64_t flags)
 {
     if (proc_compute_pending() && !proc_service_slice) { return; }
@@ -631,6 +642,7 @@ void proc_idle_wait(uint64_t flags)
         }
     }
     ++proc_idles;
+    proc_thp_collapse_step();
     irq_idle_wait(flags, next_process_deadline(), proc_interactive || network_worker_active() || balloon_poll_needed());
 }
 
@@ -640,6 +652,7 @@ void proc_idle_wait(uint64_t flags)
 void proc_monitor_wait(uint64_t flags)
 {
     ++proc_idles;
+    proc_thp_collapse_step();
     irq_idle_wait(
         flags, next_process_deadline(), !irq_console_interrupts() || network_worker_active() || balloon_poll_needed());
 }

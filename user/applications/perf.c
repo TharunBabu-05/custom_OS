@@ -956,6 +956,42 @@ static bool fill_bench(const char *text)
     return result("fill", bytes, start);
 }
 
+/* perf collapse MIB: fault MIB MiB of anonymous memory in 4 KiB pages (it
+ * starts read-only, which no transparent block takes), make it read-write
+ * and fill it, sleep three seconds so the kernel's idle pass can collapse
+ * the populated 2 MiB slots into blocks, then check and rewrite every page
+ * (task 567). */
+static bool collapse_bench(const char *text)
+{
+    uint64_t mib = 0;
+    for (const char *p = text; *p; ++p) {
+        if (*p < '0' || *p > '9' || mib > 256) { return false; }
+        mib = mib * 10 + (uint64_t)(*p - '0');
+    }
+    if (!mib || mib > 256) { return false; }
+    size_t bytes = (size_t)mib << 20;
+    uint64_t start = (uint64_t)uos_time_us();
+    int64_t base = uos_mmap(NULL, bytes, UOS_READ, UOS_MAP_PRIVATE | UOS_MAP_ANON, 0, 0);
+    if (base < 0) { return false; }
+    volatile unsigned char *data = (void *)(uintptr_t)base;
+    unsigned sum = 0;
+    for (size_t at = 0; at < bytes; at += PAGE) { sum += data[at]; }
+    if (sum || uos_mprotect((void *)(uintptr_t)base, bytes, UOS_READ | UOS_WRITE)) { return false; }
+    for (size_t at = 0; at < bytes; at += PAGE) { data[at] = (unsigned char)(at / PAGE * 13 + 5); }
+    for (unsigned i = 0; i < 30; ++i) { (void)uos_sleep_ms(100); }
+    for (size_t at = 0; at < bytes; at += PAGE) {
+        if (data[at] != (unsigned char)(at / PAGE * 13 + 5)) { return false; }
+        data[at] = (unsigned char)(at / PAGE * 3 + 1);
+    }
+    for (size_t at = 0; at < bytes; at += PAGE) {
+        if (data[at] != (unsigned char)(at / PAGE * 3 + 1)) { return false; }
+    }
+    for (size_t at = 0; at < bytes; at += 1u << 20) {
+        if (uos_munmap((void *)(uintptr_t)(base + at), 1u << 20)) { return false; }
+    }
+    return result("collapse", bytes, start);
+}
+
 /* perf swap MIB: write every page of MIB MiB of anonymous memory with
  * words derived from its index, then read every page back and check it
  * (task 535). More than the guest's RAM forces pages through swap. */
@@ -1043,6 +1079,9 @@ int app_main(void)
     } else if (argc == 3 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "fill") &&
                uos_arg(2, first, sizeof(first)) > 0) {
         ok = fill_bench(first);
+    } else if (argc == 3 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "collapse") &&
+               uos_arg(2, first, sizeof(first)) > 0) {
+        ok = collapse_bench(first);
     } else if (argc == 3 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "timer") &&
                uos_arg(2, first, sizeof(first)) > 0) {
         ok = timer_bench(first);

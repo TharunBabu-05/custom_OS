@@ -462,6 +462,73 @@ static void transparent_blocks(void)
         "mprotect with data kept, low-memory fallback to 4 KiB pages.");
 }
 
+/* THP on by default (task 567): an idle collapse turns 512 private pages
+ * into one block with the data kept; a hole, a shared page or a partial
+ * area refuses; fork and reclaim split a transparent block back into pages. */
+static void transparent_collapse(void)
+{
+    unsigned rw = UOS_READ | UOS_WRITE, anon = UOS_MAP_ANON | UOS_MAP_PRIVATE;
+    struct user_vm_space vm = {0}, child = {0};
+    struct user_translation t;
+    assert(user_vm_thp_stats().enabled);
+    user_vm_set_thp(false);
+    int64_t mapped = user_vm_map(&vm, root, 0, UOS_HUGE_PAGE_SIZE, rw, anon, 1, 0, 0, false);
+    assert(mapped > 0 && !(mapped % UOS_HUGE_PAGE_SIZE));
+    uint64_t base = (uint64_t)mapped;
+    for (unsigned i = 0; i < 511; ++i) {
+        assert(user_vm_fault(&vm, root, 1, base + i * PAGE_SIZE, true, 1024) == USER_VM_FAULT_OK);
+        assert(user_vm_lookup(&vm, base + i * PAGE_SIZE, &t));
+        *(unsigned *)(uintptr_t)t.physical = i + 1;
+    }
+    struct user_vm_thp_stats before = user_vm_thp_stats();
+    assert(!user_vm_collapse(&vm, 1, 4)); /* policy off */
+    user_vm_set_thp(true);
+    assert(!user_vm_collapse(&vm, 1, 4)); /* one page missing */
+    assert(user_vm_fault(&vm, root, 1, base + 511 * PAGE_SIZE, false, 1024) == USER_VM_FAULT_OK);
+    assert(user_vm_clone(&child, child_root, &vm));
+    assert(!user_vm_collapse(&vm, 1, 4)); /* shared with the child */
+    assert(!user_vm_unmap(&child, child_root, 2, base, UOS_HUGE_PAGE_SIZE) && user_vm_destroy(&child, false));
+    reclaim_free = 0;
+    assert(!user_vm_collapse(&vm, 1, 4)); /* low memory */
+    reclaim_free = 1u << 20;
+    unsigned resident = vm.resident, tables = vm.table_pages, pages = live;
+    assert(resident == 512 && tables == 2);
+    assert(user_vm_collapse(&vm, 1, 4) == 1 && user_vm_thp_stats().collapses == before.collapses + 1);
+    assert(vm.resident == 512 && vm.table_pages == 1 && live == pages - 1);
+    assert(user_vm_lookup(&vm, base, &t) && (t.descriptor & 3) == 1 && t.kind == USER_PAGE_RW);
+    for (unsigned i = 0; i < 511; ++i) { assert(((unsigned *)(uintptr_t)t.physical)[i * PAGE_SIZE / 4] == i + 1); }
+    assert(!user_vm_collapse(&vm, 1, 4)); /* nothing left to collapse */
+    /* Fork splits the block first so the child shares pages copy-on-write. */
+    uint64_t splits = user_vm_thp_stats().splits;
+    assert(user_vm_split_transparent(&vm, 1) && user_vm_thp_stats().splits == splits + 1 && vm.table_pages == 2);
+    assert(user_vm_lookup(&vm, base + 7 * PAGE_SIZE, &t) && (t.descriptor & 3) == 3);
+    assert(*(unsigned *)(uintptr_t)t.physical == 8);
+    assert(user_vm_collapse(&vm, 1, 4) == 1);
+    /* Reclaim cannot swap a block: it splits one, then ages and swaps a page. */
+    uint64_t reclaim_splits = user_vm_thp_stats().reclaim_splits;
+    assert(!user_vm_reclaim(&vm, 1, 0, false) && user_vm_thp_stats().reclaim_splits == reclaim_splits + 1);
+    assert(!vm.blocks && vm.leaves && vm.resident == 512);
+    assert(!user_vm_reclaim(&vm, 1, 0, true));
+    assert(user_vm_reclaim(&vm, 1, 0, false) && vm.resident == 511 && vm.swapped == 1 && saved);
+    assert(!user_vm_collapse(&vm, 1, 4)); /* a swapped page refuses */
+    assert(!user_vm_unmap(&vm, root, 1, base, UOS_HUGE_PAGE_SIZE));
+    assert(!saved && !live && !objects && !root[ROOT_INDEX] && !child_root[ROOT_INDEX]);
+    /* An area that covers only part of the slot never collapses. */
+    user_vm_set_thp(false);
+    mapped = user_vm_map(&vm, root, 0, UOS_HUGE_PAGE_SIZE - PAGE_SIZE, rw, anon, 1, 0, 0, false);
+    assert(mapped > 0);
+    for (unsigned i = 0; i < 511; ++i) {
+        assert(user_vm_fault(&vm, root, 1, (uint64_t)mapped + i * PAGE_SIZE, true, 1024) == USER_VM_FAULT_OK);
+    }
+    user_vm_set_thp(true);
+    assert(!user_vm_collapse(&vm, 1, 4));
+    assert(!user_vm_unmap(&vm, root, 1, (uint64_t)mapped, UOS_HUGE_PAGE_SIZE - PAGE_SIZE));
+    assert(!live && !objects && !root[ROOT_INDEX]);
+    puts(
+        "PASS: THP default on: idle collapse keeps data and refuses holes, shared, swapped, partial and low-memory "
+        "slots; fork and reclaim split blocks into pages.");
+}
+
 static void immutable_image_pages(void)
 {
     struct user_vm_space execute = {0}, mapping = {0};
@@ -560,6 +627,8 @@ int main(void)
 {
     uintptr_t base = ((uintptr_t)arena + UOS_HUGE_PAGE_SIZE - 1) & ~(UOS_HUGE_PAGE_SIZE - 1);
     ram = (void *)base;
+    transparent_collapse();
+    user_vm_set_thp(false); /* the older cases count 4 KiB pages */
     sparse();
     files();
     batched_writeback();
