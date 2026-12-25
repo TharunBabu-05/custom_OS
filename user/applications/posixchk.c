@@ -657,13 +657,22 @@ static bool may_open(const char *path, int flags)
     if (fd >= 0) { (void)close(fd); }
     return fd >= 0;
 }
+/* Exec checks the execute bit for the caller's class; spawn does not, so
+ * programs written by earlier releases without execute bits still launch.
+ * A forked child tries the exec: EACCES means refused, any other failure
+ * (the file is no ELF) means the permission check passed. */
 static bool may_exec(const char *path)
 {
-    struct app_args args = {0};
-    if (!app_args_parse(path, &args)) { return false; }
-    int64_t child = uos_spawn(&args, 5);
-    if (child > 0) { (void)uos_wait((uint64_t)child); }
-    return child != UOS_EACCES; /* allowed: fails later, as the file is no ELF */
+    pid_t child = fork();
+    if (child < 0) { return false; }
+    if (!child) {
+        char *argv[] = {(char *)path, NULL}, *envp[] = {NULL};
+        (void)execve(path, argv, envp);
+        _exit(errno == EACCES ? 77 : 78);
+    }
+    int status = 0;
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) { return false; }
+    return WEXITSTATUS(status) != 77;
 }
 
 static int credential_checks(void)
