@@ -119,7 +119,7 @@ struct arch_fault {
  *   Hardware debug (arch.h): arch_debug_program arch_debug_watch_available
  *   FP/SIMD state (fpsimd.h): fp_save fp_load fp_zero fp_access
  *   Interrupts and timer (irq.h, cpu.h): irq_save irq_restore
- *     irq_process_deadline irq_idle_wait irq_timer_delivered irq_timer_running
+ *     irq_process_deadline irq_idle_wait irq_timer_delivered irq_timer_running irq_console_interrupts
  *     irq_read_counters irq_fatal_stop timer_ticks timer_frequency
  *   CPUs and IPIs (smp.h): smp_current_slot smp_count_workers smp_user_kick
  *     smp_user_round smp_user_workers smp_park_io_worker smp_resume_io_worker

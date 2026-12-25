@@ -13,6 +13,9 @@ uint64_t irq_save(void);
 void irq_restore(uint64_t saved);
 void irq_fatal_stop(void);
 bool irq_timer_running(void);
+/* Console input arrives by UART receive interrupt on the boot CPU, so an idle
+ * loop that reads the console need not keep the periodic tick (task 543). */
+bool irq_console_interrupts(void);
 bool irq_ensure_periodic(void);
 /* Boot CPU only, entered and returned with IRQs masked. Zero uses the next
  * periodic tick. Polling caps the sleep at the next periodic tick. */

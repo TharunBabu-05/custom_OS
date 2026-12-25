@@ -142,3 +142,5 @@ void user_mmu_audit(uint64_t root_physical, uint64_t user_first, uint64_t user_e
     (void)user_end;
     *out = (struct user_mmu_audit){0};
 }
+
+bool irq_console_interrupts(void) { return false; }

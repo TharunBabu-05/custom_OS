@@ -634,6 +634,16 @@ void proc_idle_wait(uint64_t flags)
     irq_idle_wait(flags, next_process_deadline(), proc_interactive || network_worker_active() || balloon_poll_needed());
 }
 
+/* The monitor polls console input unless UART receive interrupts are on, so
+ * it keeps the periodic tick in that case: a far process deadline must not
+ * suppress the ticks that read its input. */
+void proc_monitor_wait(uint64_t flags)
+{
+    ++proc_idles;
+    irq_idle_wait(
+        flags, next_process_deadline(), !irq_console_interrupts() || network_worker_active() || balloon_poll_needed());
+}
+
 bool proc_foreground_live(void)
 {
     for (unsigned i = 0; i < proc_total; ++i) {

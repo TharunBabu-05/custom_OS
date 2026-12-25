@@ -118,6 +118,7 @@ void irq_fatal_stop(void)
     if (running) { timer_local_control(0); }
     running = false;
 }
+bool irq_console_interrupts(void) { return serial_active && serial_worker < 0; }
 bool irq_timer_running(void)
 {
     uint64_t f = irq_save();

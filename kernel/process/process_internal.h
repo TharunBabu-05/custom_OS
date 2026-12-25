@@ -675,6 +675,8 @@ extern struct file_hash_job *proc_hash_computing;
 unsigned proc_effective_quantum(const struct process *p);
 /* Charge elapsed counter ticks of CPU time to the fair class. */
 void proc_fair_charge(struct process *p, uint64_t elapsed);
+/* Monitor-loop idle wait (task 543). */
+void proc_monitor_wait(uint64_t flags);
 /* The real-time priority a task runs at: its own or an inherited one. */
 unsigned proc_effective_rt(const struct process *p);
 

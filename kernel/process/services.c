@@ -683,7 +683,7 @@ void process_monitor_idle(void)
         if (s->task && proc_live(s->task) && s->task->status == READY && !s->task->suspended_at) { return; }
     }
     uint64_t flags = irq_save();
-    if (!(flags & 0x80)) { proc_idle_wait(flags); }
+    if (!(flags & 0x80)) { proc_monitor_wait(flags); }
     irq_restore(flags);
 }
 
