@@ -5,6 +5,7 @@ param([ValidateSet('check','virt','rpi5','rpi_zero2w','handoff-test')][string]$T
       [switch]$DebugMemory,[string[]]$ExecPublicKey,[string[]]$PackageTrustPin,
       [ValidateSet('diagnostic','release')][string]$KernelProfile='diagnostic',
       [ValidateSet('auto','on','off')][string]$ThreadKernelStacks='auto',
+      [ValidateSet('auto','on','off')][string]$Asid16='auto',
       [ValidateSet('auto','on','off')][string]$ConsoleTxRing='auto')
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/compact-symbols.ps1"
@@ -126,6 +127,11 @@ try {
         # Pi images keep the per-CPU stack until a Pi 5 capture exists.
         if ($ThreadKernelStacks -eq 'on' -or ($ThreadKernelStacks -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
             $common+='-DOUROS_THREAD_KERNEL_STACKS'
+        }
+        # 16-bit ASIDs where the CPU reports them (task 541). Pi images keep
+        # 8-bit ASIDs until a Pi 5 capture exists.
+        if ($Asid16 -eq 'on' -or ($Asid16 -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
+            $common+='-DOUROS_ASID16'
         }
         # Console transmit ring (task 525). Pi images keep the polled PL011 path
         # until a capture shows the ring draining from the tick on the Pi 5.

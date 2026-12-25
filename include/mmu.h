@@ -78,9 +78,11 @@ unsigned mmu_heap_table_pages(void);
 /* Global-map changes still require the flushing root switch. */
 void mmu_switch_root(uint64_t ttbr0);
 /* TCR.AS=0 and TCR.A1=0. Kernel uses tag 0, private mappings use nG. */
-static inline uint64_t mmu_tagged_root(uint64_t physical, uint8_t asid) { return physical | ((uint64_t)asid << 48); }
+static inline uint64_t mmu_tagged_root(uint64_t physical, uint16_t asid) { return physical | ((uint64_t)asid << 48); }
+/* 16 when TCR_EL1.AS is set (task 541), else 8. */
+unsigned mmu_asid_bits(void);
 void mmu_switch_context(uint64_t ttbr0);
-void mmu_invalidate_asid(uint8_t asid);
+void mmu_invalidate_asid(uint16_t asid);
 /* Invalidate stage-1 translations for the shared EL1 regime on all cores. */
 void mmu_tlb_sync(void);
 bool mmu_dma_compatible(void);

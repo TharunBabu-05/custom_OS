@@ -167,6 +167,8 @@ bool mmu_device_window(uint64_t physical, size_t bytes, void (*access)(uintptr_t
     irq_restore(flags);
     return ready && released;
 }
+unsigned mmu_asid_bits(void) { return (state.tcr >> 36) & 1 ? 16 : 8; }
+
 bool mmu_user_page(uint64_t physical)
 {
     struct memory_range pool = page_pool_range(PAGE_POOL_USER);

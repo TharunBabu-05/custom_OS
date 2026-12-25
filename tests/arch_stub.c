@@ -16,7 +16,8 @@ extern unsigned char process_arch_return[];
 uint64_t irq_test_registers(uint64_t duration_ticks);
 
 void mmu_switch_context(uint64_t ttbr0) { (void)ttbr0; }
-void mmu_invalidate_asid(uint8_t asid) { (void)asid; }
+void mmu_invalidate_asid(uint16_t asid) { (void)asid; }
+unsigned mmu_asid_bits(void) { return 8; }
 void mmu_tlb_sync(void) {}
 void mmu_clean_user_code(uint64_t physical) { (void)physical; }
 void mmu_publish_user_code(void) {}

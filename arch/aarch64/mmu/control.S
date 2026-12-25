@@ -49,7 +49,7 @@ mmu_switch_context:
 .global mmu_invalidate_asid
 .type mmu_invalidate_asid, %function
 mmu_invalidate_asid:
-    ubfiz x0, x0, #48, #8
+    ubfiz x0, x0, #48, #16
     dsb ishst
     tlbi aside1is, x0
     dsb ish

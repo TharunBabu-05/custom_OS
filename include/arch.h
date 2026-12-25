@@ -102,7 +102,7 @@ struct arch_fault {
 /* Out-of-line operations. scripts/check-arch-interface.py reads the names
  * between the marks; each one is declared in the header named beside it.
  * arch-interface: begin
- *   Address space and TLB (mmu.h): mmu_switch_context mmu_invalidate_asid
+ *   Address space and TLB (mmu.h): mmu_switch_context mmu_invalidate_asid mmu_asid_bits
  *     mmu_tlb_sync mmu_clean_user_code mmu_publish_user_code mmu_user_page
  *     mmu_dma_buffer mmu_dma_compatible mmu_enabled mmu_kernel_return_pstate
  *   User page tables (user_mmu.h): user_mmu_build user_mmu_release

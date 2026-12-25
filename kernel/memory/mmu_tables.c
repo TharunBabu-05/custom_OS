@@ -281,8 +281,11 @@ bool mmu_cpu_config(uint64_t mmfr0, uint64_t end, uint64_t *tcr)
     }
     if (pa > 5) { pa = 5; }
     if (end > (1ULL << bits[pa])) { return false; }
-    /* Use 8-bit ASIDs from TTBR0 even on CPUs that support 16 bits. */
     *tcr = 25ULL | (3ULL << 12) | (25ULL << 16) | (1ULL << 23) | (2ULL << 30) | ((uint64_t)pa << 32);
+#ifdef OUROS_ASID16
+    /* TCR_EL1.AS: 16-bit ASIDs from TTBR0 where ID_AA64MMFR0 reports them. */
+    if (asid_bits == 2) { *tcr |= 1ULL << 36; }
+#endif
     return true;
 }
 bool mmu_fault_matches(const struct mmu_fault_expect *e, uint64_t esr, uintptr_t pc, uintptr_t far)
