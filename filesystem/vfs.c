@@ -1536,11 +1536,13 @@ static unsigned whiteout_slot(const char *path, bool allocate)
     return allocate ? empty : RAMFS_NODES;
 }
 
+static enum fs_result vfs_fat_lookup(struct fat32_volume *volume, const char *path, struct fat32_entry *entry);
+
 static enum fs_result union_lower(const char *path, struct fat32_entry *entry)
 {
     const char *suffix = union_path(path);
     if (whiteout_slot(path, false) != RAMFS_NODES) { return FS_NOT_FOUND; }
-    return fat32_lookup(&boot, *suffix ? suffix : "/", entry);
+    return vfs_fat_lookup(&boot, *suffix ? suffix : "/", entry);
 }
 
 static enum fs_result union_metadata(const char *path, struct fs_metadata *info)
@@ -1773,6 +1775,78 @@ void vfs_boot_info(void)
     console_u64(cache.peak_dirty_pages);
     console_write("\n");
 }
+/* Name cache (task 552): positive and negative FAT32 lookups with their
+ * directory entries, keyed by volume and path within it, and valid while the
+ * volume's namespace generation is unchanged (every directory-entry write
+ * raises it). Direct-mapped by a hash of the path. */
+enum { NAME_CACHE_SLOTS = 64 };
+static struct name_cache_entry {
+    const struct fat32_volume *volume;
+    uint64_t generation;
+    uint32_t hash;
+    enum fs_result result;
+    struct fat32_entry entry;
+    char path[RAMFS_PATH_MAX];
+} name_cache[NAME_CACHE_SLOTS];
+static bool name_cache_enabled = true;
+static uint64_t name_cache_hits, name_cache_misses;
+
+static uint32_t name_hash(const char *path)
+{
+    uint32_t hash = 2166136261u;
+    while (*path) { hash = (hash ^ (unsigned char)*path++) * 16777619u; }
+    return hash;
+}
+
+static bool same_path(const char *a, const char *b)
+{
+    while (*a && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+static enum fs_result vfs_fat_lookup(struct fat32_volume *volume, const char *path, struct fat32_entry *entry)
+{
+    uint32_t hash = name_hash(path) ^ (uint32_t)(uintptr_t)volume;
+    struct name_cache_entry *e = &name_cache[hash % NAME_CACHE_SLOTS];
+    if (name_cache_enabled && e->volume == volume && e->generation == volume->generation && e->hash == hash &&
+        same_path(e->path, path)) {
+        ++name_cache_hits;
+        if (e->result == FS_OK) { *entry = e->entry; }
+        return e->result;
+    }
+    ++name_cache_misses;
+    uint64_t generation = volume->generation;
+    enum fs_result r = fat32_lookup(volume, path, entry);
+    size_t length = 0;
+    while (path[length] && length < RAMFS_PATH_MAX) { ++length; }
+    if (name_cache_enabled && (r == FS_OK || r == FS_NOT_FOUND) && length < RAMFS_PATH_MAX &&
+        generation == volume->generation) {
+        e->volume = volume;
+        e->generation = generation;
+        e->hash = hash;
+        e->result = r;
+        if (r == FS_OK) { e->entry = *entry; }
+        memcpy(e->path, path, length + 1);
+    }
+    return r;
+}
+
+void vfs_name_cache_set(bool enabled)
+{
+    name_cache_enabled = enabled;
+    for (unsigned i = 0; i < NAME_CACHE_SLOTS; ++i) { name_cache[i].volume = NULL; }
+}
+
+void vfs_name_cache_stats(bool *enabled, uint64_t *hits, uint64_t *misses)
+{
+    *enabled = name_cache_enabled;
+    *hits = name_cache_hits;
+    *misses = name_cache_misses;
+}
+
 static enum fs_result stat_path(const char *path, bool *directory)
 {
     if (security_locked(path) || (unprivileged() && !package_edit && package_meta(path)) ||
@@ -1806,7 +1880,7 @@ static enum fs_result stat_path(const char *path, bool *directory)
     const char *relative = fat_path(path, &volume);
     if (relative && volume->ready) {
         struct fat32_entry entry;
-        enum fs_result r = fat32_lookup(volume, relative, &entry);
+        enum fs_result r = vfs_fat_lookup(volume, relative, &entry);
         if (r == FS_OK) { *directory = entry.directory; }
         return r;
     }
@@ -1899,7 +1973,7 @@ static enum fs_result resolve(
         const char *fat = fat_path(absolute, &volume);
         if (!parent && fat && volume->ready && fat[1]) {
             struct fat32_entry entry;
-            r = fat32_lookup(volume, fat, &entry);
+            r = vfs_fat_lookup(volume, fat, &entry);
             if (r == FS_OK) {
                 n -= len;
                 size_t canonical = 0;
@@ -1914,7 +1988,7 @@ static enum fs_result resolve(
             const char *suffix = union_path(absolute);
             if (!parent && suffix && *suffix && (r == FS_OK || r == FS_NOT_FOUND)) {
                 struct fat32_entry lower;
-                if (fat32_lookup(&boot, suffix, &lower) == FS_OK) {
+                if (vfs_fat_lookup(&boot, suffix, &lower) == FS_OK) {
                     size_t canonical = 0;
                     while (lower.name[canonical]) { ++canonical; }
                     const char *name_on_disk = lower.name;
@@ -2259,7 +2333,7 @@ enum fs_result vfs_read(const char *absolute, uint32_t offset, void *buffer, siz
     const char *path = fat_path(absolute, &volume);
     if (path && volume->ready) {
         struct fat32_entry entry;
-        enum fs_result r = fat32_lookup(volume, path, &entry);
+        enum fs_result r = vfs_fat_lookup(volume, path, &entry);
         if (r != FS_OK) { return r; }
         if (entry.size > VFS_BOOT_FILE_MAX) { return FS_FILE_TOO_LARGE; }
         return fat32_read(volume, &entry, offset, buffer, capacity, count);
@@ -2533,7 +2607,7 @@ static enum fs_result touch(const char *path)
     const char *fat = fat_path(path, &volume);
     if (fat) {
         struct fat32_entry entry;
-        r = fat32_lookup(volume, fat, &entry);
+        r = vfs_fat_lookup(volume, fat, &entry);
         if (r == FS_OK) { return entry.directory ? FS_IS_DIR : FS_OK; }
         return r == FS_NOT_FOUND ? fat32_replace(volume, fat, 0, 0, NULL, 0, false) : r;
     }
@@ -2796,6 +2870,16 @@ enum fs_result vfs_file_bytes(const char *path, uint64_t *bytes)
     enum fs_result r = stat_path(path, &directory);
     if (r != FS_OK) { return r; }
     if (directory) { return FS_IS_DIR; }
+    /* A FAT32 file's size is in its directory entry, which the name cache
+     * holds (task 552); listing the directory would scan it again. */
+    struct fat32_volume *volume;
+    const char *relative = union_path(path) ? NULL : fat_path(path, &volume);
+    if (relative && volume->ready) {
+        struct fat32_entry entry;
+        r = vfs_fat_lookup(volume, relative, &entry);
+        if (r == FS_OK && !entry.directory) { *bytes = entry.size; }
+        return r != FS_OK ? r : entry.directory ? FS_IS_DIR : FS_OK;
+    }
     struct file_size size = {0};
     r = vfs_list(path, size_entry, &size);
     if (r != FS_OK) { return r; }

@@ -136,6 +136,26 @@ bool file_command(const char *line)
     const char *p = line;
     char verb[16];
     if (!word(&p, verb, sizeof(verb))) { return false; }
+    if (same(verb, "vfscache")) {
+        char mode[8] = {0};
+        bool given = word(&p, mode, sizeof(mode));
+        if (!end(p) || (given && !same(mode, "on") && !same(mode, "off"))) {
+            console_write("Usage: vfscache [on|off]\n");
+            return true;
+        }
+        if (given) { vfs_name_cache_set(same(mode, "on")); }
+        bool enabled;
+        uint64_t hits, misses;
+        vfs_name_cache_stats(&enabled, &hits, &misses);
+        console_write("VFS name cache enabled=");
+        console_write(enabled ? "yes" : "no");
+        console_write(" hits=");
+        console_u64(hits);
+        console_write(" misses=");
+        console_u64(misses);
+        console_write("\n");
+        return true;
+    }
     if (same(verb, "fileinfo") || same(verb, "filetest")) {
         if (!end(p)) {
             console_write("Usage: fileinfo | filetest\n");

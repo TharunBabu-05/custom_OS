@@ -1,8 +1,13 @@
 #ifndef OS_VFS_H
 #define OS_VFS_H
+#include <stdbool.h>
+#include <stdint.h>
 void vfs_identity(unsigned uid, unsigned gid);
 /* Supplementary groups for the identity just set (task 549). */
 void vfs_identity_groups(const unsigned *groups, unsigned count);
+/* VFS name cache for FAT32 lookups (task 552); off flushes it. */
+void vfs_name_cache_set(bool enabled);
+void vfs_name_cache_stats(bool *enabled, uint64_t *hits, uint64_t *misses);
 #include "fat32.h"
 #include "persist.h"
 #include "data_extents.h"

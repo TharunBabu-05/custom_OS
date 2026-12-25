@@ -9,6 +9,9 @@ struct fat32_volume {
     unsigned spc, fats;
     uint32_t next_free, fsinfo, backup;
     bool ready, writable, failed;
+    /* Rises on mount and on every directory-entry write, so a cached name
+     * lookup is valid while it is unchanged (VFS name cache, task 552). */
+    uint64_t generation;
 };
 enum { FAT32_NAME_MAX = 255 };
 struct fat32_entry {

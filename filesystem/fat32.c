@@ -129,10 +129,13 @@ static void select_esp(const struct disk_partition *part, void *context)
     ++selector->count;
 }
 
+/* One counter for all volumes: a remounted volume never reuses a value. */
+static uint64_t namespace_generation;
+
 enum fs_result fat32_mount_id(struct fat32_volume *v, const struct block_device *device, const struct partition_id *id)
 {
     if (!v || !device || !id) { return FS_BAD_ARGUMENT; }
-    *v = (struct fat32_volume){0};
+    *v = (struct fat32_volume){.generation = ++namespace_generation};
     struct disk_partition part;
     size_t index;
     enum partition_result r = partition_find(&device, 1, id, &index, &part);
@@ -976,6 +979,7 @@ static enum fs_result directory_sector(struct fat32_volume *v, uint32_t cluster,
 }
 static enum fs_result put_slot(struct fat32_volume *v, uint32_t parent, uint32_t slot, const unsigned char *entry)
 {
+    v->generation = ++namespace_generation;
     uint32_t lba;
     enum fs_result r = directory_sector(v, parent, slot, &lba);
     if (r != FS_OK) { return r; }

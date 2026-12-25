@@ -532,6 +532,18 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   measures 1,000,000 us of CPU for 1,000,001 us of wall time. Still open:
   process groups and sessions with a controlling terminal, a process-count
   limit on groups, and showing the limits in `ps` and `top`.
+- **552 (2026-12-25): name cache for FAT32 implemented; verification pending
+  in CI.** The VFS caches FAT32 lookups (positive and negative, with the
+  directory entry), keyed by volume and path. An entry stays valid while
+  the volume's namespace generation is unchanged; every directory-entry
+  write and every mount raises it. All VFS FAT32 lookups go through the
+  cache, and a FAT32 file's size now comes from its cached entry instead of
+  a directory listing. `vfscache [on|off]` reports hits and misses.
+  `scripts/test-name-cache-qemu.py`: 2,000 stats of a `/boot` file ran
+  20.9× faster above the system call floor, a missing file 21.7×. Still
+  open: caching RAMFS, data-extent and v7 lookups, reference-counted
+  inodes, mounting any filesystem on any directory, symlinks with a depth
+  limit, unmount refusing a busy mount, and the rename/unlink stress.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

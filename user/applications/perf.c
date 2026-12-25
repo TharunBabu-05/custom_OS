@@ -745,6 +745,28 @@ static bool timer_bench(const char *text)
     return true;
 }
 
+/* perf lookup COUNT PATH: stat PATH COUNT times (VFS name cache, task 552). */
+static bool lookup_bench(const char *count_text, const char *path)
+{
+    unsigned count = 0;
+    for (const char *p = count_text; *p; ++p) {
+        if (*p < '0' || *p > '9' || count > 100000) { return false; }
+        count = count * 10 + (unsigned)(*p - '0');
+    }
+    if (!count || count > 100000) { return false; }
+    struct uos_entry entry;
+    uint64_t start = (uint64_t)uos_time_us();
+    /* A missing path measures negative lookups, so its error counts too.
+     * PATH "-" stats the empty path, which fails before any VFS work: the
+     * system call floor to subtract. */
+    bool floor = path[0] == '-' && !path[1];
+    for (unsigned i = 0; i < count; ++i) {
+        int64_t found = uos_stat(floor ? "" : path, &entry);
+        if (found && found != UOS_ENOENT && found != UOS_ERROR) { return false; }
+    }
+    return result(floor ? "lookup-floor" : "lookup", count, start);
+}
+
 /* perf churn: map, touch and unmap 4 MiB of anonymous memory until
  * cancelled; the memory load for "perf timer COUNT load" (task 546). */
 static bool churn(void)
@@ -1027,6 +1049,9 @@ int app_main(void)
     } else if (argc == 4 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "timer") &&
                uos_arg(2, first, sizeof(first)) > 0 && uos_arg(3, third, sizeof(third)) > 0 && !strcmp(third, "load")) {
         ok = timer_under_load(first);
+    } else if (argc == 4 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "lookup") &&
+               uos_arg(2, third, sizeof(third)) > 0 && uos_arg(3, first, sizeof(first)) > 0) {
+        ok = lookup_bench(third, first);
     } else if (argc == 2 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "churn")) {
         ok = churn();
     } else if (argc == 2 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "io-drain")) {
