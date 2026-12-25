@@ -204,29 +204,51 @@ enum fs_result fat32_mount_boot_slot(struct fat32_volume *v, const struct block_
 { return mount_fat(v, device, false, partition); }
 enum fs_result fat32_mount_exchange(struct fat32_volume *v, const struct block_device *device)
 { return mount_fat(v, device, true, 0); }
-static enum fs_result fat_value(struct fat32_volume *v, uint32_t current, uint32_t *next)
+/* One FAT sector, loaded and compared with its copy once. Following a chain
+ * through it costs one load per 128 clusters. lba 0 means empty. */
+struct fat_window {
+    uint32_t lba;
+    unsigned char data[512];
+};
+static enum fs_result window_value(struct fat32_volume *v, struct fat_window *w, uint32_t current, uint32_t *next)
 {
     if (!valid_cluster(v, current)) { return FS_CORRUPT; }
-    unsigned char data[512], other[512];
     uint32_t lba = v->fat_lba + current / 128;
-    enum fs_result r = sector(v, lba, data);
-    if (r != FS_OK) { return r; }
-    if (v->fats == 2) {
-        r = sector(v, lba + v->fat_sectors, other);
+    if (w->lba != lba) {
+        w->lba = 0;
+        enum fs_result r = sector(v, lba, w->data);
         if (r != FS_OK) { return r; }
-        for (unsigned i = 0; i < 512; ++i) {
-            if (data[i] != other[i]) { return FS_CORRUPT; }
+        if (v->fats == 2) {
+            unsigned char other[512];
+            r = sector(v, lba + v->fat_sectors, other);
+            if (r != FS_OK) { return r; }
+            for (unsigned i = 0; i < 512; ++i) {
+                if (w->data[i] != other[i]) { return FS_CORRUPT; }
+            }
         }
+        w->lba = lba;
     }
-    *next = u32(data + (current % 128) * 4) & 0x0fffffff;
+    *next = u32(w->data + (current % 128) * 4) & 0x0fffffff;
     return FS_OK;
 }
-static enum fs_result next_cluster(struct fat32_volume *v, uint32_t current, uint32_t *next)
+static enum fs_result window_next(struct fat32_volume *v, struct fat_window *w, uint32_t current, uint32_t *next)
 {
-    enum fs_result r = fat_value(v, current, next);
+    enum fs_result r = window_value(v, w, current, next);
     if (r != FS_OK) { return r; }
     if (*next >= 0x0ffffff8) { return FS_OK; }
     return valid_cluster(v, *next) ? FS_OK : FS_CORRUPT;
+}
+static enum fs_result fat_value(struct fat32_volume *v, uint32_t current, uint32_t *next)
+{
+    struct fat_window w;
+    w.lba = 0;
+    return window_value(v, &w, current, next);
+}
+static enum fs_result next_cluster(struct fat32_volume *v, uint32_t current, uint32_t *next)
+{
+    struct fat_window w;
+    w.lba = 0;
+    return window_next(v, &w, current, next);
 }
 static bool equal_case(const char *a, const char *b)
 {
@@ -501,6 +523,7 @@ fat32_extent_read_window(const struct fat32_extent *extent, uint32_t offset, uns
 }
 enum fs_result fat32_extent_read(const struct fat32_extent *extent, uint32_t offset, unsigned char *bytes)
 { return fat32_extent_read_window(extent, offset, bytes, 1); }
+enum { CHAIN_CLUSTERS = 32768 };
 enum fs_result fat32_plan_open(struct fat32_volume *v, const char *path, struct fat32_read_plan *plan)
 {
     if (!plan) { return FS_BAD_ARGUMENT; }
@@ -509,42 +532,66 @@ enum fs_result fat32_plan_open(struct fat32_volume *v, const char *path, struct 
     struct fat32_entry entry;
     enum fs_result r = fat32_lookup(v, path, &entry);
     if (r != FS_OK) { return r; }
-    if (entry.size > FAT32_PLAN_SECTORS * 512u) { return FS_FILE_TOO_LARGE; }
-    uint32_t chain[FAT32_PLAN_SECTORS];
-    unsigned count;
-    r = index_chain(v, &entry, chain, FAT32_PLAN_SECTORS, &count);
-    if (r != FS_OK) { return r; }
-    unsigned sectors = (entry.size + 511) / 512;
-    if (sectors > count * v->spc) { return FS_CORRUPT; }
-    for (unsigned i = 0; i < sectors; ++i) {
-        plan->lba[i] = v->data_lba + (chain[i / v->spc] - 2) * v->spc + i % v->spc;
-    }
+    if (entry.directory) { return FS_IS_DIR; }
+    uint32_t cluster_bytes = v->spc * 512, cluster = entry.cluster, expected = 0;
+    uint64_t needed = ((uint64_t)entry.size + cluster_bytes - 1) / cluster_bytes;
+    if (needed > CHAIN_CLUSTERS || needed > v->clusters) { return FS_FILE_TOO_LARGE; }
+    struct fat_window window;
+    window.lba = 0;
     plan->bytes = entry.size;
+    plan->runs = 0;
+    /* A chain that ends right after the clusters its size needs has no loop. */
+    for (uint32_t i = 0; i < needed; ++i) {
+        uint32_t next;
+        r = window_next(v, &window, cluster, &next);
+        if (r != FS_OK) { return r; }
+        if ((i + 1 == needed) != (next >= 0x0ffffff8)) { return FS_CORRUPT; }
+        if (cluster != expected) {
+            if (plan->runs == FAT32_PLAN_RUNS) { return FS_FILE_TOO_LARGE; }
+            plan->run[plan->runs].sector = i * v->spc;
+            plan->run[plan->runs++].lba = v->data_lba + (cluster - 2) * v->spc;
+        }
+        expected = cluster + 1;
+        cluster = next;
+    }
     plan->volume = v;
     return FS_OK;
+}
+/* Where a sector of the file is, and how many follow it on the disk. */
+static unsigned plan_locate(const struct fat32_read_plan *plan, uint32_t sector_index, uint32_t *lba)
+{
+    unsigned low = 0, high = plan->runs;
+    while (high - low > 1) {
+        unsigned middle = (low + high) / 2;
+        if (plan->run[middle].sector <= sector_index) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    uint32_t end = low + 1 < plan->runs ? plan->run[low + 1].sector : (plan->bytes - 1) / 512 + 1;
+    *lba = plan->run[low].lba + (sector_index - plan->run[low].sector);
+    return end - sector_index;
 }
 enum fs_result fat32_plan_read(
     const struct fat32_read_plan *plan, uint32_t offset, void *buffer, size_t capacity, size_t *count, bool cache_only)
 {
     if (!count || (!buffer && capacity)) { return FS_BAD_ARGUMENT; }
     *count = 0;
-    if (!plan || !plan->volume || !plan->volume->ready || plan->bytes > FAT32_PLAN_SECTORS * 512u) {
-        return FS_NOT_READY;
-    }
+    if (!plan || !plan->volume || !plan->volume->ready || plan->runs > FAT32_PLAN_RUNS) { return FS_NOT_READY; }
     if (offset >= plan->bytes || !capacity) { return FS_OK; }
     if (capacity > plan->bytes - offset) { capacity = plan->bytes - offset; }
     unsigned char *out = buffer;
     size_t copied = 0;
     while (copied < capacity) {
         unsigned char sector_bytes[512];
-        unsigned index = offset / 512, within = offset % 512;
-        uint32_t lba = plan->lba[index];
+        unsigned within = offset % 512;
+        uint32_t lba, span = plan_locate(plan, offset / 512, &lba);
         if (cache_only) {
             if (!block_cache_peek(&plan->volume->device, lba, sector_bytes)) { return FS_NOT_READY; }
         } else {
-            unsigned span = 1, want = read_window(capacity - copied, offset);
-            while (span < want && plan->lba[index + span] == lba + span) { ++span; }
-            enum fs_result r = sector_window(plan->volume, lba, sector_bytes, span);
+            unsigned want = read_window(capacity - copied, offset);
+            enum fs_result r = sector_window(plan->volume, lba, sector_bytes, span < want ? span : want);
             if (r != FS_OK) { return r; }
         }
         size_t chunk = 512 - within;
@@ -597,12 +644,13 @@ enum fs_result fat32_read(
     if (capacity > e->size - offset) { capacity = e->size - offset; }
     uint32_t cluster = e->cluster, cluster_bytes = v->spc * 512, skip = offset / cluster_bytes;
     uint64_t needed = ((uint64_t)e->size + cluster_bytes - 1) / cluster_bytes;
-    enum { STREAM_CLUSTERS = 32768 };
-    if (needed > STREAM_CLUSTERS || needed > v->clusters) { return FS_FILE_TOO_LARGE; }
+    if (needed > CHAIN_CLUSTERS || needed > v->clusters) { return FS_FILE_TOO_LARGE; }
+    struct fat_window window;
+    window.lba = 0;
     uint32_t check = cluster;
     for (uint64_t i = 0; i < needed; ++i) {
         uint32_t next;
-        enum fs_result r = next_cluster(v, check, &next);
+        enum fs_result r = window_next(v, &window, check, &next);
         if (r != FS_OK) { return r; }
         if (i + 1 == needed) {
             if (next < 0x0ffffff8) { return FS_CORRUPT; }
@@ -612,10 +660,10 @@ enum fs_result fat32_read(
         }
     }
     /* Bound random-offset traversal; streamed commands also cap total bytes. */
-    if (skip >= STREAM_CLUSTERS) { return FS_FILE_TOO_LARGE; }
+    if (skip >= CHAIN_CLUSTERS) { return FS_FILE_TOO_LARGE; }
     for (uint32_t i = 0; i < skip; ++i) {
         uint32_t next;
-        enum fs_result r = next_cluster(v, cluster, &next);
+        enum fs_result r = window_next(v, &window, cluster, &next);
         if (r != FS_OK) { return r; }
         if (next >= 0x0ffffff8) { return FS_CORRUPT; }
         cluster = next;
@@ -651,7 +699,7 @@ enum fs_result fat32_read(
             uint32_t next;
             r = next_cluster(v, cluster, &next);
             if (r != FS_OK) { return r; }
-            if (next >= 0x0ffffff8 || ++chain >= STREAM_CLUSTERS) { return FS_CORRUPT; }
+            if (next >= 0x0ffffff8 || ++chain >= CHAIN_CLUSTERS) { return FS_CORRUPT; }
             cluster = next;
             within = 0;
         }

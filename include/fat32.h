@@ -29,10 +29,15 @@ struct fat32_file {
     unsigned clusters;
     bool ready;
 };
-enum { FAT32_PLAN_SECTORS = 128 };
+/* Read index of an open file: runs of adjacent clusters, checked once. Files
+ * in more pieces than this are read through the chain instead. */
+enum { FAT32_PLAN_RUNS = 64 };
 struct fat32_read_plan {
     const struct fat32_volume *volume;
-    uint32_t bytes, lba[FAT32_PLAN_SECTORS];
+    uint32_t bytes, runs;
+    struct {
+        uint32_t sector, lba; /* first sector within the file, and on the disk */
+    } run[FAT32_PLAN_RUNS];
 };
 struct fat32_extent {
     const struct fat32_volume *volume;

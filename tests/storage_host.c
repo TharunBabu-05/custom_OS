@@ -17,12 +17,13 @@
 static unsigned char *image;
 static size_t image_size;
 static int64_t fail_lba = -1;
-static uint64_t reads;
+static uint64_t reads, fat_reads, fat_first, fat_end;
 static enum block_result disk_read(void *context, uint64_t lba, unsigned char *sector)
 {
     (void)context;
     assert(lba < image_size / 512);
     ++reads;
+    fat_reads += lba >= fat_first && lba < fat_end;
     if ((int64_t)lba == fail_lba) { return BLOCK_IO; }
     memcpy(sector, image + lba * 512, 512);
     return BLOCK_OK;
@@ -126,6 +127,71 @@ static void entry(unsigned char *p, const char *name, uint32_t cluster, uint32_t
     put16(p + 26, (uint16_t)cluster);
     put32(p + 28, size);
 }
+/* A file far beyond 64 KiB gets a read index of cluster runs. Reads through
+ * it never return to the FAT; reads without it load each FAT sector once. */
+static void large_file_tests(struct fat32_volume *v)
+{
+    static struct fat32_file file;
+    struct fat32_read_plan plan;
+    struct fat32_entry e;
+    unsigned char data[4096], expected[4096];
+    size_t n, count;
+    assert(fat32_lookup(v, "/OUROS.IMG", &e) == FS_OK && e.size > 1024 * 1024);
+    assert(fat32_open(v, "/OUROS.IMG", &file) == FS_OK);
+    fat_first = v->fat_lba;
+    fat_end = v->data_lba;
+    v->device.cached = true;
+    assert(fat32_plan_open(v, "/OUROS.IMG", &plan) == FS_OK && plan.bytes == e.size && plan.runs >= 1);
+    fat_reads = 0;
+    for (uint32_t offset = 0; offset < e.size; offset += (uint32_t)n) {
+        assert(fat32_plan_read(&plan, offset, data, sizeof(data), &n, false) == FS_OK && n);
+        assert(fat32_file_read(&file, offset, expected, n, &count) == FS_OK && count == n);
+        assert(!memcmp(data, expected, n));
+    }
+    assert(!fat_reads);
+    assert(fat32_plan_read(&plan, e.size, data, 1, &n, false) == FS_OK && !n);
+    v->device.cached = false;
+    block_cache_reset();
+    fat_reads = 0;
+    uint32_t offset = e.size - 100, fat_sectors = file.clusters / 128 + 2;
+    assert(fat32_read(v, &e, offset, data, 100, &n) == FS_OK && n == 100);
+    assert(fat32_file_read(&file, offset, expected, 100, &count) == FS_OK && !memcmp(data, expected, 100));
+    assert(fat_reads <= 2ULL * 2 * fat_sectors);
+}
+/* Every second cluster: as many runs as clusters. */
+static void fragmented_file_tests(struct fat32_volume *v, unsigned char *directory_entry, uint32_t first)
+{
+    struct fat32_read_plan plan;
+    unsigned char data[600];
+    size_t n;
+    for (unsigned i = 0; i <= FAT32_PLAN_RUNS; ++i) {
+        assert(get32(image + v->fat_lba * 512ULL + (first + i * 2) * 4) == 0);
+        fat_set(v, first + i * 2, i == FAT32_PLAN_RUNS ? 0x0fffffff : first + i * 2 + 2);
+        memset(image + (v->data_lba + (uint64_t)(first + i * 2 - 2)) * 512, (int)(i + 1), 512);
+    }
+    unsigned char saved[64];
+    memcpy(saved, directory_entry, sizeof(saved));
+    entry(directory_entry, "PIECES  BIN", first, (FAT32_PLAN_RUNS + 1) * 512, false);
+    directory_entry[32] = 0;
+    v->device.cached = true;
+    assert(fat32_plan_open(v, "/testdir/pieces.bin", &plan) == FS_FILE_TOO_LARGE && !plan.volume);
+    fat_set(v, first + (FAT32_PLAN_RUNS - 1) * 2, 0x0fffffff);
+    entry(directory_entry, "PIECES  BIN", first, FAT32_PLAN_RUNS * 512, false);
+    block_cache_reset();
+    assert(fat32_plan_open(v, "/testdir/pieces.bin", &plan) == FS_OK && plan.runs == FAT32_PLAN_RUNS);
+    for (unsigned i = 0; i + 1 < FAT32_PLAN_RUNS; ++i) {
+        assert(fat32_plan_read(&plan, i * 512 + 256, data, 512, &n, false) == FS_OK && n == 512);
+        assert(data[0] == i + 1 && data[255] == i + 1 && data[256] == i + 2 && data[511] == i + 2);
+    }
+    /* A loop never reaches the end mark after the clusters the size needs. */
+    fat_set(v, first + (FAT32_PLAN_RUNS - 1) * 2, first);
+    block_cache_reset();
+    assert(fat32_plan_open(v, "/testdir/pieces.bin", &plan) == FS_CORRUPT && !plan.volume);
+    v->device.cached = false;
+    memcpy(directory_entry, saved, sizeof(saved));
+    for (unsigned i = 0; i <= FAT32_PLAN_RUNS; ++i) { fat_set(v, first + i * 2, 0); }
+    block_cache_reset();
+}
 static void fat_tests(void)
 {
     struct fat32_volume v;
@@ -204,7 +270,7 @@ static void fat_tests(void)
     v.device.cached = true;
     struct fat32_read_plan plan;
     assert(fat32_plan_open(&v, "/testdir/frag.txt", &plan) == FS_OK);
-    assert(plan.bytes == 700 && plan.lba[1] == plan.lba[0] + 2);
+    assert(plan.bytes == 700 && plan.runs == 2 && plan.run[1].sector == 1 && plan.run[1].lba == plan.run[0].lba + 2);
     assert(fat32_plan_read(&plan, 500, data, 12, &n, false) == FS_OK && n == 12);
     indexed_before = reads;
     assert(fat32_plan_read(&plan, 500, data, 40, &n, true) == FS_NOT_READY && !n && reads == indexed_before);
@@ -214,6 +280,8 @@ static void fat_tests(void)
     for (unsigned i = 0; i < 40; ++i) { assert(data[i] == (i < 12 ? 'A' : 'B')); }
     v.device.cached = false;
     block_cache_reset();
+    large_file_tests(&v);
+    fragmented_file_tests(&v, directory + 32, 200100);
     fat_set(&v, c1, c1);
     assert(fat32_read(&v, &e, 0, data, 700, &n) == FS_CORRUPT);
     assert(fat32_open(&v, "/testdir/frag.txt", &opened) == FS_CORRUPT && !opened.ready);
