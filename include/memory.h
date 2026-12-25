@@ -135,9 +135,13 @@ typedef unsigned (*page_shrinker)(unsigned pages);
 page_shrinker page_reclaim_register(page_shrinker);
 struct page_reclaim_stats {
     uint64_t min, low, high, lowest_free, free;
-    uint64_t direct_runs, direct_pages, background_runs, background_pages, direct_failures;
+    uint64_t direct_runs, direct_pages, background_runs, background_pages, direct_failures, user_refusals;
 };
 struct page_reclaim_stats page_reclaim_stats(void);
+/* A page for user memory: like page_alloc(), but the general zone's last
+ * min-watermark pages stay with the kernel, so swapping user pages out
+ * (which needs kernel memory) can always make progress (task 535). */
+bool page_alloc_user(uint64_t *physical);
 void page_reclaim_service(void);
 bool page_reclaim_wanted(void);
 bool page_frame_info(uint64_t physical, struct page_frame_info *out);

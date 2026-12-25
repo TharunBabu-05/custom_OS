@@ -655,6 +655,17 @@ static bool reclaim_after_failure(unsigned *round)
     return freed != 0;
 }
 
+bool page_alloc_user(uint64_t *physical)
+{
+    if (!physical || !stats.ready) { return false; }
+    direct_reclaim(1);
+    if (reclaim.min && general_free <= reclaim.min) {
+        ++reclaim.user_refusals;
+        return false;
+    }
+    return page_alloc(physical);
+}
+
 static bool page_alloc_once(uint64_t *physical);
 bool page_alloc(uint64_t *physical)
 {

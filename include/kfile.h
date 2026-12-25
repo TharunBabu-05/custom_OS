@@ -11,7 +11,10 @@ enum {
     KFILE_TRUNC = 8,
     KFILE_EXCL = 16,
     KFILE_APPEND = 32,
-    KFILE_CLOEXEC = 64
+    KFILE_CLOEXEC = 64,
+    /* Kernel only: reads bypass the page cache and the worker read window
+     * (swap files, whose pages are read once and rewritten constantly). */
+    KFILE_DIRECT = 128
 };
 enum kfile_whence { KFILE_SET, KFILE_CUR, KFILE_END };
 struct kfile_status {

@@ -204,6 +204,7 @@
         'arch/aarch64/mmu/heap_vm.c'
         'kernel/process/user_vm.c'
         'kernel/memory/page_swap.c'
+        'lib/aes_gcm.c'
         'drivers/storage/storage_crypt.c'
         'kernel/memory/hardening.c'
     )

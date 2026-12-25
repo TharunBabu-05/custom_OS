@@ -422,7 +422,8 @@ kfile_open_in(uint64_t owner, const char *root, const char *cwd, const char *pat
     if (handle) { *handle = 0; }
     if (!owner || !cwd || !path || !handle || !(flags & (KFILE_READ | KFILE_WRITE)) ||
         (flags &
-         ~(KFILE_READ | KFILE_WRITE | KFILE_CREATE | KFILE_TRUNC | KFILE_EXCL | KFILE_APPEND | KFILE_CLOEXEC)) ||
+         ~(KFILE_READ | KFILE_WRITE | KFILE_CREATE | KFILE_TRUNC | KFILE_EXCL | KFILE_APPEND | KFILE_CLOEXEC |
+           KFILE_DIRECT)) ||
         ((flags & (KFILE_CREATE | KFILE_TRUNC | KFILE_APPEND)) && !(flags & KFILE_WRITE)) ||
         ((flags & KFILE_EXCL) && !(flags & KFILE_CREATE))) {
         return FS_BAD_ARGUMENT;
@@ -552,7 +553,7 @@ kfile_open_in(uint64_t owner, const char *root, const char *cwd, const char *pat
     f->snapshot = snapshot;
     f->kind = virtual_node.kind;
     if (!ops && !(flags & KFILE_WRITE) && vfs_slice_ramfs(absolute, false)) { f->ram_inode = ramfs_pin_read(absolute); }
-    f->flags = flags & (KFILE_READ | KFILE_WRITE | KFILE_APPEND);
+    f->flags = flags & (KFILE_READ | KFILE_WRITE | KFILE_APPEND | KFILE_DIRECT);
     size_t n = 0;
     do {
         f->path[n] = absolute[n];
@@ -772,7 +773,8 @@ read_at(uint64_t owner, uint64_t handle, void *buffer, size_t capacity, uint64_t
     struct description *mapped = resident_page ? mapping_file(f) : NULL;
     operating = true;
     index_boot_file(f);
-    if (!mapped && n <= PAGE_SIZE) { warm_checked_page(f, offset, n); }
+    bool direct = (f->flags & KFILE_DIRECT) != 0;
+    if (!mapped && !direct && n <= PAGE_SIZE) { warm_checked_page(f, offset, n); }
     enum fs_result r = FS_OK;
     while (actual < n) {
         uint64_t at = offset + actual, base = at & ~(PAGE_SIZE - 1);
@@ -792,7 +794,7 @@ read_at(uint64_t owner, uint64_t handle, void *buffer, size_t capacity, uint64_t
             } else if (f->plan) {
                 r = read_boot_cached(f, at, out, part, &got);
             } else if (f->v7_inode) {
-                if (page_cache_read(f->v7_inode, f->length, at, out, part)) {
+                if (!direct && page_cache_read(f->v7_inode, f->length, at, out, part)) {
                     got = part;
                 } else {
                     r = vfs_v7_read_inode(f->v7_inode, (uint32_t)at, out, part, &got);

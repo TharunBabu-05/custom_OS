@@ -189,7 +189,7 @@ try {
             if ($Target -eq 'rpi5' -and $source -eq 'kernel/interrupts/exception.c') {
                 $optimize=@($optimize)+@('-fno-tree-switch-conversion')
             }
-            if ($source -in @('lib/sha256.c','lib/aes.c','lib/crypto_ce.c','arch/aarch64/crypto/ce.S')) {
+            if ($source -in @('lib/sha256.c','lib/aes.c','lib/aes_gcm.c','lib/crypto_ce.c','arch/aarch64/crypto/ce.S')) {
                 $optimize=@($optimize)+@('-DOUROS_CRYPTO_ACCEL','-DOUROS_KERNEL_CRYPTO')
             }
             if ($source -eq 'kernel/process/elf_app.c') { $optimize=@($optimize)+$keyFlags }

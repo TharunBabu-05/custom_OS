@@ -397,7 +397,8 @@ bool page_monitor_command(const char *line)
             "direct_pages",
             "background_runs",
             "background_pages",
-            "direct_failures"};
+            "direct_failures",
+            "user_refusals"};
         const uint64_t values[] = {
             reclaim.free,
             reclaim.min,
@@ -408,7 +409,8 @@ bool page_monitor_command(const char *line)
             reclaim.direct_pages,
             reclaim.background_runs,
             reclaim.background_pages,
-            reclaim.direct_failures};
+            reclaim.direct_failures,
+            reclaim.user_refusals};
         console_write("Page reclaim");
         for (unsigned i = 0; i < sizeof(values) / sizeof(*values); ++i) {
             console_write(" ");
