@@ -293,10 +293,33 @@ static bool psci(struct hv_vm *vm, struct hv_context *r, unsigned cpu)
     return true;
 }
 
+/* GICD_CPENDSGIR (0xf10) and GICD_SPENDSGIR (0xf20): one byte per SGI, one
+ * bit per source CPU. A guest clears them before it closes its SGI route. */
+static void guest_sgi_pending(struct hv_vm *vm, unsigned cpu, uint64_t ipa, bool write, uint32_t *value)
+{
+    struct hv_gic *g = cpu_gic(vm, cpu);
+    bool set = (ipa & 0x20) != 0;
+    uint32_t state = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        unsigned id = (unsigned)(ipa & 12u) + i;
+        uint8_t *sources = &vm->sgi_sources[cpu][id], bits = (*value >> (8 * i)) & 3u;
+        if (write && bits) {
+            *sources = set ? *sources | bits : *sources & ~bits;
+            g->pending = *sources ? g->pending | (1ULL << id) : g->pending & ~(1ULL << id);
+        }
+        state |= (uint32_t)*sources << (8 * i);
+    }
+    if (!write) { *value = state; }
+}
+
 static bool
 guest_gic_inner(struct hv_vm *vm, unsigned cpu, uint64_t ipa, bool write, uint32_t *value, uint32_t *sgi_targets)
 {
     struct hv_gic *g = cpu_gic(vm, cpu);
+    if (ipa >= HV_GICD + 0xf10 && ipa < HV_GICD + 0xf30) {
+        guest_sgi_pending(vm, cpu, ipa, write, value);
+        return true;
+    }
     if (ipa == HV_GICD + 0xf00 && write) {
         unsigned filter = (*value >> 24) & 3, targets = (*value >> 16) & 255, id = *value & 15;
         if (filter == 1) { targets = 3u ^ (1u << cpu); }
@@ -450,6 +473,15 @@ emulate(struct hv_vm *vm, struct hv_context *r, unsigned cpu, unsigned peer_work
         if (reg < 31) { r->x[reg] = timer_ticks() - vm->clock_base; }
         r->pc += 4;
         return 0;
+    }
+    /* Guests have only the virtual timer. A CPU that starts still turns the
+     * physical one off (CNTP_CTL_EL0), so ignore that; enabling it faults. */
+    if (ec == 0x18 && (r->esr & UINT64_C(0x1fffc1f)) == UINT64_C(0x32f804)) {
+        unsigned reg = (r->esr >> 5) & 31u;
+        if (reg == 31 || !(r->x[reg] & 1)) {
+            r->pc += 4;
+            return 0;
+        }
     }
     uint64_t ipa = (r->sctlr & 1) ? ((r->hpfar & UINT64_C(0xfffffffff0)) << 8) | (r->far & 4095) : r->far;
     if ((ec == 0x24 || ec == 0x25) && !(r->esr & ((1u << 10) | (1u << 7)))) {

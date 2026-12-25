@@ -186,6 +186,21 @@ void guest_secondary(uint64_t context)
     for (;;) { wait(); }
 }
 
+/* What an OS does around stopping a CPU: turn the physical timer off, which
+ * this machine does not have, and withdraw an SGI that is still pending. */
+static bool cpu_cleanup(void)
+{
+    const uint32_t id = 5, bit = 1u << id, offset = id & ~3u, from_peer = 2u << (8 * (id & 3));
+    __asm__ volatile("msr cntp_ctl_el0,xzr" ::: "memory");
+    write_reg(HV_GICD, 0x180, bit);
+    write_reg(HV_GICD, 0xf20 + offset, from_peer);
+    bool pending = read_reg(HV_GICD, 0xf10 + offset) == from_peer && (read_reg(HV_GICD, 0x200) & bit);
+    write_reg(HV_GICD, 0xf10 + offset, from_peer);
+    bool withdrawn = !read_reg(HV_GICD, 0xf20 + offset) && !(read_reg(HV_GICD, 0x200) & bit);
+    write_reg(HV_GICD, 0x100, bit);
+    return pending && withdrawn;
+}
+
 static bool start_secondary(void)
 {
     secondary_ready = sgi_seen = 0;
@@ -756,7 +771,11 @@ static bool instruction(const char *line, bool disk)
         return true;
     }
     if (same(line, "smp")) {
-        if (start_secondary()) { release_secondary(); }
+        if (!cpu_cleanup()) {
+            text("FAIL: guest CPU cleanup\n");
+        } else if (start_secondary()) {
+            release_secondary();
+        }
         return true;
     }
     if (same(line, "cpulimit")) {

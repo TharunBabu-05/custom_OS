@@ -397,7 +397,13 @@ def nested_run(image, kernel, emulator, nested_kernel):
             guest.check("appshell","OurOS EL0 shell")
             guest.send("run -t 240 /boot/OURVM.ELF kernelcheck /boot/KERNEL.ELF /boot/NESTED.IMG")
             proof = "PASS: OurHV nested EL0 ran HELLO.ELF and read its own /data."
-            guest.wait(proof,250)
+            # A guest that faults ends early. The nested shell prints its own
+            # "child exit=0", so only a failing code ends the wait.
+            deadline, line = time.monotonic()+250, ""
+            while proof not in line:
+                line = guest.wait("",deadline-time.monotonic())
+                if line.startswith("child exit=") and line!="child exit=0":
+                    raise RuntimeError("\n".join(guest.recent))
             if not guest.wait("child exit=",10).endswith("child exit=0"):
                 raise RuntimeError("\n".join(guest.recent))
             print(proof)
