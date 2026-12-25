@@ -1,7 +1,7 @@
 #ifndef OS_SMP_H
 #define OS_SMP_H
 
-#define SMP_WORKER_LIMIT 3
+#define SMP_WORKER_LIMIT 7
 #define SMP_WORKER_SHIFT 8
 #define SMP_WORKER_SIZE (1 << SMP_WORKER_SHIFT)
 

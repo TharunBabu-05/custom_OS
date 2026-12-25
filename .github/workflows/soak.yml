@@ -1,0 +1,103 @@
+name: Weekly SMP soak
+
+# Task 619: a 12-hour soak of scripts/soak-smp-qemu.py on four and on eight
+# CPUs, as three chained four-hour links (a hosted job stops at six hours).
+# Each link boots the kernel and fixture disk that the latest main run of
+# the verification workflow produced, checks the free-memory trend, and
+# uploads its trend report. Any failed link opens an issue with its console
+# log. The last job publishes the combined trend report.
+on:
+  schedule:
+    - cron: '0 2 * * 6'
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes per link (three links)
+        default: '230'
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+concurrency:
+  group: weekly-soak
+  cancel-in-progress: false
+
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    outputs:
+      run_id: ${{ steps.find.outputs.run_id }}
+      sha: ${{ steps.find.outputs.sha }}
+    steps:
+      - name: Find the latest main run with Windows fixtures
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          for run in $(gh api "repos/$REPO/actions/workflows/verify.yml/runs?branch=main&per_page=20" \
+              --jq '.workflow_runs[] | select(.status == "completed") | .id'); do
+            if gh api "repos/$REPO/actions/runs/$run/artifacts" \
+                --jq '.artifacts[] | select(.name == "windows-fixtures" and (.expired | not)) | .id' | grep -q .; then
+              sha=$(gh api "repos/$REPO/actions/runs/$run" --jq .head_sha)
+              echo "run_id=$run" >> "$GITHUB_OUTPUT"
+              echo "sha=$sha" >> "$GITHUB_OUTPUT"
+              echo "Soaking the fixtures of run $run ($sha)."
+              exit 0
+            fi
+          done
+          echo "No recent main run has a windows-fixtures artifact." >&2
+          exit 1
+
+  link1:
+    needs: fixture
+    uses: ./.github/workflows/soak-link.yml
+    with:
+      link: 1
+      run_id: ${{ needs.fixture.outputs.run_id }}
+      sha: ${{ needs.fixture.outputs.sha }}
+      minutes: ${{ inputs.minutes || '230' }}
+  link2:
+    needs: [fixture, link1]
+    uses: ./.github/workflows/soak-link.yml
+    with:
+      link: 2
+      run_id: ${{ needs.fixture.outputs.run_id }}
+      sha: ${{ needs.fixture.outputs.sha }}
+      minutes: ${{ inputs.minutes || '230' }}
+  link3:
+    needs: [fixture, link2]
+    uses: ./.github/workflows/soak-link.yml
+    with:
+      link: 3
+      run_id: ${{ needs.fixture.outputs.run_id }}
+      sha: ${{ needs.fixture.outputs.sha }}
+      minutes: ${{ inputs.minutes || '230' }}
+
+  report:
+    needs: [link1, link2, link3]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: soak-link-*
+          path: reports
+      - name: Publish the combined trend report
+        run: |
+          {
+            echo "# Weekly SMP soak"
+            echo
+            for report in $(find reports -name '*.md' | sort); do
+              echo "## $(basename "$(dirname "$report")")"
+              tail -n +2 "$report"
+              echo
+            done
+          } > soak-report.md
+          cat soak-report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: soak-report
+          path: soak-report.md

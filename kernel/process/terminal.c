@@ -178,7 +178,10 @@ int64_t proc_terminal_control(struct process *p, uint64_t action, uint64_t out)
     }
     if (action == UOS_TERMINAL_CPU_TIME) {
         struct uos_cpu_time sample = {.elapsed = cpu_uptime_ticks(), .online = proc_cpu_online};
-        for (unsigned i = 0; i < RUN_QUEUE_CPUS; ++i) { sample.user[i] = proc_cpu_user_time[i]; }
+        /* The ABI record holds four CPUs; larger guests report the first four. */
+        for (unsigned i = 0; i < RUN_QUEUE_CPUS && i < sizeof(sample.user) / sizeof(sample.user[0]); ++i) {
+            sample.user[i] = proc_cpu_user_time[i];
+        }
         if (!proc_user_range(p, out, sizeof(sample), true)) { return UOS_EFAULT; }
         proc_user_copy(p, out, &sample, sizeof(sample), true);
         return 0;

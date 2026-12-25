@@ -120,7 +120,7 @@ static void exhaustive_affinity(void)
     for (unsigned combination = 0; combination < 65536; ++combination) {
         struct run_queue q = {.online = 15};
         struct run_link links[4] = {0};
-        unsigned masks[4], origins[4], picks[4], stolen;
+        unsigned masks[4], origins[4], picks[RUN_QUEUE_CPUS], stolen;
         for (unsigned task = 0; task < 4; ++task) {
             masks[task] = (combination >> (4 * task)) & 15;
             run_queue_push_policy(&q, &links[task], task, task, masks[task], 0, false, 0);
@@ -182,11 +182,13 @@ int main(void)
 {
     unsigned picks[RUN_QUEUE_CPUS], stolen;
     struct run_link links[TEST_SLOTS] = {0};
-    struct run_queue q = {.online = 0xf};
+    /* Every lane online: each round gives each CPU the next slot. */
+    const unsigned all = (1u << RUN_QUEUE_CPUS) - 1;
+    struct run_queue q = {.online = all};
     for (unsigned i = 0; i < TEST_SLOTS; ++i) { run_queue_push(&q, &links[i], i, RUN_QUEUE_CPUS); }
-    assert(q.ready == TEST_SLOTS);
+    assert(q.ready == TEST_SLOTS && TEST_SLOTS % RUN_QUEUE_CPUS == 0);
     for (unsigned round = 0; round < TEST_SLOTS / RUN_QUEUE_CPUS; ++round) {
-        assert(run_queue_select(&q, picks, &stolen) == 0xf && !stolen);
+        assert(run_queue_select(&q, picks, &stolen) == all && !stolen);
         for (unsigned cpu = 0; cpu < RUN_QUEUE_CPUS; ++cpu) { assert(picks[cpu] == round * RUN_QUEUE_CPUS + cpu); }
     }
     assert(!q.ready && !run_queue_select(&q, picks, &stolen) && !stolen);

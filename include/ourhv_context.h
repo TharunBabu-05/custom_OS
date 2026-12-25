@@ -29,7 +29,7 @@
 #define HV_HPFAR 456
 #define HV_EXIT_KIND 464
 #define HV_CONTEXT_SIZE 472
-#define HV_HOST_CPUS 4
+#define HV_HOST_CPUS 8 /* boot CPU plus SMP_WORKER_LIMIT */
 #define HV_CPU_V2_CONTEXT 0
 #define HV_CPU_HOST_CONTEXT 8
 #define HV_CPU_HOST_CONTROLS 480

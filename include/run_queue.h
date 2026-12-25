@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { RUN_QUEUE_CPUS = 4 };
+enum { RUN_QUEUE_CPUS = 8 };
 struct run_link {
     struct run_link *previous, *next;
     unsigned slot, cpu, affinity, priority, rt;

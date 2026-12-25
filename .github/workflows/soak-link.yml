@@ -1,0 +1,88 @@
+name: SMP soak link
+
+# One four-hour link of the weekly soak (task 619), on four and on eight
+# CPUs. Called by soak.yml with the verification run whose fixtures it boots.
+on:
+  workflow_call:
+    inputs:
+      link:
+        required: true
+        type: number
+      run_id:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
+      minutes:
+        required: true
+        type: string
+
+jobs:
+  soak:
+    runs-on: windows-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        cpus: [4, 8]
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Bootstrap target tools
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-fixtures
+          path: build/fixture-download
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Check the fixtures and prepare a private disk
+        run: |
+          $bundle = 'build/fixture-download/fixtures.tar'
+          if ((Get-FileHash $bundle).Hash -cne (Get-Content build/fixture-download/fixtures.sha256)) {
+            throw 'Windows fixture archive SHA-256 mismatch'
+          }
+          & tar.exe -xf $bundle
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/ci-fixture.py verify build/fixture-download/components.json --revision ${{ inputs.sha }} --run-id ${{ inputs.run_id }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath build/ci-fixture/disk.img -Destination build/ci-fixture/work.img
+      - name: Soak link ${{ inputs.link }} on ${{ matrix.cpus }} CPUs
+        run: |
+          New-Item -ItemType Directory -Force build/soak | Out-Null
+          $image = (Resolve-Path build/ci-fixture/work.img).Path
+          python -u scripts/soak-smp-qemu.py $image --minutes ${{ inputs.minutes }} --cpus ${{ matrix.cpus }} `
+            --report build/soak/link-${{ inputs.link }}-cpus-${{ matrix.cpus }}.md 2>&1 |
+            Tee-Object -FilePath build/soak/console.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Open an issue with the console log
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $log = if (Test-Path build/soak/console.log) { Get-Content build/soak/console.log -Tail 200 } else { 'No console log was written.' }
+          $body = @(
+            "The weekly soak failed in link ${{ inputs.link }} on ${{ matrix.cpus }} CPUs.",
+            '',
+            "Fixtures: run ${{ inputs.run_id }}, commit ${{ inputs.sha }}. Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
+            '',
+            'Last 200 console lines:',
+            '',
+            '```',
+            ($log -join "`n"),
+            '```') -join "`n"
+          Set-Content -Encoding utf8 -LiteralPath build/soak/issue.md -Value $body
+          gh issue create --repo ${{ github.repository }} --title "Weekly soak failed: link ${{ inputs.link }}, ${{ matrix.cpus }} CPUs" --body-file build/soak/issue.md
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: soak-link-${{ inputs.link }}-cpus-${{ matrix.cpus }}
+          path: build/soak/

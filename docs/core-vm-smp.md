@@ -93,6 +93,27 @@ rounds and dispatch totals in boot/worker order. The `RunQueues` QEMU
 suite checks balancing after a fault and exits, pipeline and job cleanup,
 slot reuse and dispatch around a parked worker.
 
+The kernel runs up to eight CPUs: the boot CPU and seven workers
+(`SMP_WORKER_LIMIT`, task 619). A device tree with more secondary CPUs
+than that still refuses SMP. The run-queue lanes, the OurHV host slots and
+every per-CPU table follow the same limit. The `UOS_TERMINAL_CPU_TIME` ABI
+record still holds four CPUs, so an eight-CPU guest reports the first
+four there.
+
+### Weekly soak
+
+`scripts/soak-smp-qemu.py --cpus 4|8` repeats FPCHK migration (6
+programs on four CPUs, 12 on eight), ten offline and online cycles of one
+CPU, a 100-child fork storm, `pageaudit` and `vmaudit`. A soak fails on
+any FAIL line, if free pages fall by more than 64 between the first and
+last iteration, or if a least-squares trend over all iterations loses more
+than 32 free pages per hour. `--report` writes the samples and the trend
+as Markdown. `.github/workflows/soak.yml` runs it every Saturday for 12
+hours, as three chained four-hour links on four and on eight CPUs. It
+boots the kernel and disk of the latest main verification run, publishes
+the combined trend report, and opens an issue with the console log when a
+link fails.
+
 The kernel reports both assigned `peak` and `measured_peak`, the maximum
 number of slices with at least one millisecond of simultaneous execution.
 On the Pi, four `SPIN.ELF` processes reached `measured_peak=4`. All ended

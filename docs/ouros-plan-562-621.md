@@ -197,9 +197,21 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 4 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 5 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **619 (2026-12-25): done; the soak scripts verified locally, the weekly
+  workflow pending its first run.** `soak-smp-qemu.py` gains `--cpus 4|8`,
+  a least-squares free-page trend (at most -32 pages/hour) beside the
+  first-to-last check, and `--report` (Markdown). Eight CPUs needed the
+  kernel itself: the worker limit rises from 3 to 7 (run-queue lanes 8,
+  OurHV host slots 8), and the CPU-time ABI record keeps its four entries.
+  A one-iteration soak on eight CPUs passes, with 12 FPCHK migrations, CPU
+  cycling and a fork storm. The four-CPU suites still pass. `soak.yml`
+  runs weekly: it finds the latest main run with fixtures, runs three
+  chained four-hour links (`soak-link.yml`) on four and on eight CPUs,
+  opens an issue with the console log on failure, and publishes the
+  combined trend report.
 - **564 (2026-12-25): done; QEMU verified locally, CI pending.** QEMU
   builds seal `__ro_after_init` data read-only before startup; the page
   tables, vectors and syscall dispatch were read-only already. The seal
