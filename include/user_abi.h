@@ -480,7 +480,9 @@ enum uos_process_state {
     UOS_PROCESS_FILE_LOCK_WAIT
 };
 enum { UOS_THREAD_CANCEL_WAIT = 1, UOS_THREAD_DETACH = 2 };
-enum { UOS_THREADS_MAX = 3, UOS_THREAD_STACK_PAGES = 4 };
+/* Threads per process (task 547: was 3). Each thread also takes a foreground
+ * slot and charges its context and stack pages to the process budget. */
+enum { UOS_THREADS_MAX = 64, UOS_THREAD_STACK_PAGES = 4 };
 enum {
     UOS_CLONE_VM = 1,
     UOS_CLONE_FILES = 2,

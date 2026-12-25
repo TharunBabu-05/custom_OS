@@ -404,6 +404,68 @@ static int sleepers(void)
     return 0;
 }
 
+/* THRCHK threads N (task 547): N threads (even, up to UOS_THREADS_MAX) start
+ * together from a futex barrier. Each round takes a sleeping mutex around a
+ * shared counter, bumps an atomic counter, and hands a condition word back
+ * and forth with its partner thread (futex wait and wake). */
+enum { STRESS_ROUNDS = 200 };
+static struct uos_mutex stress_lock;
+static volatile uint32_t stress_start, stress_ping[UOS_THREADS_MAX / 2];
+static uint64_t stress_counter, stress_atomic, stress_waits;
+static unsigned stress_ids[UOS_THREADS_MAX];
+
+static int stress_worker(void *argument)
+{
+    unsigned id = *(const unsigned *)argument, pair = id / 2;
+    while (!__atomic_load_n(&stress_start, __ATOMIC_ACQUIRE)) { (void)uos_word_wait(&stress_start, 0, 1000); }
+    for (unsigned round = 0; round < STRESS_ROUNDS; ++round) {
+        if (uos_mutex_lock(&stress_lock)) { return 1; }
+        ++stress_counter;
+        if (uos_mutex_unlock(&stress_lock)) { return 2; }
+        __atomic_fetch_add(&stress_atomic, 1, __ATOMIC_RELAXED);
+        uint32_t turn = round * 2 + (id & 1), seen;
+        while ((seen = __atomic_load_n(&stress_ping[pair], __ATOMIC_ACQUIRE)) != turn) {
+            if (seen > turn) { return 3; }
+            __atomic_fetch_add(&stress_waits, 1, __ATOMIC_RELAXED);
+            (void)uos_word_wait(&stress_ping[pair], seen, 100);
+        }
+        __atomic_store_n(&stress_ping[pair], turn + 1, __ATOMIC_RELEASE);
+        if (uos_word_wake(&stress_ping[pair], 1) < 0) { return 4; }
+    }
+    return 0;
+}
+
+static int thread_stress(const char *text)
+{
+    unsigned count = 0;
+    for (const char *p = text; *p >= '0' && *p <= '9' && count <= UOS_THREADS_MAX; ++p) {
+        count = count * 10 + (unsigned)(*p - '0');
+    }
+    CHECK(count >= 2 && count <= UOS_THREADS_MAX && !(count & 1));
+    int64_t tids[UOS_THREADS_MAX];
+    for (unsigned i = 0; i < count; ++i) {
+        stress_ids[i] = i;
+        tids[i] = uos_thread_create(stress_worker, &stress_ids[i], 0);
+        CHECK(tids[i] > 0);
+    }
+    __atomic_store_n(&stress_start, 1, __ATOMIC_RELEASE);
+    CHECK(uos_word_wake(&stress_start, count) >= 0);
+    unsigned failures = 0;
+    for (unsigned i = 0; i < count; ++i) { failures += uos_thread_join((uint64_t)tids[i]) != 0; }
+    CHECK(!failures);
+    CHECK(stress_counter == (uint64_t)count * STRESS_ROUNDS && stress_atomic == stress_counter);
+    for (unsigned pair = 0; pair < count / 2; ++pair) { CHECK(stress_ping[pair] == 2 * STRESS_ROUNDS); }
+    char line[160];
+    unsigned at = put_field(line, 0, "PASS: threads count=", count);
+    at = put_field(line, at, " mutex_increments=", (uint32_t)stress_counter);
+    at = put_field(line, at, " condition_handoffs=", count * STRESS_ROUNDS);
+    at = put_field(line, at, " futex_waits=", (uint32_t)stress_waits);
+    line[at++] = '\n';
+    line[at] = 0;
+    uos_puts(line);
+    return 0;
+}
+
 int app_main(void)
 {
     CHECK(thread_pointer() == 0 && uos_gettid() == uos_getpid());
@@ -415,6 +477,11 @@ int app_main(void)
         if (mode[0] == 'm') { return mutexes(); }
         if (mode[0] == 'c') { return churn(); }
         if (mode[0] == 's') { return sleepers(); }
+        if (mode[0] == 't' && uos_argc() == 3) {
+            char count[8];
+            CHECK(uos_arg(2, count, sizeof(count)) > 0);
+            return thread_stress(count);
+        }
     }
     int64_t map = uos_mmap(0, PAGE, RW, ANON, 0, 0);
     CHECK(map > 0);
@@ -440,7 +507,11 @@ int app_main(void)
     struct app_args empty = {0};
     CHECK(uos_exec(&empty) == UOS_EBUSY);
     int64_t third = uos_thread_create(guard, 0, 0);
-    CHECK(third > 0 && uos_thread_create(guard, 0, 0) == UOS_ENOSPC);
+    /* Three threads no longer exhaust the process (task 547): a fourth
+     * starts unless the foreground slots have run out. */
+    int64_t fourth = uos_thread_create(guard, 0, 0);
+    CHECK(third > 0 && (fourth > 0 || fourth == UOS_ENOSPC));
+    CHECK(fourth < 0 || uos_thread_join((uint64_t)fourth) == 125);
     CHECK(uos_thread_join((uint64_t)third) == 125 && uos_thread_join((uint64_t)third) == UOS_ECHILD);
 
     int64_t heap = uos_alloc_pages(1);

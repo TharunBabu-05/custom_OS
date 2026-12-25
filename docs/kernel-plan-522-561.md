@@ -475,6 +475,15 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   holder's 20 ms of work) while an RT 10 thread spun for 300 ms. Still open:
   file and network load in the latency run, and inheritance through
   in-kernel locks other than PI mutexes.
+- **547 (2026-12-25): implemented; verification pending in CI.** A process
+  may have 64 threads (was 3), limited also by the foreground slots and the
+  page budget each thread charges. Thread pointers (TLS), join and detach,
+  per-thread signal masks, per-thread POSIX `errno` and PI-locked stdio and
+  heap already existed. `THRCHK.ELF threads 64` in the multicore shell on
+  four CPUs ran 64 threads through a futex barrier, mutex, atomic and
+  condition-word stress: 12,800 exact mutex increments and handoffs with
+  4,796 futex waits (`scripts/test-threads-qemu.py`). Still open: the libc
+  test suite run under threads.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,
