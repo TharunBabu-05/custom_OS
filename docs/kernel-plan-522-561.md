@@ -602,6 +602,18 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   (`scripts/test-hardening-qemu.py`). Still open: read-only-after-init for
   page tables, vectors and the syscall table (the RAM map uses 2 MiB blocks
   that would need splitting), and building and enabling PAC and BTI.
+- **560 (2026-12-25): implemented; verification pending in CI.** The flight
+  recorder (per-CPU rings, exported as Perfetto JSON by `trace dump` and
+  shown by `flightview`) already traced syscalls, IRQs, switches and page
+  faults. It now also traces reclaim (direct and background, with pages
+  freed) and contended lock acquisitions. `/proc` already had per-process
+  `status` and `maps`. It gains `/proc/PID/fd` (open descriptors and their
+  kinds), `/proc/vmstat` (free pages, page cache, swap, watermarks,
+  reclaim, OOM and transparent block counters), and lookups of supervised
+  service tasks. `scripts/test-trace-proc-qemu.py` reads both files and
+  runs PERF with tracing off and on. Still open: a trustworthy overhead
+  figure (QEMU run-to-run noise was larger than the tracing cost: the
+  traced run was 39 % faster) and the 3 % scheduler-tracing budget.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

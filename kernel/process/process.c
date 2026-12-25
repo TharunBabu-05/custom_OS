@@ -816,7 +816,14 @@ static const struct process *proc_viewer(void) { return proc_view_owner ? proc_t
 static struct process *proc_visible_task(uint64_t pid)
 {
     const struct process *viewer = proc_viewer();
-    if (!proc_pid_namespace(viewer)) { return proc_task(pid, false); }
+    if (!proc_pid_namespace(viewer)) {
+        struct process *task = proc_task(pid, false);
+        /* Supervised service tasks are not on proc_tasks (task 560). */
+        for (const struct supervised_service *s = proc_services; !task && s; s = s->next) {
+            if (s->task && s->task->status != UNUSED && process_pid(s->task) == pid) { task = s->task; }
+        }
+        return task;
+    }
     for (struct process *task = proc_tasks; task; task = task->next) {
         if (task->status != UNUSED && proc_visible_pid(viewer, task) == pid) { return task; }
     }
@@ -1382,4 +1389,24 @@ bool process_exception(struct exception_frame *f, unsigned events, bool irq_ok)
         proc_fp_release();
     }
     return handled;
+}
+
+/* /proc/PID/fd (task 560): "slot kind" per open numbered descriptor. */
+bool process_proc_fds(uint64_t pid, struct proc_output *out)
+{
+    static const char *const kinds[FD_KIND_COUNT] = {"closed",      "file",  "input",        "output",  "console",
+                                                     "udp",         "tcp",   "tcp-listener", "timer",   "ipc-listener",
+                                                     "ipc-channel", "local", "watch",        "pressure"};
+    struct process *p = proc_visible_task(pid);
+    if (!p) { return false; }
+    const struct process *space = proc_address_space(p);
+    for (unsigned i = 0; i < UOS_NUMBERED_FD_MAX; ++i) {
+        unsigned kind = space->numbered[i].kind;
+        if (kind == FD_CLOSED || kind >= FD_KIND_COUNT) { continue; }
+        proc_number(out, i, 10, 0);
+        proc_text(out, " ");
+        proc_text(out, kinds[kind]);
+        proc_text(out, space->numbered[i].flags & NUMBERED_PIPE ? " pipe\n" : "\n");
+    }
+    return true;
 }

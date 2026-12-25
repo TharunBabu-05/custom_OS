@@ -67,8 +67,8 @@ enum {
     MD_DEVICE
 };
 #define FUSE_DEVICE (sizeof(devices) / sizeof(*devices) - 1)
-static const char *const proc_files[] = {"uptime",         "meminfo", "cpuinfo",      "mounts", "processes",
-                                         "processes-long", "net",     "desktop-apps", "abi",    "storage"};
+static const char *const proc_files[] = {"uptime", "meminfo",      "cpuinfo", "mounts",  "processes", "processes-long",
+                                         "net",    "desktop-apps", "abi",     "storage", "vmstat"};
 enum {
     UPTIME,
     MEMINFO,
@@ -80,10 +80,12 @@ enum {
     DESKTOP_APPS,
     ABI,
     STORAGE,
+    VMSTAT,
     TCP,
     PID_DIR,
     STATUS,
-    MAPS
+    MAPS,
+    FDS
 };
 
 static bool same(const char *a, const char *b)
@@ -122,6 +124,7 @@ static int proc_path(const char *path, uint64_t *pid)
     *pid = id;
     if (!*path) { return PID_DIR; }
     if (same(path, "/status")) { return STATUS; }
+    if (same(path, "/fd")) { return FDS; }
     return same(path, "/maps") ? MAPS : -1;
 }
 static enum fs_result lookup(const char *path, struct vfs_virtual_node *node)
@@ -186,6 +189,7 @@ static enum fs_result list(const char *path, ramfs_emit emit, void *context)
     } else {
         emit("status", false, 0, context);
         emit("maps", false, 0, context);
+        emit("fd", false, 0, context);
     }
     return FS_OK;
 }
@@ -366,6 +370,7 @@ static enum fs_result generate(const char *path, struct proc_output *out)
             vfs_visit_mounts(mount_line, out);
             break;
         case PROCESSES: process_proc_table(false, out); break;
+        case VMSTAT: process_proc_vmstat(out); break;
         case PROCESSES_LONG: process_proc_table(true, out); break;
         case DESKTOP_APPS: package_desktop_entries(out); break;
         case STORAGE: {
@@ -437,6 +442,7 @@ static enum fs_result generate(const char *path, struct proc_output *out)
         }
         case STATUS: return process_proc_write(pid, false, out) ? FS_OK : FS_NOT_FOUND;
         case MAPS: return process_proc_write(pid, true, out) ? FS_OK : FS_NOT_FOUND;
+        case FDS: return process_proc_fds(pid, out) ? FS_OK : FS_NOT_FOUND;
         case NET:
         case PID_DIR: return FS_IS_DIR;
         default: return FS_NOT_FOUND;
@@ -506,7 +512,7 @@ static enum fs_result open_node(const char *path, uint64_t owner, unsigned acces
         uint64_t pid = 0;
         int index = proc_path(path + 6, &pid);
         if ((index == TCP && !process_proc_access(owner, UOS_ALLOW_NETWORK)) ||
-            (index == MAPS && !process_proc_maps_access(owner, pid))) {
+            ((index == MAPS || index == FDS) && !process_proc_maps_access(owner, pid))) {
             return FS_ACCESS;
         }
     }

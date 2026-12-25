@@ -1,4 +1,5 @@
 #include "process_internal.h"
+#include "page_cache.h"
 
 static bool reclaim_page(struct process *requester, uint64_t address, bool global);
 
@@ -1621,4 +1622,40 @@ int64_t proc_memory_call(struct process *p, struct exception_frame *f)
     }
     if (r == USER_HEAP_OK && ARCH_SYSCALL_NUMBER(f) != UOS_SYS_ALLOC_PAGES) { proc_word_heap_trimmed(p); }
     return r == USER_HEAP_OK ? (int64_t)address : UOS_ERROR;
+}
+
+/* /proc/vmstat (task 560): one "name value" line per counter. */
+static void vmstat_line(struct proc_output *out, const char *name, uint64_t value)
+{
+    proc_text(out, name);
+    proc_text(out, " ");
+    proc_number(out, value, 10, 0);
+    proc_text(out, "\n");
+}
+
+void process_proc_vmstat(struct proc_output *out)
+{
+    struct page_stats pages = pages_stats();
+    struct page_reclaim_stats reclaim = page_reclaim_stats();
+    struct page_cache_stats cache = page_cache_stats();
+    struct user_vm_thp_stats thp = user_vm_thp_stats();
+    vmstat_line(out, "nr_free_pages", pages.free_pages);
+    vmstat_line(out, "nr_page_cache", cache.pages);
+    vmstat_line(out, "page_cache_hits", cache.hits);
+    vmstat_line(out, "page_cache_misses", cache.misses);
+    vmstat_line(out, "page_cache_evictions", cache.evictions);
+    vmstat_line(out, "nr_swap_pages", page_swap_pages());
+    vmstat_line(out, "watermark_min", reclaim.min);
+    vmstat_line(out, "watermark_low", reclaim.low);
+    vmstat_line(out, "watermark_high", reclaim.high);
+    vmstat_line(out, "reclaim_direct_runs", reclaim.direct_runs);
+    vmstat_line(out, "reclaim_direct_pages", reclaim.direct_pages);
+    vmstat_line(out, "reclaim_background_runs", reclaim.background_runs);
+    vmstat_line(out, "reclaim_background_pages", reclaim.background_pages);
+    vmstat_line(out, "pressure_events", proc_vm_pressure_events);
+    vmstat_line(out, "oom_requests", proc_oom.requests);
+    vmstat_line(out, "oom_kills", proc_oom.victims);
+    vmstat_line(out, "thp_blocks", thp.blocks);
+    vmstat_line(out, "thp_splits", thp.splits);
+    vmstat_line(out, "thp_fallbacks", thp.fallbacks);
 }
