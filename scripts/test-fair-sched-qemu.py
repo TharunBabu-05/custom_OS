@@ -3,7 +3,8 @@
 `SCHEDCHK.ELF fair` runs three CPU-bound children with weights 1, 2 and 4
 for 10 s, and each one's share must be within 5 % of its weight. `SCHEDCHK.ELF
 realtime` shows that a real-time child runs before the fair class. The
-default SCHEDCHK run keeps the older weighted, ownership and inheritance
+`SCHEDCHK.ELF pi` checks real-time priority inheritance through a PI mutex
+(task 546). The default SCHEDCHK run keeps the older weighted, ownership and inheritance
 checks passing under the new pick order.
 """
 
@@ -43,12 +44,15 @@ def run(kernel, image):
                 burn = guest.check("appterm 30 /boot/SCHEDCHK.ELF realtime", "Real-time burn", 20)
                 guest.wait("PASS: real-time class runs before the fair class.", 20)
                 guest.wait("App resources restored", 30)
+                inversion = guest.check("appterm 30 /boot/SCHEDCHK.ELF pi", "PI inversion", 20)
+                guest.wait("PASS: real-time priority inheritance", 20)
+                guest.wait("App resources restored", 30)
                 guest.check("appterm 30 /boot/SCHEDCHK.ELF", "PASS: weighted EL0 scheduling", 30)
                 guest.wait("App resources restored", 30)
             finally:
                 process.kill()
                 process.wait()
-    print(f"PASS: {shares.strip()}; {burn.strip()}; the weighted, ownership and inheritance checks still pass.",
+    print(f"PASS: {shares.strip()}; {burn.strip()}; {inversion.strip()}; the weighted, ownership and inheritance checks still pass.",
           flush=True)
 
 

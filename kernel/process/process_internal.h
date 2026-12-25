@@ -263,6 +263,8 @@ struct process {
      * real-time class, which runs before every fair task. */
     uint64_t vruntime;
     unsigned rt_priority;
+    /* Real-time priority inherited through PI mutexes (task 546). */
+    unsigned rt_inherited, rt_boost;
     unsigned slot, last_cpu, page_charge, page_limit, descriptor_limit;
     unsigned quantum_ticks, slice_left, permissions, affinity, cpuset, boost, inherited, visited;
     struct edf_task edf;
@@ -657,6 +659,8 @@ extern struct file_hash_job *proc_hash_computing;
 unsigned proc_effective_quantum(const struct process *p);
 /* Charge elapsed counter ticks of CPU time to the fair class. */
 void proc_fair_charge(struct process *p, uint64_t elapsed);
+/* The real-time priority a task runs at: its own or an inherited one. */
+unsigned proc_effective_rt(const struct process *p);
 
 void proc_group_advance(struct resource_group *group, uint64_t now);
 

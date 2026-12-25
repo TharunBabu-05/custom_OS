@@ -493,7 +493,7 @@ static struct process *futex_waiter(struct futex_link *link)
 
 void proc_pi_priorities(void)
 {
-    for (struct process *p = proc_tasks; p; p = p->next) { p->inherited = 0; }
+    for (struct process *p = proc_tasks; p; p = p->next) { p->inherited = p->rt_inherited = 0; }
     /* Cycle checks at lock acquisition bound the dependency graph. */
     for (unsigned pass = 0; pass < PI_MUTEX_LIMIT; ++pass) {
         bool changed = false;
@@ -505,12 +505,19 @@ void proc_pi_priorities(void)
                 owner->inherited = priority;
                 changed = true;
             }
+            /* A real-time waiter lends its real-time priority (task 546). */
+            unsigned rt = p->rt_inherited > p->rt_priority ? p->rt_inherited : p->rt_priority;
+            if (owner && owner->rt_inherited < rt) {
+                owner->rt_inherited = rt;
+                changed = true;
+            }
         }
         if (!changed) { break; }
     }
     for (struct process *p = proc_tasks; p; p = p->next) {
-        if (p->boost == p->inherited) { continue; }
+        if (p->boost == p->inherited && p->rt_boost == p->rt_inherited) { continue; }
         p->boost = p->inherited;
+        p->rt_boost = p->rt_inherited;
         p->slice_left = 0;
         proc_refresh_ready(p);
     }
@@ -525,7 +532,9 @@ static void pi_handoff(struct process_pi_mutex *lock, bool died)
         link = futex_next(link, lock->word);
         if (p->wake.at <= now) {
             proc_wait_complete(p, UOS_ETIMEDOUT);
-        } else if (!best || proc_effective_quantum(p) > proc_effective_quantum(best)) {
+        } else if (!best || proc_effective_rt(p) > proc_effective_rt(best) ||
+                   (proc_effective_rt(p) == proc_effective_rt(best) &&
+                    proc_effective_quantum(p) > proc_effective_quantum(best))) {
             best = p;
         }
     }

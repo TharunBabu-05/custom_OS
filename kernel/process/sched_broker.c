@@ -112,6 +112,9 @@ static void fair_normalize(struct process *p)
     if (proc_fair_clock > slack && p->vruntime < proc_fair_clock - slack) { p->vruntime = proc_fair_clock - slack; }
 }
 
+unsigned proc_effective_rt(const struct process *p)
+{ return p->rt_boost > p->rt_priority ? p->rt_boost : p->rt_priority; }
+
 void proc_fair_charge(struct process *p, uint64_t elapsed)
 {
     unsigned weight = p->quantum_ticks ? p->quantum_ticks : UOS_SCHED_NORMAL;
@@ -192,7 +195,7 @@ void proc_enqueue_ready(struct process *p)
         p->boost > p->quantum_ticks, p->edf.period ? p->edf.deadline : 0);
     if (p->ready_link.queued) {
         p->ready_link.vruntime = p->vruntime;
-        p->ready_link.rt = p->rt_priority;
+        p->ready_link.rt = proc_effective_rt(p);
     }
 }
 
@@ -322,6 +325,7 @@ int64_t proc_cpu_sched_control(struct process *p, const struct exception_frame *
         if (argument && target->edf.period) { return UOS_EBUSY; }
         target->rt_priority = (unsigned)argument;
         target->slice_left = 0;
+        proc_pi_priorities();
         proc_refresh_ready(target);
         return 0;
     }
@@ -676,9 +680,9 @@ unsigned proc_next_ready(unsigned first, unsigned base, unsigned count)
                 fair = slot;
                 lowest = p->vruntime;
             }
-            if (p->rt_priority > rt) {
+            if (proc_effective_rt(p) > rt) {
                 realtime = slot;
-                rt = p->rt_priority;
+                rt = proc_effective_rt(p);
             }
             unsigned effective = proc_effective_quantum(p);
             if (best == NO_TASK || effective > priority) {
