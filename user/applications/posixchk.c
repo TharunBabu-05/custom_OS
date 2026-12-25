@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sched.h>
@@ -535,6 +536,117 @@ static int event_checks(void)
     return 0;
 }
 
+/* POSIXCHK limits (task 551): each limit returns its documented error, a
+ * child cannot raise a limit after dropping root, and CPU time matches a
+ * calibrated busy loop. */
+static int64_t native_limit(uint32_t resource, uint64_t value)
+{
+    struct uos_rlimit request = {.resource = resource, .value = value};
+    return uos_call4(UOS_SYS_CGROUP, UOS_CGROUP_RLIMIT_SET, (uintptr_t)&request, sizeof(request), 0);
+}
+static int recurse(unsigned depth)
+{
+    volatile char frame[1024];
+    frame[0] = (char)depth;
+    return depth ? recurse(depth - 1) + frame[0] : frame[0];
+}
+
+static int limit_checks(void)
+{
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_NOFILE, &limit) || limit.rlim_cur != RLIM_INFINITY) { return 130; }
+    /* NOFILE: ENOSPC once the open descriptors reach the limit. */
+    limit = (struct rlimit){8, 8};
+    if (setrlimit(RLIMIT_NOFILE, &limit) || getrlimit(RLIMIT_NOFILE, &limit) || limit.rlim_cur != 8) { return 131; }
+    int fds[16];
+    unsigned opened = 0;
+    for (; opened < 16; ++opened) {
+        fds[opened] = open("/boot/SPIN.ELF", O_RDONLY);
+        if (fds[opened] < 0) { break; }
+    }
+    if (!opened || opened > 8 || errno != ENOSPC) { return 132; }
+    for (unsigned i = 0; i < opened; ++i) { (void)close(fds[i]); }
+    limit = (struct rlimit){RLIM_INFINITY, RLIM_INFINITY};
+    if (setrlimit(RLIMIT_NOFILE, &limit)) { return 133; }
+    /* AS: ENOMEM for a mapping past the limit. */
+    if (native_limit(UOS_RLIMIT_AS, 8u << 20)) { return 134; }
+    void *small = mmap(NULL, 1u << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void *large = mmap(NULL, 16u << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (small == MAP_FAILED || large != MAP_FAILED || errno != ENOMEM || munmap(small, 1u << 20) ||
+        native_limit(UOS_RLIMIT_AS, 0)) {
+        return 135;
+    }
+    /* NPROC: EAGAIN for a second live child. */
+    limit = (struct rlimit){1, 1};
+    if (setrlimit(RLIMIT_NPROC, &limit)) { return 136; }
+    pid_t first = fork();
+    if (first < 0) { return 137; }
+    if (!first) {
+        (void)usleep(200000);
+        _exit(0);
+    }
+    pid_t second = fork();
+    if (second == 0) { _exit(9); }
+    int status;
+    if (second != -1 || errno != EAGAIN || waitpid(first, &status, 0) != first) { return 138; }
+    limit = (struct rlimit){RLIM_INFINITY, RLIM_INFINITY};
+    if (setrlimit(RLIMIT_NPROC, &limit)) { return 139; }
+    /* STACK and CPU in children: a deep recursion faults, a spin is stopped. */
+    /* The same 48 KiB recursion must finish without a limit and fault under a 32 KiB one. */
+    for (unsigned limited = 0; limited < 2; ++limited) {
+        pid_t deep = fork();
+        if (!deep) {
+            limit = (struct rlimit){32 * 1024, 32 * 1024};
+            if (limited && setrlimit(RLIMIT_STACK, &limit)) { _exit(1); }
+            _exit(recurse(48) == 12345 ? 2 : 3);
+        }
+        if (deep < 0 || waitpid(deep, &status, 0) != deep) { return 140; }
+        bool faulted = !WIFEXITED(status);
+        if (limited ? !faulted : (faulted || WEXITSTATUS(status) != 3)) {
+            printf("FAIL: stack limited=%u status=%d\n", limited, status);
+            return 140;
+        }
+    }
+    pid_t spin = fork();
+    if (!spin) {
+        if (native_limit(UOS_RLIMIT_CPU, 300000)) { _exit(1); }
+        for (;;) { __asm__ volatile("" ::: "memory"); }
+    }
+    int64_t started = uos_time_us();
+    if (spin < 0 || waitpid(spin, &status, 0) != spin || (status >> 8 & 255) != UOS_CPU_LIMIT_CODE ||
+        uos_time_us() - started > 2000000) {
+        return 141;
+    }
+    /* A dropped root cannot raise a limit; lowering still works. */
+    pid_t dropped = fork();
+    if (!dropped) {
+        limit = (struct rlimit){32, 32};
+        if (setrlimit(RLIMIT_NOFILE, &limit) || setresuid(1000, 1000, 1000)) { _exit(1); }
+        limit = (struct rlimit){64, 64};
+        bool refused = setrlimit(RLIMIT_NOFILE, &limit) == -1 && errno == EACCES;
+        limit = (struct rlimit){16, 16};
+        _exit(refused && !setrlimit(RLIMIT_NOFILE, &limit) ? 0 : 2);
+    }
+    if (dropped < 0 || waitpid(dropped, &status, 0) != dropped || !WIFEXITED(status) || WEXITSTATUS(status)) {
+        return 142;
+    }
+    /* CPU time of a calibrated one-second busy loop, within 2 %. */
+    struct uos_cpu_times before, after;
+    if (uos_call4(UOS_SYS_CGROUP, UOS_CGROUP_TIMES, (uintptr_t)&before, sizeof(before), 0)) { return 143; }
+    int64_t start = uos_time_us(), wall;
+    while ((wall = uos_time_us() - start) < 1000000) { __asm__ volatile("" ::: "memory"); }
+    if (uos_call4(UOS_SYS_CGROUP, UOS_CGROUP_TIMES, (uintptr_t)&after, sizeof(after), 0)) { return 144; }
+    uint64_t cpu = after.user_us + after.system_us - before.user_us - before.system_us;
+    uint64_t error = cpu > (uint64_t)wall ? cpu - (uint64_t)wall : (uint64_t)wall - cpu;
+    bool close_enough = error * 50 <= (uint64_t)wall;
+    printf(
+        "%s: limits: NOFILE at %u descriptors, AS, NPROC, STACK fault, CPU stop, no raise after drop; busy loop "
+        "wall=%lld us cpu=%llu us system=%llu us.\n",
+        close_enough ? "PASS" : "FAIL", opened, (long long)wall, (unsigned long long)cpu,
+        (unsigned long long)(after.system_us - before.system_us));
+    return close_enough ? 0 : 145;
+}
+
 /* POSIXCHK creds (task 549): a permission matrix for owner, group and other
  * with read, write and execute, a supplementary group, a temporary drop to
  * an unprivileged effective ID that the saved ID can undo, and a full drop
@@ -633,6 +745,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[1], "signals")) { return signal_checks(); }
         if (!strcmp(argv[1], "creds")) { return credential_checks(); }
         if (!strcmp(argv[1], "events")) { return event_checks(); }
+        if (!strcmp(argv[1], "limits")) { return limit_checks(); }
         if (!strcmp(argv[1], "tty")) { return tty_checks(); }
         if (!strcmp(argv[1], "suspend")) { return suspend_checks(); }
         if (!strcmp(argv[1], "owner")) { return extent_owner(true); }

@@ -9,7 +9,7 @@ typedef uint64_t rlim_t;
 struct rlimit {
     rlim_t rlim_cur, rlim_max;
 };
-#define RLIM_INFINITY ((rlim_t)-1)
+#define RLIM_INFINITY ((rlim_t) - 1)
 #define RLIMIT_NOFILE 0
 #define RLIMIT_AS 1
 #define RLIMIT_CPU 2

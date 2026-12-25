@@ -520,6 +520,18 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   file entries in one loop. Still open: the 256-connection and 64-timer
   server (TCP has 4 slots and a process 8 timers), rebuilding the older
   multi-source waits on top of sets, and the DPOR model of set wakeups.
+- **551 (2026-12-25): limits and CPU times implemented; verification pending
+  in CI.** Per-process limits on open files (ENOSPC), address space
+  (ENOMEM), live children (EAGAIN), stack (fault) and CPU time (stopped
+  with code 152), inherited by children. Only root may raise a limit.
+  Kernel time spent on a process's exceptions is now counted as system
+  time. Available through `UOS_CGROUP_RLIMIT_*`/`UOS_CGROUP_TIMES` and POSIX
+  `getrlimit`/`setrlimit`. Groups already had page budgets and CPU quotas.
+  `POSIXCHK.ELF limits` (`scripts/test-limits-qemu.py`) checks every limit,
+  that a dropped root cannot raise one, and that a one-second busy loop
+  measures 1,000,000 us of CPU for 1,000,001 us of wall time. Still open:
+  process groups and sessions with a controlling terminal, a process-count
+  limit on groups, and showing the limits in `ps` and `top`.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

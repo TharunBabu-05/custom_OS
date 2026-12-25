@@ -42,7 +42,7 @@ def run(kernel, image):
                 guest.check("timerstart", "Periodic physical timer started")
                 guest.check("proclimits 6 3", "Process capacity: foreground=6")
                 line = guest.check("appterm 30 /boot/POSIXCHK.ELF signals", "PASS: POSIX signals", 40)
-                guest.wait("code=0", 30)
+                guest.wait("path=/boot/POSIXCHK.ELF state=exited code=0 ", 30)
                 guest.wait("App resources restored", 30)
             finally:
                 process.kill()

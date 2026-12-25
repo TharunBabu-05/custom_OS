@@ -56,7 +56,7 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "c3ee6081cecf784deb1dbb68ae392685a153804efea1a0cb8d7d2cda165ba4c9",
+      "source_sha256": "ee9e4db5217a7c127110263c9cac05011e7b2911d24d0e08f94abdc95bc653c7",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -67,7 +67,7 @@
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "5ae1de50374a5e4ba55ff3b625f2803a2b94b91a5a429e559c0f681e6c1eb059",
+      "source_sha256": "3253acb42aa9a383ffa7c8cc3b762a74b55958db6ce461cbdcf36873017768c9",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "ac9c47e60c713a7936d77c4ef64593074997d6073cd2bce94b03722e45627651",
+      "source_sha256": "b5a0735e59cc2d954765e9428ce6c4235fdece438158e56515bfa9e55e92a745",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,7 +89,7 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "b38b2c7344891e4e0a4dd27217a9183ed70c14ee7662ee6ee3a9c585fa0ab354",
+      "source_sha256": "75b51aba9896f839e025ad07d41e4eb46437342c93a69a3f938baa1f203203e9",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -122,13 +122,13 @@
     },
     "ELF runtime and native tools": {
       "maturity": "partial",
-      "source_sha256": "93d11d02388c479df5f89fdb9a5d76153ce814aac371fd42530a5ebaec04ac0b",
+      "source_sha256": "8c7b38b49682c3e86ef207f0d5d01054a1da9c26705a71907a78169ea2130876",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
       "capture_commit": "b6d669b",
       "status": "stale",
-      "changed_files": 70,
+      "changed_files": 71,
       "capture_date": "2026-12-05"
     },
     "Local filesystems and package management": {

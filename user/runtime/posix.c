@@ -13,6 +13,7 @@
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -608,6 +609,34 @@ int chmod(const char *path, mode_t mode)
     }
     return (int)result(uos_vfs_control(UOS_VFS_CHMOD, path, mode & 0777, 0));
 }
+int getrlimit(int resource, struct rlimit *limit)
+{
+    struct uos_rlimit request = {.resource = (uint32_t)resource};
+    if (!limit) {
+        errno = EFAULT;
+        return -1;
+    }
+    int64_t status = uos_call4(UOS_SYS_CGROUP, UOS_CGROUP_RLIMIT_GET, (uintptr_t)&request, sizeof(request), 0);
+    if (status < 0) { return (int)result(status); }
+    rlim_t value = !request.value ? RLIM_INFINITY : resource == RLIMIT_CPU ? request.value / 1000000 : request.value;
+    *limit = (struct rlimit){value, value};
+    return 0;
+}
+int setrlimit(int resource, const struct rlimit *limit)
+{
+    if (!limit) {
+        errno = EFAULT;
+        return -1;
+    }
+    rlim_t value = limit->rlim_cur;
+    struct uos_rlimit request = {
+        .resource = (uint32_t)resource,
+        .value = value == RLIM_INFINITY ? 0
+            : resource == RLIMIT_CPU    ? value * 1000000
+                                        : value};
+    return (int)result(uos_call4(UOS_SYS_CGROUP, UOS_CGROUP_RLIMIT_SET, (uintptr_t)&request, sizeof(request), 0));
+}
+
 static struct uos_resid current_resid(void)
 {
     struct uos_resid ids = {0};
