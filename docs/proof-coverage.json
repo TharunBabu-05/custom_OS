@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "700381eb457c13bd51880e751e58a66bcadc98a6fe535e6a932fdb7d14382ab1",
+      "source_sha256": "ebe54eb3110394d1ed69872af6d028a92268e87276f7b567915b5229cee8b60b",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -297,13 +297,13 @@
     },
     "OurHV, isolation and virtual devices": {
       "maturity": "partial",
-      "source_sha256": "5a3edb10e88bfdbcc89bfa70f7dbf3a922b0c211d875dd75f2ae4225f4972ff3",
+      "source_sha256": "fe05f7976d7b6c3b9fceb85220a6400b8181d2e494677782ca668f71701ee3a6",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
       "capture_commit": "b6d669b",
       "status": "stale",
-      "changed_files": 14,
+      "changed_files": 16,
       "capture_date": "2026-12-05"
     },
     "Measured boot and integrity": {
@@ -319,7 +319,7 @@
     },
     "Diagnostics and build verification": {
       "maturity": "works",
-      "source_sha256": "f5e89260a5700980e5936609063472c0b08acb399b6e5a3e5fb4cdd770412644",
+      "source_sha256": "a66c191478815f321bcd085e31320e2fa92e2aa7d793dca7ba0ebdf77e832468",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

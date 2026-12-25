@@ -197,9 +197,25 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 2 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 3 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **566 (2026-12-25): done; QEMU verified locally, CI pending.**
+  `build.ps1 -DataRaces` builds a `-DebugMemory` kernel with a KCSAN-style
+  watchpoint sampler in place of the address sanitizer. GCC cannot combine
+  the two, so this is a separate build of the same debug profile rather
+  than part of every `-DebugMemory` kernel. GCC's `-fsanitize=thread`
+  routes every access to `kernel/memory/races.c`. Plain reads, and plain
+  writes that are unaligned or wider than a word, arm watchpoints, and a
+  conflicting write from another CPU that also changes the value is
+  reported with both pcs. `kcsantest` found the seeded race after about
+  200 ms on four CPUs, with both accesses resolving to the probe's loop
+  (`scripts/test-kcsan-qemu.py`). The existing four-CPU suites ran on that
+  kernel and reported no race: fd-race had no race in 14618 watched
+  samples, and broker-share had none in 59404, with its fork-storm budgets
+  scaled 4x for the slower kernel. Normal builds are byte-identical. Open:
+  the sampler does not model memory ordering. Like KCSAN, it finds
+  concurrent conflicting accesses, not missing barriers.
 - **565 (2026-12-25): done; QEMU verified locally, CI pending.** QEMU
   `-DebugMemory` kernels shadow all of the first RAM bank at a fixed offset
   (`0x42200000` holds the shadow of `0x40000000`), so GCC's stack redzones

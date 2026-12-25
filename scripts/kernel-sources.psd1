@@ -209,6 +209,8 @@
         'drivers/storage/storage_crypt.c'
         'kernel/memory/hardening.c'
         'kernel/memory/kasan_probes.c'
+        'kernel/memory/races.c'
+        'kernel/memory/race_probes.c'
     )
     # Raspberry Pi 5 storage and Wi-Fi transport, linked after Kernel.
     StorageRpi5=@(

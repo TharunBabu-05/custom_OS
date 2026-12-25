@@ -58,7 +58,15 @@ def values(line):
     return {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", line)}
 
 
-def run(kernel, image, check_locks):
+def race_check(guest, log):
+    """-DataRaces kernel (task 566): the workload must report no data race."""
+    reports = [line for line in log.lines if line.startswith("KCSAN: data race")]
+    status = values(guest.check("kcsaninfo", "KCSAN watchpoints="))
+    assert not reports and status["races"] == 0 and status["samples"] > 1000, (reports, status)
+    return status
+
+
+def run(kernel, image, check_locks, check_races=False):
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
         disk = Path(directory) / "fd-race.img"
         shutil.copyfile(image, disk)
@@ -101,12 +109,15 @@ def run(kernel, image, check_locks):
                     assert not reports, reports
                     status = values(guest.check("lockdep", "Lock dependency cycles="))
                     assert status["cycles"] == 0 and status["sleeps"] == 0 and status["irq"] == 0, status
+                races = race_check(guest, log) if check_races else None
                 refused = sum(result["refused"] for result in results)
                 print(f"PASS: 8 threads on 4 CPUs raced close, dup2, read and write: worker CPUs closed "
                       f"{summary['fd_local_closes']} and dup2ed {summary['fd_local_dups']} descriptors, "
                       f"{summary['fd_deferred_releases']} files were released at round boundaries, {refused} "
                       "reads of a closed slot failed with EBADF and none saw partial data; no file stayed open"
-                      + (", with no lock or KASAN report." if check_locks else "."), flush=True)
+                      + (", with no lock or KASAN report" if check_locks else "")
+                      + (f", and no data race in {races['samples']} watched samples" if races else "") + ".",
+                      flush=True)
             finally:
                 process.kill()
                 process.wait()
@@ -117,5 +128,7 @@ if __name__ == "__main__":
     parser.add_argument("image", type=Path)
     parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.bin")
     parser.add_argument("--check-locks", action="store_true")
+    parser.add_argument("--check-races", action="store_true", help="-DataRaces kernel: require no data race")
     options = parser.parse_args()
-    run(options.kernel.resolve(), options.image.resolve(), options.check_locks)
+    run(options.kernel.resolve(), options.image.resolve(), options.check_locks or options.check_races,
+        options.check_races)

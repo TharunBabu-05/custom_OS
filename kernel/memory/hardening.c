@@ -734,6 +734,9 @@ bool hardening_command(const char *command)
 #ifdef OUROS_KASAN_FULL
     if (kasan_command(command)) { return true; }
 #endif
+#ifdef OUROS_KCSAN
+    if (races_command(command)) { return true; }
+#endif
     if (equal(command, "canarycheck")) {
         (void)hardening_canary_probe();
         console_write("FAIL: stack canary did not trap.\n");

@@ -352,6 +352,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/soak-smp-qemu.py $image --minutes 10
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Data race detector (task 566): seeded race, then the four-CPU suites.
+          & scripts/build.ps1 -Target handoff-test -KeepBuildFiles -DataRaces
+          python scripts/test-kcsan-qemu.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-fd-race-qemu.py $image --kernel build/debug-races/handoff-test/kernel.bin --check-races
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-broker-share-qemu.py $image --check-races
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify boot, platform and release checks
         if: matrix.group == 'boot-platform'
         run: |

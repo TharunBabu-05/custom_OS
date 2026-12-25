@@ -20,6 +20,11 @@ void hardening_check(const void *p, size_t bytes, bool write);
 bool hardening_command(const char *command);
 #endif
 
+#ifdef OUROS_KCSAN
+/* Data race detector (task 566, -DataRaces): kcsaninfo and kcsantest. */
+bool races_command(const char *command);
+#endif
+
 #ifdef OUROS_KASAN_FULL
 /* Whole-kernel address sanitizer (task 565), QEMU -DebugMemory builds. One
  * shadow byte describes 8 bytes of RAM at KASAN_SHADOW_OFFSET + address / 8,

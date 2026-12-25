@@ -242,3 +242,33 @@ outside the shadowed RAM. The redzones need more room, so secondary CPUs
 get 16 KiB stacks and EL1 tasks 32 KiB. The reserved region is mapped
 write-back, because fake frames hold lock words and atomics. Normal and Pi
 builds are byte-identical with and without this code.
+
+## Data race detector
+
+`scripts/build.ps1 -Target handoff-test -DataRaces` builds a `-DebugMemory`
+kernel into `build/debug-races/` with a data race detector instead of the
+address sanitizer, because GCC cannot combine the two (task 566). With
+`-fsanitize=thread`, every plain, volatile and atomic access calls the
+runtime in `kernel/memory/races.c`. It is a KCSAN-style watchpoint sampler:
+
+- about one plain read in a thousand per CPU arms one of 16 watchpoints.
+  Plain writes are watched only when they are unaligned or wider than 8
+  bytes, because aligned word writes count as atomic, as in KCSAN. The
+  runtime snapshots the value, waits 25 µs with interrupts masked, then
+  disarms the watchpoint and reads the value again;
+- every access on another CPU checks the armed watchpoints, and a write
+  that overlaps one, plain or marked, records its pc;
+- a race is reported when a write hit the watchpoint and the value
+  changed: `KCSAN: data race on N bytes at ADDR: read by cpu=A pc=..., write
+  by cpu=B pc=... value OLD -> NEW`, with the watcher's backtrace. Each pair
+  of pcs is reported once. A change with no hit (DMA, assembly or an
+  uninstrumented file) is only counted.
+
+Volatile and atomic accesses are marked and never arm a watchpoint. The
+runtime performs the atomics itself. `kcsaninfo` prints the counters.
+`kcsantest` has every CPU increment one plain counter
+(`kernel/memory/race_probes.c`) until the race on it is reported, for up to
+60 s. Start the secondary CPUs first (`irqinit`, `timerstart`, `smpstart`,
+`smpirq on`). `scripts/test-kcsan-qemu.py` checks that, and
+`test-fd-race-qemu.py` and `test-broker-share-qemu.py` take `--check-races`
+to run their four-CPU workloads on this kernel and require no race.

@@ -84,15 +84,16 @@ def baseline(guest):
             "asids_in_use": asids["in_use"], "open_files": int(files)}
 
 
-def storms(guest, log, count):
+def storms(guest, log, count, scale=1):
     # Only type into an idle shell: keys sent while a foreground program
-    # owns the terminal can be lost.
+    # owns the terminal can be lost. The -DataRaces kernel calls its detector
+    # on every access, so its budgets are scaled.
     for _ in range(count):
-        guest.send("bg 120 /boot/FORKCHK.ELF storm")
+        guest.send(f"bg {min(120 * scale, 300)} /boot/FORKCHK.ELF storm")
         guest.wait("job pid=", 30)
         time.sleep(0.3)
     guest.send("waitall")
-    end = time.monotonic() + 240
+    end = time.monotonic() + 240 * scale
     while sum(line.count(" exit=") for line in log.lines if "job pid=" in line) < count:
         guest.wait(" exit=", max(1, end - time.monotonic()))
     time.sleep(0.5)
@@ -118,7 +119,7 @@ def page_audit(guest, log, debug):
     return frames, owners
 
 
-def run(kernel, image, debug):
+def run(kernel, image, debug, check_races=False):
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
         disk = Path(directory) / "broker.img"
         shutil.copyfile(image, disk)
@@ -136,18 +137,19 @@ def run(kernel, image, debug):
                 guest.check("proclimits 16 3", "Process capacity: foreground=16 services=3")
                 guest.check("appsmpshell", "OurOS EL0 shell", 20)
                 time.sleep(0.5)
-                storms(guest, log, 1)  # warm the block cache and shared ELF pages
+                scale = 4 if check_races else 1
+                storms(guest, log, 1, scale)  # warm the block cache and shared ELF pages
                 guest.send("exit")
                 guest.wait("App resources restored", 60)
                 before = baseline(guest)
                 guest.check("kernellatency reset", "Kernel latency counters reset.")
                 guest.check("appsmpshell", "OurOS EL0 shell", 20)
                 time.sleep(0.5)
-                storms(guest, log, 4)
+                storms(guest, log, 4, scale)
                 guest.send("wc /boot/SHELL.ELF && cmp /boot/SHELL.ELF /boot/SHELL.ELF && echo read-done")
                 exact(guest, "read-done")
                 guest.send("/boot/THRCHK.ELF fdrace")
-                guest.wait("PASS: fdrace four threads", 120)
+                guest.wait("PASS: fdrace four threads", 120 * scale)
                 guest.wait("child exit=0", 30)
                 time.sleep(0.5)
                 guest.send("exit")
@@ -167,13 +169,19 @@ def run(kernel, image, debug):
                 assert calls["local"] + calls["brokered"] > 1000, calls
                 # The budget is for the release-shaped kernel; -DebugMemory timing differs.
                 assert debug or share <= budget["max_brokered_permille"], (calls, budget)
+                races = None
+                if check_races:  # -DataRaces kernel (task 566)
+                    reports = [line for line in log.lines if line.startswith("KCSAN: data race")]
+                    races = values(guest.check("kcsaninfo", "KCSAN watchpoints="))
+                    assert not reports and races["races"] == 0 and races["samples"] > 1000, (reports, races)
                 print(f"PASS: four fork storms of 100 children on four CPUs left memory {after['allocated']}, "
                       f"{after['heap_objects']} heap objects, {after['asids_in_use']} ASIDs and "
                       f"{after['open_files']} open files at the baseline; the broker owns {table['owns']} call "
                       f"numbers with no violation, and {share} per mille of {calls['local'] + calls['brokered']} "
                       f"slice calls were brokered (budget {budget['max_brokered_permille']}); page frames "
                       f"consistent with {frames['user']} user and {frames['table']} table pages and no refused "
-                      f"free" + (f", {owners['fork_audits']} fork-time owner audits of {owners['fork_pages']} pages clean." if debug else "."),
+                      f"free" + (f", {owners['fork_audits']} fork-time owner audits of {owners['fork_pages']} pages clean" if debug else "")
+                      + (f", no data race in {races['samples']} watched samples" if races else "") + ".",
                       flush=True)
             finally:
                 process.kill()
@@ -185,6 +193,9 @@ if __name__ == "__main__":
     parser.add_argument("image", type=Path)
     parser.add_argument("--kernel", type=Path)
     parser.add_argument("--debug-kernel", action="store_true", help="-DebugMemory kernel: check fork-time audits")
+    parser.add_argument("--check-races", action="store_true", help="-DataRaces kernel: require no data race")
     options = parser.parse_args()
-    default = "build/debug-memory/handoff-test/kernel.bin" if options.debug_kernel else "build/handoff-test/kernel.bin"
-    run((options.kernel or ROOT / default).resolve(), options.image.resolve(), options.debug_kernel)
+    default = ("build/debug-races/handoff-test/kernel.bin" if options.check_races
+               else "build/debug-memory/handoff-test/kernel.bin" if options.debug_kernel else "build/handoff-test/kernel.bin")
+    run((options.kernel or ROOT / default).resolve(), options.image.resolve(), options.debug_kernel or options.check_races,
+        options.check_races)

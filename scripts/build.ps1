@@ -2,7 +2,7 @@
 param([ValidateSet('check','virt','rpi5','rpi_zero2w','handoff-test')][string]$Target = 'check',
       [ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBuildFiles,[switch]$Rebuild,
       [ValidateSet('Gcc','Clang')][string]$Compiler='Gcc',[string]$ClangDirectory,
-      [switch]$DebugMemory,[string[]]$ExecPublicKey,[string[]]$PackageTrustPin,
+      [switch]$DebugMemory,[switch]$DataRaces,[string[]]$ExecPublicKey,[string[]]$PackageTrustPin,
       [ValidateSet('diagnostic','release')][string]$KernelProfile='diagnostic',
       [ValidateSet('auto','on','off')][string]$ThreadKernelStacks='auto',
       [ValidateSet('auto','on','off')][string]$Asid16='auto',
@@ -34,6 +34,9 @@ function Test-ObjectCurrent([string]$Object,[string]$CommandLine) {
 }
 . "$PSScriptRoot/rpi5-profile.ps1"
 if ($Console -eq 'header' -and $Target -ne 'rpi5') { throw '-Console header requires -Target rpi5' }
+# -DataRaces (task 566) is a -DebugMemory kernel with the data race detector
+# instead of the address sanitizer: GCC cannot combine the two.
+if ($DataRaces) { $DebugMemory=$true }
 if ($DebugMemory -and ($Target -notin @('virt','handoff-test') -or $Compiler -ne 'Gcc')) {
     throw '-DebugMemory requires the GCC QEMU virt or handoff-test target.'
 }
@@ -117,12 +120,14 @@ try {
             $common+='-DOUROS_RPI5_HEADER_UART=1'
         }
         if ($Compiler -eq 'Clang') { $out=$out.Replace('build/','build/clang/') }
+        $kasanFull=$DebugMemory -and !$DataRaces -and $Target -in @('virt','handoff-test')
         if ($DebugMemory) {
-            $out=$out.Replace('build/','build/debug-memory/')
+            $out=$out.Replace('build/',$(if ($DataRaces) { 'build/debug-races/' } else { 'build/debug-memory/' }))
             $common+='-DOUROS_DEBUG_MEMORY'
             # Whole-kernel sanitizer (task 565) on QEMU targets: the shadow
             # sits at a fixed address above the image in qemu_virt.ld.
-            if ($Target -in @('virt','handoff-test')) { $common+='-DOUROS_KASAN_FULL' }
+            if ($kasanFull) { $common+='-DOUROS_KASAN_FULL' }
+            if ($DataRaces) { $common+='-DOUROS_KCSAN' }
         }
         # The diagnostic profile (default) keeps known-answer self-test
         # commands. The release profile builds into its own directory and
@@ -132,11 +137,11 @@ try {
         # Pi images keep the per-CPU stack until a Pi 5 capture exists.
         # The whole-kernel sanitizer (task 565) shadows stacks at a fixed
         # offset from RAM, so -DebugMemory keeps the per-CPU stacks in RAM.
-        if ($DebugMemory -and $ThreadKernelStacks -eq 'on' -and $Target -in @('virt','handoff-test')) {
+        if ($kasanFull -and $ThreadKernelStacks -eq 'on') {
             throw '-DebugMemory QEMU builds use per-CPU kernel stacks; drop -ThreadKernelStacks on.'
         }
         if ($ThreadKernelStacks -eq 'on' -or
-            ($ThreadKernelStacks -eq 'auto' -and $Target -in @('virt','handoff-test') -and !$DebugMemory)) {
+            ($ThreadKernelStacks -eq 'auto' -and $Target -in @('virt','handoff-test') -and !$kasanFull)) {
             $common+='-DOUROS_THREAD_KERNEL_STACKS'
         }
         # 16-bit ASIDs where the CPU reports them (task 541). Pi images keep
@@ -235,7 +240,14 @@ try {
             if ($DebugMemory -and $source.EndsWith('.c') -and $source -ne 'kernel/memory/hardening.c') {
                 $optimize=@($optimize)+@('-fstack-protector-strong','-mstack-protector-guard=sysreg',
                     '-mstack-protector-guard-reg=tpidrro_el0','-mstack-protector-guard-offset=0')
-                if ($source -notin @('kernel/memory/heap.c','lib/memory.c')) {
+                if ($DataRaces) {
+                    # Every plain, volatile and atomic access calls the
+                    # detector (kernel/memory/races.c, never instrumented).
+                    if ($source -notin @('kernel/memory/heap.c','lib/memory.c','kernel/memory/races.c')) {
+                        $optimize+=@('-fsanitize=thread','--param=tsan-distinguish-volatile=1',
+                            '--param=tsan-instrument-func-entry-exit=0','-Wno-tsan')
+                    }
+                } elseif ($source -notin @('kernel/memory/heap.c','lib/memory.c')) {
                     $optimize+=@('-fsanitize=kernel-address','--param=asan-instrumentation-with-call-threshold=0')
                     if ($Target -in @('virt','handoff-test')) {
                         # Stack redzones, fake frames for use after return,
