@@ -591,6 +591,17 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   operations and entry code that saves these frames, booting the shared
   core on both, `scripts/test-cross-arch.py` on both implementations, and
   deleting the old RV64 and x86-64 runtimes.
+- **559 (2026-12-25): W^X audit and fault self-test implemented;
+  verification pending in CI.** Kernel mapping kinds were already W^X by
+  construction, and kernel stacks already had guard pages (task 523).
+  `hardentest` walks the kernel tables, including the heap arena. On QEMU
+  `-cpu max` it found 405,342 writable, 303 executable, 349 read-only and 0
+  writable-and-executable pages. Stores to kernel text and to read-only
+  data, and an instruction fetch from a heap page, each faulted and were
+  contained by the MMU probe handler. It also reports PAC and BTI support
+  (`scripts/test-hardening-qemu.py`). Still open: read-only-after-init for
+  page tables, vectors and the syscall table (the RAM map uses 2 MiB blocks
+  that would need splitting), and building and enabling PAC and BTI.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

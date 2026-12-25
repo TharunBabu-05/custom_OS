@@ -706,8 +706,83 @@ static void cache_info(void)
     }
 }
 
+/* Kernel memory hardening check (task 559). Every kernel mapping must be
+ * writable or executable at EL1, never both; a store to kernel text and to
+ * read-only data, and an instruction fetch from heap memory, must each be
+ * caught and contained by the probe handler. PAC and BTI are reported. */
+struct kernel_wx {
+    uint64_t writable, executable, readonly, both;
+};
+static void kernel_wx_walk(const uint64_t *table, unsigned level, struct kernel_wx *out)
+{
+    for (unsigned i = 0; i < 512; ++i) {
+        uint64_t d = table[i];
+        if (!(d & 1)) { continue; }
+        if (level < 3 && (d & 2)) {
+            kernel_wx_walk((const uint64_t *)(uintptr_t)(d & MMU_OUTPUT_MASK), level + 1, out);
+            continue;
+        }
+        uint64_t pages = level == 1 ? 512ULL * 512 : level == 2 ? 512 : 1;
+        bool writable = !(d & (1ULL << 7)), executable = !(d & (1ULL << 53));
+        if (writable && executable) {
+            out->both += pages;
+        } else if (writable) {
+            out->writable += pages;
+        } else if (executable) {
+            out->executable += pages;
+        } else {
+            out->readonly += pages;
+        }
+    }
+}
+
+static const char hardening_rodata[] = "OurOS read-only data probe";
+
+static void hardening_test(void)
+{
+    if (!mmu_ensure_enabled()) {
+        console_write("Hardening test requires the MMU.\n");
+        return;
+    }
+    struct kernel_wx wx = {0};
+    kernel_wx_walk(tables.entries[0], 1, &wx);
+    console_write("Kernel mappings pages: writable=");
+    console_u64(wx.writable);
+    console_write(" executable=");
+    console_u64(wx.executable);
+    console_write(" read_only=");
+    console_u64(wx.readonly);
+    console_write(" writable_and_executable=");
+    console_u64(wx.both);
+    console_write("\n");
+    void *heap = kmalloc(PAGE_SIZE);
+    uint64_t flags = irq_save();
+    bool text = probe((uintptr_t)hardening_test & ~(uintptr_t)(PAGE_SIZE - 1), true, false, false);
+    bool rodata = probe((uintptr_t)hardening_rodata, true, false, false);
+    bool data = heap && probe((uintptr_t)heap, false, true, false);
+    irq_restore(flags);
+    (void)kfree(heap);
+    uint64_t isar1, pfr1;
+    __asm__ volatile("mrs %0, id_aa64isar1_el1; mrs %1, id_aa64pfr1_el1" : "=r"(isar1), "=r"(pfr1));
+    bool pac = ((isar1 >> 4) & 0xf) || ((isar1 >> 8) & 0xf) || ((isar1 >> 24) & 0xf) || ((isar1 >> 28) & 0xf);
+    bool bti = (pfr1 & 0xf) != 0;
+    console_write("CPU PAC=");
+    console_write(pac ? "available" : "absent");
+    console_write(" BTI=");
+    console_write(bti ? "available" : "absent");
+    console_write(" (kernel not yet built with branch protection)\n");
+    console_write(
+        !wx.both && text && rodata && data
+            ? "PASS: kernel W^X, text and read-only data writes and heap execution all faulted and were contained.\n"
+            : "FAIL: kernel hardening check.\n");
+}
+
 bool mmu_command(const char *line)
 {
+    if (same(line, "hardentest")) {
+        hardening_test();
+        return true;
+    }
     if (same(line, "cacheinfo")) {
         cache_info();
         return true;

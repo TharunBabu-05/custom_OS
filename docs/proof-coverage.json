@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "b5a0735e59cc2d954765e9428ce6c4235fdece438158e56515bfa9e55e92a745",
+      "source_sha256": "c30a75fdc798b755dc94387b7ba3a314ddc0f824cf28d6cd88176d6ffafbfbd7",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",

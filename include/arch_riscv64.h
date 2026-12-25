@@ -79,8 +79,8 @@ static inline enum arch_trap arch_frame_trap(const struct exception_frame *f)
 /* Sv39 page faults do not report a table level; leaf (3) is assumed. */
 static inline struct arch_fault arch_frame_fault(const struct exception_frame *f)
 {
-    bool page = f->scause == RV_CAUSE_LOAD_PAGE || f->scause == RV_CAUSE_STORE_PAGE ||
-        f->scause == RV_CAUSE_INSTRUCTION_PAGE;
+    bool page =
+        f->scause == RV_CAUSE_LOAD_PAGE || f->scause == RV_CAUSE_STORE_PAGE || f->scause == RV_CAUSE_INSTRUCTION_PAGE;
     return (struct arch_fault){
         .address = f->stval,
         .kind = page ? ARCH_FAULT_TRANSLATION : ARCH_FAULT_PERMISSION,
