@@ -101,10 +101,17 @@ int app_main(void)
         if (state[i] != pattern[i]) { held = false; }
     }
     if (migrate) {
-        /* Give the whole CPU set back before reporting. */
-        bool reset = !uos_sched_control(UOS_SCHED_AFFINITY, 0, before.online);
+        /* Read the CPU while the last mask still pins it, then give the
+         * whole CPU set back: after the reset the scheduler may move it
+         * home again before a later query. */
         bool moved = !uos_sched_control(UOS_SCHED_CPU_GET, 0, (uintptr_t)&after) && after.cpu != before.cpu;
-        if (!reset || !moved) { held = false; }
+        bool reset = !uos_sched_control(UOS_SCHED_AFFINITY, 0, before.online);
+        if (held && (!reset || !moved)) {
+            uos_puts("FAIL: FP/SIMD migration did not move the process, registers intact pid=");
+            number(pid);
+            uos_puts("\n");
+            return 1;
+        }
         if (held) {
             uos_puts("FP/SIMD: live context migrated between CPUs from=");
             number(before.cpu);
