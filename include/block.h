@@ -38,6 +38,8 @@ struct block_device {
     struct block_io_stats *io_stats;
     unsigned batch_sectors; /* Zero uses the legacy controller limit. */
 };
+/* Sectors one read_batch call may move on this device. */
+unsigned block_batch_limit(const struct block_device *);
 enum block_result block_read(const struct block_device *device, uint64_t lba, void *sector);
 enum block_result block_read_window(const struct block_device *device, uint64_t lba, void *sector, unsigned contiguous);
 /* Read a resident clean sector without transport calls or cache mutation.

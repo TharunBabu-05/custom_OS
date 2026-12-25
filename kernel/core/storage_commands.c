@@ -3,6 +3,7 @@
 #include "partition.h"
 #include "platform_boot.h"
 #include "block.h"
+#include "block_queue.h"
 #include "xhci_test.h"
 #include "sdhci.h"
 #include "vfs.h"
@@ -818,8 +819,80 @@ static void recovery_diagnostics(void)
     console_write("RECOVERY DIAGNOSTICS END\n");
 }
 
+/* blkqbench (task 554): 256 single-sector reads in random and in
+ * sequential order, issued directly and through the block queue. Four
+ * separate LBA ranges keep one run from warming another's cache. */
+enum { BENCH_READS = 256, BENCH_BASE = 4096, BENCH_SPAN = 8192 };
+static unsigned char bench_sectors[BENCH_READS][512];
+static struct block_request bench_requests[BENCH_READS];
+
+static uint64_t bench_direct(const struct block_device *device, const uint64_t *lbas)
+{
+    uint64_t start = timer_ticks();
+    for (unsigned i = 0; i < BENCH_READS; ++i) {
+        if (block_read(device, lbas[i], bench_sectors[i]) != BLOCK_OK) { return 0; }
+    }
+    return timer_ticks() - start;
+}
+
+static uint64_t bench_queued(const struct block_device *device, const uint64_t *lbas, struct block_queue *q)
+{
+    uint64_t start = timer_ticks(), hz = timer_frequency();
+    block_queue_init(q, device, hz / 20, hz / 2);
+    for (unsigned i = 0; i < BENCH_READS; ++i) {
+        bench_requests[i] =
+            (struct block_request){.op = BLOCK_OP_READ, .lba = lbas[i], .count = 1, .buffer = bench_sectors[i]};
+        if (!block_queue_submit(q, &bench_requests[i], start)) { return 0; }
+    }
+    while (!block_queue_idle(q)) { (void)block_queue_run(q, timer_ticks(), BENCH_READS); }
+    return q->stats.failures ? 0 : timer_ticks() - start;
+}
+
+static void block_queue_bench(void)
+{
+    const struct block_device *device = vfs_boot_block_device();
+    if (!device || device->sectors < BENCH_BASE + 4 * BENCH_SPAN) {
+        console_write("blkqbench: mount /boot first (storageinit).\n");
+        return;
+    }
+    uint64_t lbas[4][BENCH_READS], seed = timer_ticks() | 1, hz = timer_frequency();
+    for (unsigned i = 0; i < BENCH_READS; ++i) {
+        for (unsigned r = 0; r < 2; ++r) {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            lbas[r][i] = BENCH_BASE + r * BENCH_SPAN + seed % BENCH_SPAN;
+        }
+        lbas[2][i] = BENCH_BASE + 2 * BENCH_SPAN + i;
+        lbas[3][i] = BENCH_BASE + 3 * BENCH_SPAN + i;
+    }
+    struct block_queue random_q, sequential_q;
+    uint64_t times[4] = {
+        bench_direct(device, lbas[0]), bench_queued(device, lbas[1], &random_q), bench_direct(device, lbas[2]),
+        bench_queued(device, lbas[3], &sequential_q)};
+    static const char *const names[4] = {
+        " random_direct_us=", " random_queued_us=", " sequential_direct_us=", " sequential_queued_us="};
+    console_write(
+        times[0] && times[1] && times[2] && times[3] ? "Block queue reads=256" : "FAIL: block queue reads=256");
+    for (unsigned i = 0; i < 4; ++i) {
+        console_write(names[i]);
+        console_u64(hz ? times[i] * 1000000 / hz : 0);
+    }
+    console_write(" random_merged=");
+    console_u64(random_q.stats.merged);
+    console_write(" sequential_merged=");
+    console_u64(sequential_q.stats.merged);
+    console_write(" sequential_dispatches=");
+    console_u64(sequential_q.stats.dispatches);
+    console_write("\n");
+}
+
 bool storage_command(const char *line)
 {
+    if (same(line, "blkqbench")) {
+        block_queue_bench();
+        return true;
+    }
     if (same(line, "devices")) {
         if (attached) {
             console_write("Boot storage transport=");

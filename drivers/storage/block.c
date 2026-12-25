@@ -24,7 +24,7 @@ static struct {
     uint64_t batches, sectors;
 } stage;
 
-static unsigned batch_limit(const struct block_device *device)
+unsigned block_batch_limit(const struct block_device *device)
 {
     unsigned limit = device->batch_sectors ? device->batch_sectors : BLOCK_BATCH_SECTORS;
     return limit > BLOCK_MAX_BATCH_SECTORS ? BLOCK_MAX_BATCH_SECTORS : limit;
@@ -176,8 +176,8 @@ static enum block_result read_window(const struct block_device *device, uint64_t
     }
     ++cache_misses;
     unsigned count = 1;
-    while (device->read_batch && count < contiguous && count < batch_limit(device) && count < device->sectors - lba &&
-           !cache_find(device, lba + count)) {
+    while (device->read_batch && count < contiguous && count < block_batch_limit(device) &&
+           count < device->sectors - lba && !cache_find(device, lba + count)) {
         ++count;
     }
     if (count == 1) {
@@ -221,7 +221,7 @@ static enum block_result drain_oldest(const struct block_device *device)
     if (next && (next->first <= page->first || next->first - page->first != SECTORS_PER_PAGE)) { next = NULL; }
     while (page->dirty) {
         unsigned first = (unsigned)__builtin_ctz(page->dirty), count = 1;
-        while (count < batch_limit(device) && first + count < SECTORS_PER_PAGE &&
+        while (count < block_batch_limit(device) && first + count < SECTORS_PER_PAGE &&
                (page->dirty & (1u << (first + count)))) {
             ++count;
         }
@@ -229,7 +229,7 @@ static enum block_result drain_oldest(const struct block_device *device)
         unsigned char joined[BLOCK_MAX_BATCH_SECTORS * SECTOR_BYTES];
         const unsigned char *bytes = staged_sector(stage.head, first);
         if (next && first + count == SECTORS_PER_PAGE) {
-            while (from_next + count < batch_limit(device) && (next->dirty & (1u << from_next))) { ++from_next; }
+            while (from_next + count < block_batch_limit(device) && (next->dirty & (1u << from_next))) { ++from_next; }
             if (from_next) {
                 for (unsigned i = 0; i < count; ++i) {
                     copy_sector(joined + i * SECTOR_BYTES, bytes + i * SECTOR_BYTES);

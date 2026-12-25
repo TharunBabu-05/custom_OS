@@ -7,6 +7,9 @@ void vfs_identity(unsigned uid, unsigned gid);
 void vfs_identity_groups(const unsigned *groups, unsigned count);
 /* VFS name cache for FAT32 lookups (task 552); off flushes it. */
 void vfs_name_cache_set(bool enabled);
+/* The block device under the mounted /boot volume, or NULL (task 554). */
+struct block_device;
+const struct block_device *vfs_boot_block_device(void);
 void vfs_name_cache_stats(bool *enabled, uint64_t *hits, uint64_t *misses);
 #include "fat32.h"
 #include "persist.h"

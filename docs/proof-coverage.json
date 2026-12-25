@@ -133,7 +133,7 @@
     },
     "Local filesystems and package management": {
       "maturity": "works",
-      "source_sha256": "7437c61e9236cfe38a22383ce4fcbf28bfef488368038e115f79944b4a14795a",
+      "source_sha256": "8aecfb0f4cbe590cf8c7e195b8276894974aa01f36b05696511c01207e22afa2",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-storage-migration-power-cut-2026-11-27.txt",
@@ -144,7 +144,7 @@
     },
     "OurFS v7": {
       "maturity": "partial",
-      "source_sha256": "a3f1efbc1ecaaa6b58b09213fae5830903bcca6d5b00a40d4e9fc3261ffc20f1",
+      "source_sha256": "c742da14b80c0af019d20e6fc287d2c26af2c3870ed67ee74b1717f119da0dff",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -188,13 +188,13 @@
     },
     "WPA3 Wi-Fi, DNS and ping": {
       "maturity": "works",
-      "source_sha256": "b49c200b70625189a33a07d2afa38a7f425a11df09f811667810d4900a5d6bcd",
+      "source_sha256": "478bb406d0a8883376f561505513820039b68f9b01afb627438c366dd9caf69c",
       "physical_captures": 3,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
       "capture_commit": "b6d669b",
       "status": "stale",
-      "changed_files": 16,
+      "changed_files": 17,
       "capture_date": "2026-12-05"
     },
     "TLS and HTTPS": {

@@ -1602,6 +1602,7 @@ static enum fs_result union_copy_up(const char *path, char upper[RAMFS_PATH_MAX]
     return r;
 }
 enum fs_result vfs_mount_boot(const struct block_device *device) { return vfs_mount_boot_slot(device, 0); }
+const struct block_device *vfs_boot_block_device(void) { return boot.ready ? &boot.device : NULL; }
 enum fs_result vfs_mount_boot_slot(const struct block_device *device, unsigned partition)
 {
     if (boot.ready) { return FS_BUSY; }

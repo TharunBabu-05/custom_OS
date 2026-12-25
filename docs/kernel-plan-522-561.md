@@ -556,6 +556,18 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   only root without the RAMFS layer, a page-cache tmpfs at `/tmp`, init as
   PID 1 adopting orphans (the kernel stops children with their parent
   today), and persistence across reboots in this test.
+- **554 (2026-12-25): request queue implemented; verification pending in
+  CI.** `drivers/storage/block_queue.c` takes asynchronous submissions with
+  completion callbacks. It orders requests by elevator with deadline
+  dispatch (reads 50 ms, writes 500 ms by default), merges contiguous reads
+  into device batches (up to the device's batch limit), treats FLUSH as a
+  barrier, and flushes after FUA writes. `tests/block_queue_host.c` checks
+  each rule. `blkqbench` on QEMU USB storage
+  (`scripts/test-block-queue-qemu.py`) recorded 256 sequential reads in
+  6.2 ms queued against 17.1 ms direct, and random reads in 28.3 against
+  31.3 ms. Still open: moving the filesystems onto the queue,
+  interrupt-driven VirtIO block and NVMe completions, and the v7 `fsync`
+  and power-cut fixtures through the queue.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,
