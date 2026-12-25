@@ -143,6 +143,26 @@ static void exhaustive_affinity(void)
     puts("PASS: all 65536 four-task affinity combinations match maximum dispatch cardinality.");
 }
 
+/* Task 542: a lane runs its deadline task first, then the highest real-time
+ * priority, then the lowest virtual runtime (first pushed among equals). */
+static void fair_and_realtime(void)
+{
+    struct run_queue q = {.online = 1};
+    struct run_link links[5] = {0};
+    unsigned picks[RUN_QUEUE_CPUS], stolen;
+    static const uint64_t vruntime[4] = {50, 10, 30, 10};
+    for (unsigned i = 0; i < 4; ++i) {
+        run_queue_push_policy(&q, &links[i], i, 0, 1, 2, false, 0);
+        links[i].vruntime = vruntime[i];
+    }
+    links[2].rt = 5;
+    run_queue_push_policy(&q, &links[4], 4, 0, 1, 2, false, 900);
+    static const unsigned order[5] = {4, 2, 1, 3, 0};
+    for (unsigned i = 0; i < 5; ++i) { assert(run_queue_select(&q, picks, &stolen) == 1 && picks[0] == order[i]); }
+    assert(!q.ready);
+    puts("PASS: deadline, then real-time priority, then lowest virtual runtime with FIFO ties.");
+}
+
 int main(void)
 {
     unsigned picks[RUN_QUEUE_CPUS], stolen;
@@ -155,6 +175,7 @@ int main(void)
         for (unsigned cpu = 0; cpu < RUN_QUEUE_CPUS; ++cpu) { assert(picks[cpu] == round * RUN_QUEUE_CPUS + cpu); }
     }
     assert(!q.ready && !run_queue_select(&q, picks, &stolen) && !stolen);
+    fair_and_realtime();
 
     q = (struct run_queue){.online = 0xd};
     run_queue_push(&q, &links[31], 31, 3);

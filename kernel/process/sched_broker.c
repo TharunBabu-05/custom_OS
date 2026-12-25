@@ -99,6 +99,26 @@ static unsigned process_affinity(const struct process *p) { return p->affinity ?
 unsigned proc_effective_quantum(const struct process *p)
 { return p->boost > p->quantum_ticks ? p->boost : p->quantum_ticks; }
 
+/* The fair clock follows the virtual runtime of dispatched tasks. A task
+ * that slept or was just created starts at most two NORMAL quanta behind
+ * it, so it cannot monopolize the CPU to catch up. */
+static uint64_t proc_fair_clock;
+
+static uint64_t fair_slack(void) { return 2 * UOS_SCHED_NORMAL * (timer_frequency() / 100); }
+
+static void fair_normalize(struct process *p)
+{
+    uint64_t slack = fair_slack();
+    if (proc_fair_clock > slack && p->vruntime < proc_fair_clock - slack) { p->vruntime = proc_fair_clock - slack; }
+}
+
+void proc_fair_charge(struct process *p, uint64_t elapsed)
+{
+    unsigned weight = p->quantum_ticks ? p->quantum_ticks : UOS_SCHED_NORMAL;
+    if (proc_fair_clock < p->vruntime) { proc_fair_clock = p->vruntime; }
+    p->vruntime += elapsed * UOS_SCHED_NORMAL / weight;
+}
+
 static bool runnable_edf(const struct process *p) { return !p->edf.period || (!p->edf.closed && p->edf.remaining); }
 
 void proc_group_advance(struct resource_group *group, uint64_t now)
@@ -166,9 +186,14 @@ void proc_enqueue_ready(struct process *p)
     if (!runnable_edf(p) || (p->group && !proc_group_remaining(p->group, timer_ticks()))) { return; }
     if (proc_runnable.online && !p->ready_since) { p->ready_since = timer_ticks(); }
     unsigned affinity = p->edf.period ? 1u << p->edf.cpu : process_affinity(p);
+    fair_normalize(p);
     run_queue_push_policy(
         &proc_runnable, &p->ready_link, p->slot, p->last_cpu, affinity, proc_effective_quantum(p),
         p->boost > p->quantum_ticks, p->edf.period ? p->edf.deadline : 0);
+    if (p->ready_link.queued) {
+        p->ready_link.vruntime = p->vruntime;
+        p->ready_link.rt = p->rt_priority;
+    }
 }
 
 void proc_refresh_ready(struct process *p)
@@ -265,7 +290,7 @@ static struct process *cpu_schedule_target(struct process *p, uint64_t pid)
 int64_t proc_cpu_sched_control(struct process *p, const struct exception_frame *f)
 {
     uint64_t action = ARCH_SYSCALL_ARG(f, 0), argument = ARCH_SYSCALL_ARG(f, 2);
-    if (action > UOS_SCHED_SNAPSHOT) { return UOS_ERROR; }
+    if (action > UOS_SCHED_REALTIME) { return UOS_ERROR; }
     if (action == UOS_SCHED_SNAPSHOT) {
         if (p->namespaces.ipc) { return UOS_EACCES; }
         namespace_publish_mounts();
@@ -292,6 +317,14 @@ int64_t proc_cpu_sched_control(struct process *p, const struct exception_frame *
         return 0;
     }
     if (target->slot >= SERVICE_SLOT_BASE) { return UOS_EACCES; }
+    if (action == UOS_SCHED_REALTIME) {
+        if (argument > UOS_SCHED_RT_MAX) { return UOS_ERROR; }
+        if (argument && target->edf.period) { return UOS_EBUSY; }
+        target->rt_priority = (unsigned)argument;
+        target->slice_left = 0;
+        proc_refresh_ready(target);
+        return 0;
+    }
     if (action == UOS_SCHED_WEIGHTED) {
         if (argument && argument != UOS_SCHED_LOW && argument != UOS_SCHED_NORMAL && argument != UOS_SCHED_HIGH) {
             return UOS_ERROR;
@@ -624,17 +657,29 @@ bool proc_trace_return(struct process *p, const struct exception_frame *frame)
     return true;
 }
 
+/* Real-time tasks first (highest priority, round robin among equals), then
+ * the inherited-priority order while a boost is active, then the fair task
+ * with the lowest virtual runtime, round robin among equals. */
 unsigned proc_next_ready(unsigned first, unsigned base, unsigned count)
 {
     if (!count) { return NO_TASK; }
-    unsigned ordinal = first % count, best = NO_TASK, start = NO_TASK, priority = 0;
+    unsigned ordinal = first % count, best = NO_TASK, fair = NO_TASK, realtime = NO_TASK, priority = 0, rt = 0;
+    uint64_t lowest = 0;
     bool inherited = false;
     for (unsigned step = 0; step < count; ++step) {
         unsigned slot = proc_scheduled_slot(base + ordinal);
         struct process *p = proc_task_at(slot);
         if (proc_live(p) && p->status == READY && !p->suspended_at && !proc_trace_return(p, &p->context) &&
             (!p->group || proc_group_remaining(p->group, timer_ticks()))) {
-            if (start == NO_TASK) { start = slot; }
+            fair_normalize(p);
+            if (fair == NO_TASK || p->vruntime < lowest) {
+                fair = slot;
+                lowest = p->vruntime;
+            }
+            if (p->rt_priority > rt) {
+                realtime = slot;
+                rt = p->rt_priority;
+            }
             unsigned effective = proc_effective_quantum(p);
             if (best == NO_TASK || effective > priority) {
                 best = slot;
@@ -644,7 +689,8 @@ unsigned proc_next_ready(unsigned first, unsigned base, unsigned count)
         }
         if (++ordinal == count) { ordinal = 0; }
     }
-    return inherited ? best : start;
+    if (realtime != NO_TASK) { return realtime; }
+    return inherited ? best : fair;
 }
 
 void proc_dispatch(unsigned next, bool timer)
@@ -673,6 +719,7 @@ void proc_account_tick(struct process *p)
 {
     proc_cpu_user_time[0] += timer_frequency() / 100;
     ++p->user_ticks;
+    proc_fair_charge(p, timer_frequency() / 100);
     if (p->slice_left) { --p->slice_left; }
     for (unsigned i = 0; i < proc_scheduled_slots(); ++i) {
         struct process *peer = proc_task_at(proc_scheduled_slot(i));
@@ -1626,6 +1673,7 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
                 for (struct resource_group *g = p->group; g; g = g->parent) { g->reserved -= reserved[i]; }
                 proc_group_account(p->group, slices[i].begin, slices[i].end);
                 edf_charge(&p->edf, elapsed);
+                proc_fair_charge(p, elapsed);
                 proc_cpu_user_time[p->last_cpu] += elapsed;
                 cpu_busy[p->last_cpu] = elapsed;
                 p->calls += slices[i].scalar_calls;

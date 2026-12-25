@@ -6,8 +6,8 @@
 enum { RUN_QUEUE_CPUS = 4 };
 struct run_link {
     struct run_link *previous, *next;
-    unsigned slot, cpu, affinity, priority;
-    uint64_t deadline;
+    unsigned slot, cpu, affinity, priority, rt;
+    uint64_t deadline, vruntime;
     bool queued, inherited;
 };
 struct run_queue {
@@ -24,6 +24,10 @@ void run_queue_push(struct run_queue *, struct run_link *, unsigned slot, unsign
 void run_queue_push_policy(
     struct run_queue *, struct run_link *, unsigned slot, unsigned preferred_cpu, unsigned affinity, unsigned priority,
     bool inherited, uint64_t deadline);
+/* Order inside a CPU's queue: deadline tasks (EDF), then the highest
+ * fixed real-time priority, then (with priority inheritance active) the
+ * highest priority, then the fair class's lowest virtual runtime (task 542).
+ * The caller sets link->rt and link->vruntime after a push. */
 void run_queue_remove(struct run_queue *, struct run_link *);
 /* Idle CPUs choose affinity-compatible work using deadlines and queue pressure. */
 void run_queue_sample(struct run_queue *, unsigned cpu, uint64_t busy, uint64_t total);

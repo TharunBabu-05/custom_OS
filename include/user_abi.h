@@ -556,8 +556,12 @@ enum {
     UOS_SCHED_CPUSET = 2,
     UOS_SCHED_DEADLINE = 3,
     UOS_SCHED_WEIGHTED = 4,
-    UOS_SCHED_SNAPSHOT = 5
+    UOS_SCHED_SNAPSHOT = 5,
+    /* Fixed-priority real-time class (task 542): argument 1..UOS_SCHED_RT_MAX
+     * runs the task before every fair task; 0 returns it to the fair class. */
+    UOS_SCHED_REALTIME = 6
 };
+enum { UOS_SCHED_RT_MAX = 99 };
 enum {
     UOS_SNAPSHOT_PROCESS = 1,
     UOS_SNAPSHOT_ROOT = 2,

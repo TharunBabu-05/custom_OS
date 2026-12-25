@@ -258,6 +258,11 @@ struct process {
     bool kparked;
     bool thread_detached;
     uint64_t user_ticks, ready_ticks, user_tick_remainder, ready_tick_remainder, symbol_bias;
+    /* Fair class (task 542): CPU time scaled by UOS_SCHED_NORMAL / weight,
+     * in counter ticks. rt_priority > 0 puts the task in the fixed-priority
+     * real-time class, which runs before every fair task. */
+    uint64_t vruntime;
+    unsigned rt_priority;
     unsigned slot, last_cpu, page_charge, page_limit, descriptor_limit;
     unsigned quantum_ticks, slice_left, permissions, affinity, cpuset, boost, inherited, visited;
     struct edf_task edf;
@@ -650,6 +655,8 @@ extern unsigned proc_hashes_pending;
 extern struct file_hash_job *proc_hash_computing;
 
 unsigned proc_effective_quantum(const struct process *p);
+/* Charge elapsed counter ticks of CPU time to the fair class. */
+void proc_fair_charge(struct process *p, uint64_t elapsed);
 
 void proc_group_advance(struct resource_group *group, uint64_t now);
 

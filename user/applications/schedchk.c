@@ -62,6 +62,87 @@ static int compare(uint64_t low, uint64_t high)
     return 0;
 }
 
+/* Fair class (task 542): three CPU-bound children with weights 1, 2 and 4
+ * share one CPU for 10 s. Each share must be within 5 % of weight / 7. */
+static int fair_shares(void)
+{
+    static const unsigned weights[3] = {UOS_SCHED_LOW, UOS_SCHED_NORMAL, UOS_SCHED_HIGH};
+    uint64_t pid[3], ticks[3], total = 0;
+    struct uos_sched_info start[3], end[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        struct app_args args = {0};
+        word(&args, "/boot/SPIN.ELF");
+        /* Plain spawn allows two children; the extended call allows UOS_JOB_MAX. */
+        int64_t child = uos_spawn_ex(&args, 30, 0, 0);
+        CHECK(child > 0);
+        pid[i] = (uint64_t)child;
+    }
+    /* A spawned child accepts scheduling changes once its image is loaded. */
+    CHECK(!uos_sleep_ms(100));
+    for (unsigned i = 0; i < 3; ++i) { CHECK(!uos_sched_set(pid[i], weights[i])); }
+    CHECK(!uos_sleep_ms(200));
+    for (unsigned i = 0; i < 3; ++i) { CHECK(!uos_sched_get(pid[i], &start[i])); }
+    for (unsigned second = 0; second < 10; ++second) { CHECK(!uos_sleep_ms(1000)); }
+    for (unsigned i = 0; i < 3; ++i) {
+        CHECK(!uos_sched_get(pid[i], &end[i]));
+        ticks[i] = end[i].user_ticks - start[i].user_ticks;
+        total += ticks[i];
+    }
+    uos_puts("Fair shares permille low=");
+    number(ticks[0] * 1000 / (total ? total : 1));
+    uos_puts(" normal=");
+    number(ticks[1] * 1000 / (total ? total : 1));
+    uos_puts(" high=");
+    number(ticks[2] * 1000 / (total ? total : 1));
+    uos_puts(" expected=142/285/571 ticks=");
+    number(total);
+    uos_puts("\n");
+    CHECK(total >= 500);
+    for (unsigned i = 0; i < 3; ++i) {
+        uint64_t expected = total * weights[i], measured = ticks[i] * 7;
+        uint64_t error = measured > expected ? measured - expected : expected - measured;
+        CHECK(error * 20 <= expected);
+    }
+    for (unsigned i = 0; i < 3; ++i) { CHECK(!uos_child_cancel(pid[i]) && uos_wait(pid[i]) == 130); }
+    uos_puts("PASS: fair class shares one CPU by weight within 5 % over 10 s.\n");
+    return 0;
+}
+
+/* Burn 1.2 s of CPU, then exit. */
+static int burn(void)
+{
+    int64_t start = uos_time_us();
+    while (uos_time_us() - start < 1200000) { __asm__ volatile("" ::: "memory"); }
+    return 0;
+}
+
+/* A real-time child runs before every fair task: on one CPU a fair spinner
+ * gets almost no time while it runs. */
+static int realtime_class(void)
+{
+    int64_t fair = spawn("/boot/SPIN.ELF", 0);
+    CHECK(fair > 0 && !uos_sleep_ms(100));
+    int64_t rt = spawn(app, "burn");
+    CHECK(rt > 0 && !uos_sleep_ms(20));
+    CHECK(uos_sched_control(UOS_SCHED_REALTIME, (uint64_t)rt, UOS_SCHED_RT_MAX + 1) == UOS_ERROR);
+    CHECK(!uos_sched_control(UOS_SCHED_REALTIME, (uint64_t)rt, 10));
+    struct uos_sched_info before, after;
+    CHECK(!uos_sched_get((uint64_t)fair, &before));
+    int64_t waited = uos_time_us();
+    CHECK(!uos_wait((uint64_t)rt));
+    waited = uos_time_us() - waited;
+    CHECK(!uos_sched_get((uint64_t)fair, &after));
+    uos_puts("Real-time burn waited_ms=");
+    number((uint64_t)waited / 1000);
+    uos_puts(" fair_ticks_meanwhile=");
+    number(after.user_ticks - before.user_ticks);
+    uos_puts("\n");
+    CHECK(waited >= 1000000 && after.user_ticks - before.user_ticks <= 5);
+    CHECK(!uos_child_cancel((uint64_t)fair) && uos_wait((uint64_t)fair) == 130);
+    uos_puts("PASS: real-time class runs before the fair class.\n");
+    return 0;
+}
+
 static int inherited(void)
 {
     CHECK(uos_signal_wait(3000) == UOS_SIGUSR1);
@@ -86,6 +167,9 @@ int app_main(void)
         char mode[16];
         CHECK(uos_arg(1, mode, sizeof(mode)) > 0);
         if (mode[0] == 'i') { return inherited(); }
+        if (mode[0] == 'f') { return fair_shares(); }
+        if (mode[0] == 'r') { return realtime_class(); }
+        if (mode[0] == 'b') { return burn(); }
         CHECK(info.quantum_ticks == UOS_SCHED_HIGH);
         if (mode[0] == 'd') { return 0; }
         CHECK(mode[0] == 'e' && info.user_ticks >= 8);

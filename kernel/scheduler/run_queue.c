@@ -84,16 +84,18 @@ void run_queue_push(struct run_queue *q, struct run_link *link, unsigned slot, u
 
 static struct run_link *eligible_head(struct run_link *head, unsigned cpu, bool check_priority)
 {
-    struct run_link *first = 0, *best = 0;
+    struct run_link *fair = 0, *best = 0, *realtime = 0;
     bool inherited = false;
     for (struct run_link *p = head; p; p = p->next) {
         if (!(p->affinity & (1u << cpu))) { continue; }
-        if (p->deadline || !check_priority) { return p; }
-        if (!first) { first = p; }
+        if (p->deadline) { return p; }
+        if (p->rt && (!realtime || p->rt > realtime->rt)) { realtime = p; }
+        if (!fair || p->vruntime < fair->vruntime) { fair = p; }
         if (!best || p->priority > best->priority) { best = p; }
         inherited |= p->inherited;
     }
-    return inherited ? best : first;
+    if (realtime) { return realtime; }
+    return check_priority && inherited ? best : fair;
 }
 
 void run_queue_remove(struct run_queue *q, struct run_link *link)

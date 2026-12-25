@@ -414,6 +414,19 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   two bases differ and runs a fork storm at the new base. The kernel image
   does not move until 537's TTBR1 layout exists, so symbols resolve
   unchanged. Seven bits of slot entropy is a floor, not the goal.
+- **542 (2026-12-25): implemented; verification pending in CI.** Ordinary
+  processes are in a fair class. Each one's virtual runtime grows by its CPU
+  time times NORMAL / weight (weights LOW 1, NORMAL 2, HIGH 4), charged per
+  tick on one CPU and per slice in multicore rounds. Dispatch takes the
+  lowest virtual runtime, round robin among equals. A task that slept or is
+  new starts at most two NORMAL quanta behind the fair clock. A new
+  fixed-priority real-time class (`UOS_SCHED_REALTIME`, priority 1–99,
+  appended to the ABI) runs before the fair class; EDF still runs before
+  both, and priority inheritance keeps its order. `SCHEDCHK.ELF fair`
+  measured shares of 142/286/570 per mille against 142/285/571 over 10 s on
+  one CPU. `SCHEDCHK.ELF realtime` left a fair spinner 0 ticks during a 1.2 s
+  real-time burn (`scripts/test-fair-sched-qemu.py`). Still open: the
+  four-CPU share measurement, which depends on the load balancing in 544.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,
