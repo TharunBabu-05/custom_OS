@@ -5,6 +5,8 @@
 #include "tcp.h"
 enum { PROCESS_LIMIT = 8, SERVICE_LIMIT = 3, SERVICE_NAME_MAX = 15 };
 enum { PROCESS_BATCH_SECONDS = 2, PROCESS_MULTI_MAX_SECONDS = 30 };
+/* Routed workers that multicore EL0 needs besides the boot CPU. */
+enum { PROCESS_MULTI_MIN_WORKERS = 2 };
 void process_setup(uintptr_t dtb);
 /* Foreground EL0 batch with timer slices and boot-CPU kernel brokering.
  * 0 = all exited successfully, 1 = contained process failure, 2 = refused. */

@@ -539,7 +539,7 @@ static void startup(bool record, bool report)
         started_workers = counts.ready || counts.parked || counts.faulted || counts.transitioning;
         if (counts.ready) {
             (void)smp_command("smpirq on", (const void *)firmware_dtb);
-            multicore = smp_user_workers(&mask) >= 1;
+            multicore = smp_user_workers(&mask) >= PROCESS_MULTI_MIN_WORKERS;
         }
         console_write(multicore ? "Startup SMP: routed EL0 workers ready.\n" : "Startup SMP: boot CPU shell.\n");
     }

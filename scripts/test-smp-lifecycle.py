@@ -58,15 +58,19 @@ def verify_startup(kernel, image, logs):
     qemu = ROOT / ".dist/qemu/qemu-system-aarch64.exe"
     memory = []
     with tempfile.TemporaryDirectory(dir=logs) as scratch:
-        for mode, option in (("auto", ""), ("off", " ouros.smp=off")):
+        # Two CPUs leave one worker, too few for multicore EL0: the shell must
+        # still start, on the boot CPU.
+        for mode, option, cpus in (("auto", "", 4), ("off", " ouros.smp=off", 4), ("pair", "", 2)):
             disk = Path(scratch) / f"startup-{mode}.img"
             shutil.copyfile(image, disk)
             with Guest(qemu, kernel, disk, 0, logs / f"smp-startup-{mode}.log",
-                       append="ouros.startup=shell" + option, smp=4) as guest:
+                       append="ouros.startup=shell" + option, smp=cpus) as guest:
                 guest.wait("Boot menu", 60)
                 guest.send("1")
                 if mode == "auto":
                     guest.wait("Startup SMP: routed EL0 workers ready")
+                elif mode == "pair":
+                    guest.wait("Startup SMP: boot CPU shell")
                 guest.wait("OurOS EL0 shell")
                 guest.app("run /boot/HELLO.ELF", "Hello from an OurOS EL0 application.")
                 guest.send("exit")
@@ -78,9 +82,9 @@ def verify_startup(kernel, image, logs):
                 if any("cleanup unverified" in line for line in guest.lines):
                     raise RuntimeError("Automatic startup left secondary workers active")
                 guest.poweroff()
-    if memory[0] != memory[1]:
+    if len(set(memory)) != 1:
         raise RuntimeError(f"Automatic startup memory drift: {memory}")
-    print("PASS: default multicore startup, opt-out and equal post-shell page counts.")
+    print("PASS: default multicore startup, opt-out, two-CPU startup and equal post-shell page counts.")
 
 
 if __name__ == "__main__":

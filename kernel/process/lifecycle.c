@@ -722,7 +722,7 @@ int proc_run(
         return 2;
     }
     unsigned worker_mask, workers = smp_user_workers(&worker_mask);
-    if (multicore && workers < 2) {
+    if (multicore && workers < PROCESS_MULTI_MIN_WORKERS) {
         console_write("Multicore EL0 requires two routed workers. Use smpstart and smpirq on.\n");
         return 2;
     }
