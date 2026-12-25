@@ -765,8 +765,10 @@ static const char hardening_rodata[] = "OurOS read-only data probe";
 /* Branch protection (task 564). One instruction key A, from boot entropy,
  * serves every CPU; kernel_main and smp_worker_main load it and never
  * return. */
+#ifdef OUROS_BRANCH_PROTECTION
 static uint64_t pac_key[2] __ro_after_init;
 static bool pac_on __ro_after_init;
+#endif
 
 static uint64_t isar1(void)
 {
