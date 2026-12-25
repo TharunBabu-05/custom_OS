@@ -152,3 +152,6 @@ The [extended roadmap](remaining-os-roadmap.md#extended-plan) tracks the
 next stages for local hardware, system installation, networking and drivers.
 The [kernel plan (tasks 522–561)](kernel-plan-522-561.md) covers the kernel
 execution model, memory management, scheduling, processes and the VFS.
+The [next plan (tasks 562–621)](ouros-plan-562-621.md) adds 25 new features
+and 35 upgrades across the kernel, storage, networking, security, the
+desktop, developer tools, portability and reliability.

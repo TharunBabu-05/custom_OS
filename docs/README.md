@@ -35,6 +35,7 @@ Forward-looking plans; check os-status.md for what is done.
 - [Consolidation roadmap](consolidation-roadmap.md)
 - [OurOS implementation and verification plan](implementation-plan.md)
 - [OurOS kernel plan · tasks 522–561](kernel-plan-522-561.md)
+- [OurOS plan · tasks 562–621](ouros-plan-562-621.md)
 - [OurOS Pi 5 platform driver plan](platform-driver-plan.md)
 - [Remaining operating-system work](remaining-os-roadmap.md)
 

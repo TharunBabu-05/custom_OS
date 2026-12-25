@@ -1,0 +1,223 @@
+# OurOS plan · tasks 562–621
+
+These 60 tasks take OurOS from a capable research kernel to a system that
+holds up as a daily environment: a complete kernel address space, disk-backed
+storage at scale, a fuller POSIX process model, networking that serves real
+clients, a desktop with real text and sound, a self-hosting developer
+platform, three architectures on one core, and continuous reliability
+checks. Each task is marked:
+
+- **New**: a feature OurOS does not have today (25 tasks).
+- **Upgrade**: an existing feature taken further, often the open part of a
+  task from [the kernel plan](kernel-plan-522-561.md) (35 tasks). The task
+  names what it builds on.
+
+Every task can be built and verified on the host or in QEMU now. Raspberry
+Pi 5 captures are listed [at the end](#pi-5-captures-when-hardware-returns)
+and become acceptance once hardware is available again.
+
+## Starting point
+
+After tasks 522–561 (see that plan's Progress section for details):
+
+- **Kernel.** Per-thread kernel stacks and kernel waits. A fair class, a
+  fixed-priority real-time class and EDF. Tickless idle when the UART
+  receive interrupt is on. CPU offline and online, 64 threads per process,
+  signals with SIGSEGV fault addresses, `SA_RESTART` and SIGCHLD. Real,
+  effective and saved IDs, event sets, per-process resource limits and a
+  user-space `INIT.ELF`.
+- **Memory.** A page frame table, a page cache for clean OurFS v7 pages,
+  watermark reclaim, encrypted swap, an OOM policy, 16-bit ASIDs, a balanced
+  region tree, and opt-in transparent 2 MiB blocks. The kernel is still
+  identity mapped in TTBR0. On QEMU builds only the heap and kernel stacks
+  are placed at a random base.
+- **Storage.** RAMFS `/` with an optional OurFS v7 overlay. FAT32 lookups are
+  cached. A block request queue exists but no filesystem uses it yet. kfile
+  offsets are 64-bit, but an OurFS v7 file stops at 128 MiB.
+- **Network.** TCP with four connection slots, TLS 1.3 (P-256, X25519,
+  ChaCha20-Poly1305, PSK resumption), SSH with SFTP, DHCP, DNS, mDNS, partial
+  IPv6, a firewall and a VirtIO-net receive interrupt.
+- **Portability.** The shared core compiles for RV64 and x86-64 through
+  their arch headers, but both still run their own process and syscall code.
+- **Quality.** In-kernel unit tests, parser fuzzing, latency budgets, a host
+  coverage floor (79.4 %), and a 10-minute four-CPU soak in CI.
+- **Known CI failure.** `SSH.ELF` is 49,648 bytes, over the 49,152-byte v2
+  package member limit (task 592).
+
+## Rules for every task
+
+1. **Verifiable now.** Each task adds a host or QEMU test that fails before
+   it and passes after it, and wires that test into CI. Long QEMU suites
+   join the `kernel-memory` or `kernel-sched` matrix groups, or a new group,
+   so no group passes its job time limit.
+2. **Upgrades keep their old tests.** An Upgrade task keeps every existing
+   test of the feature passing. It records numbers before and after the
+   change in its Progress entry.
+3. **Pi 5 safety.** A change to the Pi 5 boot path (MMU layout, exception
+   entry, console, interrupt setup) keeps the previous path selectable at
+   build time until a Pi capture exists. README maturity stays below
+   **works** until then.
+4. **Frozen drivers stay frozen.** Paths in
+   [`hardware-freeze.json`](hardware-freeze.json) are not changed. New
+   device support targets QEMU devices (VirtIO, NVMe, Intel HDA).
+5. **ABI.** v1.1 numbers and meanings never change. New calls and actions
+   are appended and reported through `UOS_STATS_ABI_CAPS`
+   ([ADR 0001](adr/0001-syscall-abi.md)).
+6. **Budgets only improve.** [`kernel-latency-budget.json`](kernel-latency-budget.json),
+   [`timer-latency-budget.json`](timer-latency-budget.json) and
+   [`coverage-floor.json`](coverage-floor.json) may move only in the
+   better direction.
+7. **One core.** Kernel features land in the shared core
+   ([ADR 0007](adr/0007-portable-kernel.md)). New programs update the counts
+   in README.md and os-status.md.
+8. **Reviewable commits.** Split each task into commits that pass
+   `scripts/check-commit-scope.py`.
+
+## Batch 15 · Kernel address space and memory safety
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 562 | Upgrade | Move the kernel into the upper half (finishes 537). | The kernel image, a linear map of RAM, the heap arena and per-CPU data live in TTBR1, and TTBR0 holds only the current process. `vmaudit` reports `kernel_pages_in_ttbr0=0`, an EL0 probe of every former kernel range faults, and the full QEMU suite passes on Cortex-A53 and Cortex-A76. |
+| 563 | Upgrade | Relocate the kernel image at boot (finishes 538). | The kernel links as a position-independent image, picks a 2 MiB-aligned base from the boot entropy and relocates itself. Two boots report different image bases. Crash reports, `ucrash`, `flightview` and the GDB stub still resolve symbols, and no kernel address reaches EL0 in the release profile. |
+| 564 | Upgrade | Read-only after init, PAC and BTI (finishes 559). | Page tables, vectors, the syscall table and data marked `ro_after_init` become read-only once boot finishes; RAM blocks are split where needed. On QEMU `-cpu max` the kernel is built with `-mbranch-protection=standard` and enables PAC and BTI. `hardentest` also writes `ro_after_init` data, forges a return address and branches to a non-landing pad, and each one faults and is contained. |
+| 565 | New | Generic address sanitizer for the whole kernel. | `-DebugMemory` builds shadow the stack, globals and page allocator as well as the heap. Twelve seeded bugs (overflow, use after free, use after return, double free) are each reported with the faulting access and an allocation backtrace, and the normal build is unchanged. |
+| 566 | New | Kernel data race detector. | A KCSAN-style watchpoint sampler in `-DebugMemory` builds reports unsynchronised conflicting accesses between CPUs. A seeded race in a test module is found within 60 s on four CPUs, and the existing four-CPU suites report no race. |
+| 567 | Upgrade | Turn transparent 2 MiB blocks on by default (extends 541). | Reclaim splits a block into pages before swapping it, and a background pass collapses fully populated aligned regions back into blocks. With the policy on, the swap, reclaim and OOM tests pass, and a 64 MiB fill keeps its 10× speedup. |
+
+## Batch 16 · Storage at scale
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 568 | Upgrade | Large files on OurFS v7 (finishes 555). | A wider logical block index (a v7 feature flag with an upgrade path for existing volumes) lifts the 128 MiB limit. Delayed allocation with extent preallocation keeps large files contiguous. A 4 GiB file on a VirtIO block disk is written, read back and hash-checked, and `fsck-v7` passes. |
+| 569 | Upgrade | Map files and load programs from the page cache (finishes 540). | `MAP_SHARED` and `MAP_PRIVATE` file mappings and ELF text use page-cache pages instead of private copies. Eight instances of one program share their text pages, a shared write survives `msync` and a reboot, and the crash-consistency harness covers mapped writeback. |
+| 570 | Upgrade | Put the filesystems on the block queue (extends 554). | OurFS v7, FAT32 and swap submit through `block_queue` with flush and FUA. VirtIO block and QEMU NVMe complete by interrupt. Sequential and random throughput is recorded against today, and the v7 `fsync` and power-cut fixtures pass. |
+| 571 | Upgrade | VFS caches and a real mount table (extends 552). | Reference-counted inodes and a name cache with negative entries serve every filesystem. Any filesystem can be mounted on any directory, and symlinks are followed to a depth of 40. Warm lookups on v7 and RAMFS run at least 3× faster, unmount refuses a busy mount, and a four-CPU rename and unlink stress passes. |
+| 572 | Upgrade | OurFS v7 as the only root (finishes 553). | `/` is OurFS v7 without the RAMFS layer, with a page-cache-backed tmpfs at `/tmp`. `INIT.ELF` runs as PID 1 and adopts orphaned processes. Files persist across reboots in QEMU, and a failed root check falls back to the RAM root with a clear message. |
+| 573 | New | Transparent compression in OurFS v7. | A per-file or per-directory flag stores extents compressed with `lib/compress.c`. Logs and text compress at least 2:1, random reads stay correct, and `fsck-v7`, scrub and the crash harness understand compressed extents. |
+
+## Batch 17 · Processes and POSIX
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 574 | Upgrade | Sessions, process groups and a controlling terminal (finishes 551). | `setsid`, `setpgid` and `tcsetpgrp` exist, the shell runs full job control (`jobs`, `fg`, `bg`, Ctrl+Z), and a background job reading the terminal gets SIGTTIN. `ps` and `top` show the group, session, limits and CPU times. |
+| 575 | Upgrade | Complete POSIX threads (finishes 547). | Condition variables, read-write locks, barriers, thread-specific keys, `pthread_once` and cancellation points. The libc and POSIX suites pass with eight threads hammering stdio and malloc, and a 64-thread condition-variable stress passes on four CPUs. |
+| 576 | Upgrade | Richer signals (extends 548). | `SA_SIGINFO` handlers get a `siginfo_t` (sender, code, fault address). Queued real-time signals arrive in order through `sigqueue`, and a signal can be read as an event-set source. A conformance suite of 40 cases passes. |
+| 577 | New | Capability sandbox for programs. | A program can declare, or have imposed, a list of allowed paths and system-call groups, in the manner of pledge and unveil, and the kernel enforces it for the process and its children. Twenty escape attempts (path traversal, symlinks, exec, IPC, sockets) are refused and audited. |
+| 578 | New | Shared memory between processes. | `shm_open`, `memfd_create` and process-shared mutexes and condition variables on futexes. Two processes pass 1 GiB through a ring in shared memory with no copies in the kernel, and a holder that dies releases a robust mutex. |
+| 579 | New | Process checkpoint and restore. | A stopped process (memory, registers, descriptors for files, pipes and timers) can be saved to a file and restored in a new boot. A counter program checkpointed at 1000 resumes and continues from 1000 after a QEMU restart. Processes with sockets are refused with a clear error. |
+
+## Batch 18 · Scheduling, CPUs and resources
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 580 | Upgrade | Multicore by default (extends 544 and 545). | The shell, services and init run on all CPUs from boot without `smpstart` or `appmulti`. A CPU can go offline and come back during a running session, with no stranded thread over 100 cycles. |
+| 581 | Upgrade | Stop the tick with one runnable thread (finishes 543). | A CPU running one thread drops to at most 2 timer interrupts per second, and CPU time is still charged exactly. Interactive shells and network sessions idle tickless with interrupt-driven input. |
+| 582 | Upgrade | Measure balance and fairness on four CPUs (finishes 542 and 544). | With mixed weights on four CPUs each process gets its share within 5 % over 10 s. Eight CPU-bound and eight interactive processes keep every CPU above 90 % busy, with an interactive p99 wakeup under 2 ms. |
+| 583 | Upgrade | One hierarchy for resource controls (extends the resource groups). | Groups gain `cpu.weight`, `memory.max` and `memory.high` with reclaim, `pids.max` and `io.weight`, managed by a `cgctl` tool. Each limit returns its documented error or throttles, and the existing group tests pass. |
+| 584 | New | CPU idle states. | Idle CPUs choose between WFI and PSCI `CPU_SUSPEND` by predicted idle length, and residency is reported per CPU and state. Timer latency stays within budget, and an idle four-CPU guest spends at least 90 % of its time in the deepest state. |
+| 585 | New | Lockup and hang detection. | A per-CPU watchdog reports a CPU that has not scheduled for 2 s (soft lockup) or taken a timer interrupt for 5 s (hard lockup), with the stuck backtrace. Seeded hangs are each reported, and the soak shows no false report in an hour. |
+
+## Batch 19 · Networking
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 586 | Upgrade | Scale TCP. | The connection table grows on demand from 4 slots to 1024, with window scaling, SACK, timestamps and CUBIC congestion control. A server keeps 256 connections and 64 timers in one event set (closes 550's open item), and bulk throughput over VirtIO-net is at least 4× today's. |
+| 587 | Upgrade | Networking on any CPU (finishes 530). | Accept, connect, send, receive and close run on any CPU, and VirtIO-net uses one queue pair per CPU. A four-CPU echo benchmark scales at least 2.5× over one CPU without a broker round trip per packet. |
+| 588 | Upgrade | Complete IPv6. | SLAAC, DHCPv6, neighbour discovery with a real cache, ICMPv6 path MTU, and dual-stack sockets. A dual-stack QEMU network passes TCP, UDP, DNS and HTTP over IPv6 alone, and over IPv4 alone. |
+| 589 | New | A WireGuard-compatible VPN. | `utun` carries a Noise IK tunnel with X25519, ChaCha20-Poly1305 and BLAKE2s. It passes the protocol's published test vectors, and two OurOS guests exchange TCP traffic through the tunnel, with handshake and rekey. |
+| 590 | Upgrade | TLS for the open web. | Full PKIX path validation (expiry, name constraints, key usage) against a public root bundle with revocation by CRL. RSA-PSS, RSA PKCS#1 v1.5 and Ed25519 signatures, and client certificates. The client accepts a test server's real chain and rejects expired, revoked and misissued ones. |
+| 591 | New | Time zones and continuous time sync. | A compact tz database, `TZ` support in libc, and an NTP client that disciplines the clock rate rather than stepping it. Over 30 minutes in QEMU against a host NTP server the offset stays under 5 ms after convergence, and local times are correct across a DST change. |
+
+## Batch 20 · Security and trust
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 592 | Upgrade | SSH for daily use. | Ed25519 host and user keys, `direct-tcpip` port forwarding and agent forwarding. `SSH.ELF` gets back under the 49,152-byte package member limit by moving shared cryptography into a library, so the existing CI failure clears. OpenSSH on the host logs in, forwards a port and copies files with SFTP. |
+| 593 | Upgrade | Enforce signed programs by default. | Release images run only signed ELFs (today's `-Locked` mode becomes the default), with a signed revocation list for withdrawn packages and a recovery path that stays usable. Unsigned, revoked and tampered programs are refused and audited. |
+| 594 | New | Encrypted home directories. | Each account's home directory is encrypted with AES-XTS under a key derived from the login password and wrapped in the keyring. Another account, or the raw disk, cannot read it. Changing the password rewraps the key without re-encrypting the data. |
+| 595 | Upgrade | Remote attestation. | A verifier gets a quote over TLS, signed by a device key, of the measured boot chain and loaded packages. It is accepted for a known-good image and rejected for each of five tampering cases. |
+| 596 | New | Authenticated privilege delegation. | A `doas`-style tool runs a command with another account's rights under a signed policy file, after password or key confirmation, and logs every use to the audit chain. Ten policy and confusion cases behave as specified, and the granted rights cannot outlive the command. |
+| 597 | New | Runtime security monitor. | Rules over the new tracepoints (exec, file access, privilege changes, network connections) raise alerts into the audit log, such as a shell spawned by a network service. Twelve attack scripts are detected with no false alarm during the soak. |
+
+## Batch 21 · Desktop, graphics, input and audio
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 598 | Upgrade | A real window manager. | `guicomp` gains overlapping, movable and resizable windows, keyboard focus, workspaces and damage-tracked composition. Scripted sessions match golden screenshots, and moving a window redraws at least 30 frames per second in QEMU. |
+| 599 | New | Unicode text and vector fonts. | UTF-8 throughout the terminal and toolkit, a scalable outline-font rasteriser with hinting and anti-aliasing, and fallback for missing glyphs. Test strings in Latin, Greek, Cyrillic, CJK and emoji render to the expected images, and the terminal handles combining characters and wide glyphs. |
+| 600 | New | A GUI toolkit. | A widget library (buttons, lists, text fields, menus, layout, keyboard navigation) on `guicomp`. A settings app, the file manager and a text editor are built on it, and automated input scripts drive each one. |
+| 601 | New | VirtIO sound and a mixing audio server. | A `virtio-snd` driver for QEMU, and `audiod` mixing several clients with resampling and per-stream volume. Two programs play at once without underruns for 10 minutes, and capture loops back correctly. |
+| 602 | Upgrade | Better input and displays. | VirtIO tablet and multi-touch input with gestures, a virtio-gpu cursor plane, and two displays from EDID with hotplug. Pointer-driven test scripts pass, and a window moves between displays. |
+| 603 | Upgrade | A useful web browser. | `ubrowse` gets a standards-based HTML5 tokenizer and tree builder, CSS selectors and box layout (block, inline and flex basics), PNG and JPEG images, and HTTPS through task 590. Twenty test pages render to golden images. |
+
+## Batch 22 · Developer platform
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 604 | Upgrade | A complete C compiler. | `ucc` handles C11: structs, unions, floating point, variadic functions, `switch`, designated initialisers, with register allocation and basic optimisation. It compiles 30 OurOS user programs that pass their tests, and builds itself into a second-stage compiler with identical output. |
+| 605 | Upgrade | Source-level debugging. | `udbg` reads DWARF line and frame tables, sets breakpoints by file and line, steps by source line, prints locals and backtraces, and uses hardware watchpoints. A scripted session on a sample program matches the expected transcript. |
+| 606 | New | A sampling profiler. | `uprof` samples cycles through the PMU on QEMU `-cpu max` (timer fallback elsewhere), resolves user and kernel symbols, and writes flame graphs and Perfetto traces. On a program with a known hot loop the hot function holds at least 80 % of the samples. |
+| 607 | Upgrade | Package management. | Versioned packages with dependency resolution, a signed repository index, delta updates and atomic rollback on top of the A/B state. Install, upgrade, a dependency conflict and a rollback each run against a local repository in QEMU. |
+| 608 | New | WASI for WebAssembly. | `uwasm` implements WASI preview 1 (files, clocks, arguments, environment, random). Ten C programs compiled to `wasm32-wasi` on the host run unchanged, and sandbox rules confine them to their preopened directories. |
+| 609 | Upgrade | A full Lua environment. | `ulua` gets the complete Lua 5.4 standard library and an `os` module for files, processes, sockets and event sets. The Lua test suite's portable subset passes, and two system tools are rewritten as Lua scripts. |
+
+## Batch 23 · Virtualisation, containers and portability
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 610 | Upgrade | VirtIO devices for OurHV guests. | OurHV emulates VirtIO block, net and console for its guests, and runs guests with up to four vCPUs. An OurOS guest boots from its own disk, reaches the network and survives a checkpoint and restore. |
+| 611 | New | Container images. | A layered image format on OurFS v7 snapshots and a `contain run IMAGE` command that combines namespaces, resource groups and the task-577 sandbox. Two containers from one image run isolated with per-container limits, and an image builds reproducibly from a recipe. |
+| 612 | New | VirtIO vsock. | A `virtio-vsock` driver and `AF_VSOCK`-style sockets between guest and host. A host program and an OurOS service exchange 1 GiB, and the shell can be reached over vsock with no network configured. |
+| 613 | Upgrade | RV64 on the shared core (finishes 557). | The RV64 layer implements the arch interface and its entry code saves the new frame. RV64 boots the shared process, syscall and VFS core, `scripts/test-cross-arch.py` passes on it, and the old RV64 runtime is deleted. |
+| 614 | Upgrade | x86-64 on the shared core (finishes 558). | The same for x86-64. The last policy difference, refusing to restrict a process that has live threads, disappears, and the old x86-64 runtime is deleted. |
+| 615 | New | Coverage-guided syscall fuzzing on three architectures. | A fuzzer generates syscall sequences from the ABI table and keeps inputs that reach new kernel coverage. It runs in CI on AArch64, RV64 and x86-64, replays every crash it has found, and closes 561's open conformance item. |
+
+## Batch 24 · Reliability and quality
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 616 | New | Kernel crash dumps. | On a panic the kernel writes its memory and CPU state to a dump area with a minimal writer that does not trust the crashed kernel's allocators, and `ucrash` opens the dump after reboot. Five seeded panics each give a usable dump with the panicking backtrace. |
+| 617 | Upgrade | A tracing language. | The existing probe programs grow into a small language compiled to verified bytecode, with maps, histograms and stack keys, attachable to every tracepoint. Ten one-line scripts (syscall latency, top files, lock waits) give the expected results, and the verifier rejects twenty unsafe programs. |
+| 618 | New | Coverage of the real kernel image. | An instrumented QEMU build records which kernel blocks ran and exports them at shutdown. CI merges the QEMU suites into one report, enforces a floor on the shared core, and raises the host floors by at least 5 points. |
+| 619 | Upgrade | A weekly 12-hour soak. | A scheduled workflow runs `soak-smp-qemu.py` for 12 hours in chained jobs, on four and on eight CPUs, with a memory-growth trend check. It publishes a trend report, and any failure opens an issue with the console log. |
+| 620 | New | Fault injection. | A seeded framework fails chosen allocations, block reads and writes, and network packets. Each filesystem, network and process path tested under injection fails cleanly with its documented error, with no leak, hang or panic, over 10,000 injected faults. |
+| 621 | New | Performance regression tracking. | CI records the PERF, latency, throughput and boot-time results of each commit in a history file. A rise of more than 5 % against the median of the last 10 commits fails the run with the before and after numbers. |
+
+## Suggested order
+
+1. Batch 15 first: 562 unlocks 563, and 565–566 make the later batches safer.
+2. Batch 16 (568–573) and Batch 17 (574–579) in parallel. 572 needs 571.
+3. Batch 18 (580–585), then Batch 19 (586–591). 586 needs 587's per-CPU
+   queues for its throughput target.
+4. Batch 20 (592–597). 592 first, because it clears a standing CI failure.
+5. Batch 21 (598–603) and Batch 22 (604–609) in parallel. 603 needs 590.
+6. Batch 23: 613 and 614 as early as the kernel batches allow, so later
+   kernel features reach all three architectures. 615 needs both.
+7. Batch 24 can run alongside any batch. 620 and 621 pay off early.
+
+## Progress
+
+No task has started.
+
+## Pi 5 captures when hardware returns
+
+These tasks change behaviour that QEMU cannot confirm on the Pi 5. Each one
+stays below **works** until its capture exists.
+
+- **562, 563, 564:** the upper-half kernel, image relocation, read-only data
+  and PAC and BTI on the Cortex-A76 with the Pi firmware's memory map.
+- **570, 572, 573:** filesystems on the block queue over USB and SD
+  storage, and a v7-only root on spare media with a power cut.
+- **580, 581, 584:** multicore by default, the one-thread tick stop and PSCI
+  idle states with the Pi firmware.
+- **587, 588:** networking on any CPU and IPv6 on the Pi's Ethernet.
+- **598–602:** the desktop, fonts, audio and input on HDMI with a USB
+  keyboard and mouse.
+
+## Not in this plan
+
+Drivers for the frozen Pi-only paths (RP1, xHCI, SDHCI interrupts), Wi-Fi
+and Bluetooth bring-up, the camera pipeline and GPU acceleration all need
+the hardware and wait until the freeze is lifted. Porting large third-party
+software (a Linux binary compatibility layer, GCC or LLVM) is out of scope.
+The plan builds OurOS's own tools instead.

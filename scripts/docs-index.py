@@ -25,7 +25,7 @@ CATEGORIES = [
     ("Architecture decisions", "Accepted and proposed design decisions.", ["adr/*"]),
     ("Plans and roadmaps", "Forward-looking plans; check os-status.md for what is done.",
      ["remaining-os-roadmap.md", "implementation-plan.md", "consolidation-roadmap.md", "platform-driver-plan.md",
-      "kernel-plan-*.md"]),
+      "kernel-plan-*.md", "ouros-plan-*.md"]),
     ("Raspberry Pi 5 boot, hardware and acceptance", "Boot path, board bring-up and physical acceptance procedures.",
      ["rpi5-*", "pi5-*", "p2-*", "boards.md", "first-kernel.md", "platform-*", "firmware-reference-ports.md",
       "new-hardware-classes.md", "driver-bus-infrastructure.md", "peripheral-irqs.md", "usb*.md",
