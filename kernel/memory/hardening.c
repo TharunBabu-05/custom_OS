@@ -38,6 +38,40 @@ uint64_t hardening_guard(void)
     return sample ? sample : 0x100;
 }
 
+/* FEAT_RNG: ID_AA64ISAR0_EL1.RNDR (bits 63:60) reports RNDR, which clears
+ * PSTATE.Z on success. */
+static bool cpu_random64(uint64_t *value)
+{
+#if defined(__aarch64__) && !defined(OUROS_ARCH_STUB) && !__STDC_HOSTED__
+    uint64_t isar0;
+    __asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
+    if (!(isar0 >> 60)) { return false; }
+    uint64_t ok;
+    __asm__ volatile("mrs %0, s3_3_c2_c4_0\n\tcset %1, ne" : "=r"(*value), "=r"(ok)::"cc");
+    return ok;
+#else
+    (void)value;
+    return false;
+#endif
+}
+
+uint64_t hardening_kaslr_entropy(const char **source)
+{
+    uint64_t sample;
+    if (cpu_random64(&sample)) {
+        *source = "rndr";
+    } else {
+        uint64_t flags = irq_save();
+        sample = seed += 0x9e3779b97f4a7c15ULL;
+        sample ^= timer_ticks();
+        irq_restore(flags);
+        *source = firmware_seeded ? "rng-seed" : "timer";
+    }
+    sample = (sample ^ (sample >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    sample = (sample ^ (sample >> 27)) * 0x94d049bb133111ebULL;
+    return sample ^ (sample >> 31);
+}
+
 void hardening_bootstrap(uintptr_t dtb)
 {
     seed = timer_ticks() ^ (uintptr_t)&seed;

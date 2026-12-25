@@ -56,7 +56,7 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "a4c0a843acb0190d59f523b18032c78cd0cef1275f77ac76d75b7d86741c16ea",
+      "source_sha256": "12f40c12df157d076f3171a2dac762b5f9079357100ba906d87ba38fcfafb7ca",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -67,7 +67,7 @@
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "11fd7f1956cc1e64a5302d9cc5d9f8ea45fc44f6fb03df62626e31f965f083a6",
+      "source_sha256": "a964fa9f82cb01c2ae69fa2fe24f20ea9467f69528663188cf3b0d2134d38b86",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "37b895a79dcb661b99d054acb7da9a133ca1cfc2553ee5944d145838af717674",
+      "source_sha256": "8d9fb457431a8f240844a4e02d003b2ab96a1ebc1a0f18644f63f818df0055f8",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,7 +89,7 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "f60a0ec443d25e1f1d6d54cf3b9f8f835c140a365ccbcb36bf4b873bad0823d6",
+      "source_sha256": "2882a9b5d5d6f9fdbb8c0e239c3d88d0eb975c189e12a6d379a31368822e2afb",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -297,7 +297,7 @@
     },
     "OurHV, isolation and virtual devices": {
       "maturity": "partial",
-      "source_sha256": "d1976b9a7492064c1526cf0eab5923fb749710e98320f3feffc125357bcac2aa",
+      "source_sha256": "a762d643b52da139fdbe1313008b4a57384e89dd2e7e3f8d6903bef40133a479",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -319,7 +319,7 @@
     },
     "Diagnostics and build verification": {
       "maturity": "works",
-      "source_sha256": "1b44c02c804cf8234ca7e26bbdbee0da891cc493824fdb215ad97c8ae3f7ee84",
+      "source_sha256": "3b2c4a2512a47d2dc2381ee24daf7278b67405830c9fcda16f8db0b1bf18bf8c",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

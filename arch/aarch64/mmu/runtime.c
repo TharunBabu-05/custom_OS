@@ -327,6 +327,20 @@ static void initialize(void)
     mmu_arch_enable(tables.physical, state.tcr, MMU_MAIR, cache_mask());
     state.active = readback();
     enable_pan();
+#ifdef OUROS_KASLR
+    console_write("KASLR: heap base=");
+    console_hex(MMU_HEAP_BASE);
+    console_write(" kernel stacks=");
+    console_hex(MMU_KSTACK_BASE);
+    console_write(" slot=");
+    console_u64(MMU_HEAP_BASE >> 30);
+    console_write(" entropy=");
+    console_write(mmu_heap_entropy());
+    console_write("\n");
+    if (mmu_heap_entropy()[0] == 't') {
+        console_write("Security: no firmware rng-seed or RNDR; the KASLR slot uses a guessable timer seed.\n");
+    }
+#endif
     if (!state.active) {
         console_write("FATAL: MMU control readback differs from prepared policy.\n");
         cpu_halt();

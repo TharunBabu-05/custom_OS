@@ -6,6 +6,10 @@
 
 /* Stack guards drawn without a hardware RNG or firmware rng-seed. */
 unsigned hardening_weak_guards(void);
+/* Boot entropy for kernel layout randomization (task 538): RNDR when the CPU
+ * has FEAT_RNG, otherwise the stack-guard seed. *source names which, and is
+ * "timer" when no firmware rng-seed made the seed hard to guess. */
+uint64_t hardening_kaslr_entropy(const char **source);
 
 #ifdef OUROS_DEBUG_MEMORY
 extern uint64_t boot_stack_guard, worker_stack_guards[];

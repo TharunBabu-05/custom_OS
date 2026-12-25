@@ -31,8 +31,10 @@ enum {
     KSTACK_SLOTS = (unsigned)(MMU_KSTACK_SIZE / KSTACK_SLOT),
     EMERGENCY_BYTES = 4096
 };
-_Static_assert(KSTACK_BYTES % PAGE_SIZE == 0 && MMU_KSTACK_BASE % KSTACK_SLOT == 0, "kernel stack slot layout");
-_Static_assert((MMU_KSTACK_BASE >> 38) & 1, "vectors.S tests bit 38 for a kernel stack address");
+_Static_assert(
+    KSTACK_BYTES % PAGE_SIZE == 0 && (MMU_HEAP_SIZE - MMU_KSTACK_SIZE) % KSTACK_SLOT == 0,
+    "kernel stack slot layout: the arena base is 1 GiB aligned");
+_Static_assert(MMU_HEAP_SLOT_MIN >= 256, "vectors.S tests bit 38 for a kernel stack address");
 _Static_assert(ARCH_KSTACK_SHIFT == 16, "vectors.S tests bit 16 of a kernel stack address");
 #define PAINT UINT64_C(0x6b636174736c656b) /* "kelstack" */
 

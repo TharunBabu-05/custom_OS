@@ -383,6 +383,26 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   VM host tests). Still open: mapping and loading file pages straight from
   the page cache (it holds clean v7 pages only; task 533's writeback is
   missing).
+- **537 (2026-12-25): audit implemented; upper-half move open.** `vmaudit`
+  walks every live TTBR0 tree, foreground and service tasks alike, honouring
+  the table and leaf permission bits. It counts EL0-reachable pages, EL1-only
+  pages still reachable through TTBR0, EL0 pages outside the user range and
+  EL0 pages that are writable and executable. Any page in the last two
+  classes prints FAIL. `-DebugMemory` kernels also audit after every fork.
+  `scripts/test-vmaudit-qemu.py` checks a service and, on the debug kernel,
+  a 100-child fork storm. Still open: moving the kernel image, linear map,
+  heap and per-CPU data to TTBR1. The kernel uses physical addresses as
+  pointers throughout, so `kernel_pages_in_ttbr0` is not yet zero.
+- **538 (2026-12-25): heap and kernel stacks randomized; image move open.**
+  With `OUROS_KASLR` (virt and handoff-test; `build.ps1 -Kaslr on` for Pi
+  images) the boot CPU puts the 1 GiB heap arena, and the kernel stacks at
+  its top, in a random free L1 slot from 384 to 509. The entropy is the
+  stack-guard seed (DTB `rng-seed`), or RNDR when the CPU has FEAT_RNG. Boot
+  prints `KASLR: heap base=... entropy=...`, and warns as the stack guards
+  do when only the timer seeds it. `scripts/test-kaslr-qemu.py` boots until
+  two bases differ and runs a fork storm at the new base. The kernel image
+  does not move until 537's TTBR1 layout exists, so symbols resolve
+  unchanged. Seven bits of slot entropy is a floor, not the goal.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

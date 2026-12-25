@@ -6,6 +6,7 @@ param([ValidateSet('check','virt','rpi5','rpi_zero2w','handoff-test')][string]$T
       [ValidateSet('diagnostic','release')][string]$KernelProfile='diagnostic',
       [ValidateSet('auto','on','off')][string]$ThreadKernelStacks='auto',
       [ValidateSet('auto','on','off')][string]$Asid16='auto',
+      [ValidateSet('auto','on','off')][string]$Kaslr='auto',
       [ValidateSet('auto','on','off')][string]$ConsoleTxRing='auto')
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/compact-symbols.ps1"
@@ -132,6 +133,11 @@ try {
         # 8-bit ASIDs until a Pi 5 capture exists.
         if ($Asid16 -eq 'on' -or ($Asid16 -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
             $common+='-DOUROS_ASID16'
+        }
+        # Randomized heap and kernel stack base (task 538). Pi images keep the
+        # fixed slot until a Pi 5 capture exists.
+        if ($Kaslr -eq 'on' -or ($Kaslr -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
+            $common+='-DOUROS_KASLR'
         }
         # Console transmit ring (task 525). Pi images keep the polled PL011 path
         # until a capture shows the ring draining from the tick on the Pi 5.

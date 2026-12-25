@@ -1,7 +1,8 @@
 #include "mmu.h"
+#include "hardening.h"
 #include <string.h>
 
-enum { HEAP_ROOT_SLOT = 509, TABLE_ENTRIES = 512, ARENA_PAGES = TABLE_ENTRIES * TABLE_ENTRIES };
+enum { TABLE_ENTRIES = 512, ARENA_PAGES = TABLE_ENTRIES * TABLE_ENTRIES };
 /* The top MMU_KSTACK_SIZE of the arena holds kernel stacks, mapped only at
  * exact addresses (mmu_heap_map_at); general mappings stay below it. */
 enum {
@@ -9,7 +10,12 @@ enum {
     GENERAL_TABLES = TABLE_ENTRIES - KSTACK_TABLES,
     GENERAL_PAGES = GENERAL_TABLES * TABLE_ENTRIES
 };
-_Static_assert(MMU_KSTACK_BASE == MMU_HEAP_BASE + (uint64_t)GENERAL_PAGES * PAGE_SIZE, "kernel stack region");
+_Static_assert(MMU_HEAP_SIZE - MMU_KSTACK_SIZE == (uint64_t)GENERAL_PAGES * PAGE_SIZE, "kernel stack region");
+_Static_assert(
+    MMU_HEAP_SLOT_MIN >= 256 && MMU_HEAP_SLOT_MIN <= MMU_HEAP_SLOT_DEFAULT && MMU_HEAP_SLOT_DEFAULT < 512,
+    "heap slots keep bit 38 set and stay inside the 39-bit TTBR0 range");
+uint64_t mmu_heap_base_va = (uint64_t)MMU_HEAP_SLOT_DEFAULT << 30;
+static const char *heap_entropy = "fixed";
 #define HEAP_VA_BASE ((uintptr_t)MMU_HEAP_BASE)
 /* Every user root copies this L1 entry. The shared L2 and its lazily
  * allocated L3 tables have writable Normal-NC identity aliases. */
@@ -24,11 +30,31 @@ static bool page_address(uint64_t physical) { return physical && !(physical & ~M
 bool mmu_heap_prepare(uint64_t root[512])
 {
     uintptr_t physical = (uintptr_t)middle;
-    if (!root || prepared || root[HEAP_ROOT_SLOT] || !page_address(physical)) { return false; }
-    root[HEAP_ROOT_SLOT] = physical | 3u;
+    if (!root || prepared || !page_address(physical)) { return false; }
+    unsigned slot = MMU_HEAP_SLOT_DEFAULT;
+#ifdef OUROS_KASLR
+    /* Probe from a random slot so the arena and the kernel stacks at its top
+     * land at a base EL0 cannot predict; skip slots the boot map already uses. */
+    const char *source;
+    uint64_t random = hardening_kaslr_entropy(&source);
+    unsigned span = MMU_HEAP_SLOT_DEFAULT - MMU_HEAP_SLOT_MIN + 1;
+    for (unsigned tries = 0; tries < span; ++tries) {
+        unsigned candidate = MMU_HEAP_SLOT_MIN + (unsigned)((random + tries) % span);
+        if (!root[candidate]) {
+            slot = candidate;
+            heap_entropy = source;
+            break;
+        }
+    }
+#endif
+    if (root[slot]) { return false; }
+    root[slot] = physical | 3u;
+    mmu_heap_base_va = (uint64_t)slot << 30;
     prepared = true;
     return true;
 }
+
+const char *mmu_heap_entropy(void) { return heap_entropy; }
 
 static uint64_t *leaf(unsigned index) { return (uint64_t *)(uintptr_t)(middle[index] & MMU_OUTPUT_MASK); }
 

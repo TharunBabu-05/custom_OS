@@ -4,7 +4,14 @@
 #define MMU_VA_LIMIT (1ULL << 39)
 #define MMU_MAIR 0xff4400ULL /* Device-nGnRnE, Normal NC, Normal WB. */
 #define MMU_OUTPUT_MASK 0x0000fffffffff000ULL
-#define MMU_HEAP_BASE (509ULL << 30)
+/* The heap arena fills one L1 slot. With OUROS_KASLR (task 538) the boot
+ * CPU picks a free slot in [MMU_HEAP_SLOT_MIN, MMU_HEAP_SLOT_DEFAULT] from
+ * the boot entropy; otherwise, as on Pi images, it stays at the default.
+ * Every allowed slot keeps bit 38 set, which vectors.S tests. */
+#define MMU_HEAP_SLOT_DEFAULT 509u
+#define MMU_HEAP_SLOT_MIN 384u
+extern uint64_t mmu_heap_base_va;
+#define MMU_HEAP_BASE mmu_heap_base_va
 #define MMU_HEAP_SIZE (1ULL << 30)
 /* Kernel stacks occupy the top 64 MiB of the heap arena (arch/aarch64/context/kernel_stack.c). */
 #define MMU_KSTACK_SIZE (64ULL << 20)
@@ -68,6 +75,8 @@ bool mmu_writeback_buffer(uint64_t physical, size_t bytes);
 /* Install a shared heap subtree before publishing the first TTBR0 root.
  * The runtime map/release operations are serialized by the heap lock. */
 bool mmu_heap_prepare(uint64_t root[512]);
+/* Where the boot entropy for the heap slot came from: fixed, rndr, rng-seed or timer. */
+const char *mmu_heap_entropy(void);
 enum mmu_heap_result { MMU_HEAP_OK, MMU_HEAP_UNAVAILABLE, MMU_HEAP_CORRUPT };
 enum mmu_heap_result mmu_heap_map(unsigned pages, uintptr_t *base);
 enum mmu_heap_result mmu_heap_map_guarded(unsigned pages, uintptr_t *base);
