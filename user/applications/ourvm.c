@@ -811,18 +811,9 @@ static bool bundle_copy(const char *source, const char *target)
         memcpy(io.data.raw + io.a, target, count);
         return !invoke(&io);
     }
-    unsigned char bytes[512];
-    int64_t input = uos_nfd_open(source, UOS_READ);
-    if (input < 0) { return false; }
-    int64_t output = uos_nfd_open(target, UOS_WRITE | UOS_CREATE | UOS_EXCL);
-    bool ok = output >= 0;
-    while (ok) {
-        int64_t n = uos_nfd_read((unsigned)input, bytes, sizeof(bytes));
-        if (!n) { break; }
-        ok = n > 0 && uos_nfd_write((unsigned)output, bytes, (size_t)n) == n;
-    }
-    if (output >= 0 && uos_nfd_close((unsigned)output)) { ok = false; }
-    return !uos_nfd_close((unsigned)input) && ok;
+    /* One kernel copy, checked and published whole. Copying 512 bytes at a time
+     * committed the file system for every write and outran the time limit. */
+    return uos_copy(source, target) >= 0;
 }
 static bool export_bundle(const char *destination, const char *state, const char *base, const char *overlay)
 {
