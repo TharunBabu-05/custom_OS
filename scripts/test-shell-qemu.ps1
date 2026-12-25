@@ -30,17 +30,12 @@ function Range-Hash([string]$Path,[long]$Offset,[long]$Length) {
 function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[]]$Actions,[string[]]$Expected,[int]$Restores,[string]$BootArgs,[bool]$FastClock,[bool]$ReadOnlyVirtio,[bool]$Poweroff,[int]$Smp=1,[bool]$SerialBreak=$false,[int]$CharacterDelayMs=6,[int]$MemoryMiB=128) {
     $si=New-Object Diagnostics.ProcessStartInfo
     $si.FileName=$QemuExe
-    $serial=if ($SerialBreak) { 'mon:stdio' } else { 'stdio' }
-    $serialOptions="-serial $serial"
-    $waitShell=$BootArgs -match '(?:^|\s)ouros\.startup=shell(?:\s|$)'
-    $liveSerial=$null
-    if ($waitShell -or ($Actions | Where-Object { $_ -is [hashtable] -and $_.Until })) {
-        $liveSerial=Join-Path $out "$Name.live.log"
-        if ($SerialBreak) {
-            $serialOptions="-chardev `"stdio,id=testserial,mux=on,logfile=$liveSerial,logappend=off`" -serial chardev:testserial -mon chardev=testserial"
-        } else {
-            $serialOptions="-chardev `"stdio,id=testserial,logfile=$liveSerial,logappend=off`" -serial chardev:testserial"
-        }
+    $liveSerial=Join-Path $out "$Name.live.log"
+    Remove-Item -LiteralPath $liveSerial -ErrorAction SilentlyContinue # an old log would look ready at once
+    if ($SerialBreak) {
+        $serialOptions="-chardev `"stdio,id=testserial,mux=on,logfile=$liveSerial,logappend=off`" -serial chardev:testserial -mon chardev=testserial"
+    } else {
+        $serialOptions="-chardev `"stdio,id=testserial,logfile=$liveSerial,logappend=off`" -serial chardev:testserial"
     }
     $si.Arguments="-machine virt-9.2,virtualization=$Virt,secure=off -cpu $Cpu -accel tcg -smp $Smp -m $MemoryMiB -display none -monitor none $serialOptions -net none -kernel `"$kernel`""
     if ($ReadOnlyVirtio) {
@@ -55,23 +50,22 @@ function Session([string]$Disk,[string]$Name,[string]$Cpu,[string]$Virt,[object[
     $p=New-Object Diagnostics.Process;$p.StartInfo=$si;$started=$false
     try {
         if (!$p.Start()) { throw 'Cannot start QEMU' };$started=$true
-        $stdout=$p.StandardOutput.ReadToEndAsync();$stderr=$p.StandardError.ReadToEndAsync();Start-Sleep -Milliseconds 1000
-        if ($waitShell) {
-            $readyTimer=[Diagnostics.Stopwatch]::StartNew()
-            do {
-                if (Test-Path -LiteralPath $liveSerial) {
-                    $reader=[IO.StreamReader]::new([IO.File]::Open($liveSerial,'Open','Read','ReadWrite'))
-                    try { $bootText=$reader.ReadToEnd() } finally { $reader.Dispose() }
-                    if ($bootText.Contains('OurOS EL0 shell. Type help; exit returns to monitor.') -or
-                        $bootText.Contains('Kernel monitor ready. Type help.')) { break }
-                }
-                if ($p.HasExited -or $readyTimer.Elapsed.TotalSeconds -ge 45) {
-                    throw "$Name did not reach shell or monitor; see $liveSerial"
-                }
-                Start-Sleep -Milliseconds 50
-            } while ($true)
-            Start-Sleep -Milliseconds 150
-        }
+        $stdout=$p.StandardOutput.ReadToEndAsync();$stderr=$p.StandardError.ReadToEndAsync()
+        # Type only when the guest listens: a slow boot loses what arrives before the UART is set up.
+        $readyTimer=[Diagnostics.Stopwatch]::StartNew()
+        do {
+            if (Test-Path -LiteralPath $liveSerial) {
+                $reader=[IO.StreamReader]::new([IO.File]::Open($liveSerial,'Open','Read','ReadWrite'))
+                try { $bootText=$reader.ReadToEnd() } finally { $reader.Dispose() }
+                if ($bootText.Contains('OurOS EL0 shell. Type help; exit returns to monitor.') -or
+                    $bootText.Contains('Kernel monitor ready. Type help.')) { break }
+            }
+            if ($p.HasExited -or $readyTimer.Elapsed.TotalSeconds -ge 45) {
+                throw "$Name did not reach shell or monitor; see $liveSerial"
+            }
+            Start-Sleep -Milliseconds 50
+        } while ($true)
+        Start-Sleep -Milliseconds 150
         foreach ($action in $Actions) {
             $delay=550;$raw=$false;$until=$null;$text=$action
             if ($action -is [hashtable]) {
@@ -837,7 +831,7 @@ if ($Asids) {
                 'SMP map CPUs A/unmapped/B/revoked/restored=4/4/4/4/4',
                 'Open files: 0/16','PASS: read-only storage','matches_mounted=yes') 3 '' $false $false $false 4 $false 12
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
-            $rows=[regex]::Matches($log,'EL0 ASIDs bits=8 kernel=0 in_use=(\d+) limit=12 assignments=(\d+) reuses=(\d+) mapping_invalidations=(\d+) retirements=(\d+)')
+            $rows=[regex]::Matches($log,'EL0 ASIDs bits=16 kernel=0 in_use=(\d+) limit=12 assignments=(\d+) reuses=(\d+) mapping_invalidations=(\d+) retirements=(\d+)')
             $counts=@($rows | ForEach-Object { $_.Groups[1].Value }) -join ','
             if ($counts -cne '0,0,1,1,1,0') { throw "$name ASID ownership differed: $counts" }
             foreach ($row in $rows) {
@@ -1790,13 +1784,13 @@ if ($DynamicTasks) {
     Session $source $name 'cortex-a76' 'on' $actions @('Process capacity: foreground=0 services=0',
         'process=64 path=/boot/PS.ELF state=exited code=0','process=259 path=/boot/DOZER.ELF state=timeout code=124',
         'No configured services.','Foreground pages used=0','Services pages used=0','Open files: 0/16',
-        'EL0 ASIDs bits=8 kernel=0 in_use=0 limit=255') 2 'ouros.cache=nc' $false $true $false 4
+        'EL0 ASIDs bits=16 kernel=0 in_use=0 limit=4095') 2 'ouros.cache=nc' $false $true $false 4
     $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
     $table=[regex]::Match($log,'(?m)^PID PPID STATE PAGES PATH\r?\n((?:\d+ [^\r\n]+\r?\n)+)')
     $inventory=[regex]::Matches($table.Groups[1].Value,'(?m)^\d+ ')
     $pages=[regex]::Matches($log,'(?m)^managed_pages=\d+ free_pages=\d+ allocated_pages=\d+\r?$')
     if ($inventory.Count -ne 77 -or [regex]::Matches($log,'(?m)^Service forgotten\.\r?$').Count -ne 12 -or
-        ![regex]::IsMatch($log,'(?m)^EL0 ASIDs .* evictions=[1-9]\d*\r?$') -or
+        [regex]::IsMatch($log,'(?m)^EL0 ASIDs .* evictions=') -or # 260 live processes fit in 16 bits
         ![regex]::IsMatch($log,'(?m)^process=0 path=/boot/DOZER.ELF .* dispatches=[1-9]\d* ') -or
         $pages.Count -ne 2 -or $pages[0].Value -cne $pages[1].Value) { throw "$name scaling or reclamation differs" }
     if ((Get-FileHash -LiteralPath $source).Hash -cne $original) { throw 'Delivery changed' }
@@ -1847,15 +1841,16 @@ if ($Threads) {
         $commands=@('storageinit','mmuinit','irqinit','timerstart','meminfo','asidinfo')
         if ($multi) { $commands+=@('smpstart','smpirq on','appsmpshell') }
         else { $commands+='appshell' }
+        # The process history keeps 32 events: abandon and the last run must both fit.
         $commands+=@(@{Text='run -t 15 /boot/THRCHK.ELF';Delay=1600},
-            @{Text='run -t 15 /boot/THRCHK.ELF abandon';Delay=1600},
             @{Text='run -t 15 /boot/THRCHK.ELF descriptors';Delay=1600},
             @{Text='run -t 15 /boot/THRCHK.ELF ring';Delay=1600},
+            @{Text='run -t 15 /boot/THRCHK.ELF abandon';Delay=1600},
             @{Text='run -t 15 /boot/THRCHK.ELF';Delay=1600},'exit')
         if ($multi) { $commands+=@('smpirq off','smpstop') }
         $commands+=@('meminfo','asidinfo','procbudget','fileinfo','proclog','pwd','halt')
         $expected=@('PASS: shared threads, guarded stacks, per-thread registers, join and mapping revocation.',
-            'PASS: owner exited with a blocked thread.','children_started=16 children_reaped=16',
+            'PASS: owner exited with a blocked thread.','children_started=18 children_reaped=18',
             'PASS: clone shares descriptor allocation, close, file offsets and readiness.',
             'PASS: blocked ring descriptor reuse, immutable SQEs and one timeout completion.',
             'Foreground pages used=0','Open files: 0/16')
@@ -2233,8 +2228,9 @@ if ($WorkerBootReads) {
                 $pass,$ramPass,'Open files: 0/16','PASS: read-only storage','matches_mounted=yes'
             ) 2 "ouros.startup=shell ouros.cache=$cache" $false $false $false 4 $false 10
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
-            $worker=[regex]::Match($log,'worker_local_mask=0x([0-9a-f]+) worker_local_calls=(\d+) worker_local_brokered=(\d+)')
-            if (!$worker.Success -or ([Convert]::ToUInt32($worker.Groups[1].Value,16) -band 0xc0f8) -ne 0xc0f8 -or
+            # The startup shell's own session reports first; the jobs ran in the last one.
+            $worker=@([regex]::Matches($log,'worker_local_mask=0x([0-9a-f]+) worker_local_calls=(\d+) worker_local_brokered=(\d+)'))[-1]
+            if (!$worker -or ([Convert]::ToUInt32($worker.Groups[1].Value,16) -band 0xc0f8) -ne 0xc0f8 -or
                 [int]$worker.Groups[2].Value -lt 5 -or ![int]$worker.Groups[3].Value -or
                 [regex]::Matches($log,[regex]::Escape($pass)).Count -ne 3 -or
                 [regex]::Matches($log,[regex]::Escape($ramPass)).Count -ne 3 -or
@@ -2266,12 +2262,12 @@ if ($WorkerKernel) {
             'matches_mounted=yes') 2 'ouros.startup=shell' $false $false $false 4 $false 10
         $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
         $claims=[regex]::Matches($log,'(?m)^(?:owner=[^\r\n]+\r?\n)+Resource claims: \d+/16\r?$')
-        $worker=[regex]::Match($log,'worker_local_mask=0x([0-9a-f]+)')
+        $worker=@([regex]::Matches($log,'worker_local_mask=0x([0-9a-f]+)'))[-1] # the startup shell reports first
         if ([regex]::Matches($log,'PASS: worker SPI acknowledged').Count -ne 3 -or
             $log -notmatch 'Worker SPI edge cpu=0x1 .*target=0x0+2 received=1 errors=0 timer_delta=[1-9]' -or
             $log -notmatch 'Worker SPI level cpu=0x2 .*target=0x0+4 received=1 errors=0 timer_delta=[1-9]' -or
             $log -notmatch 'Worker SPI edge cpu=0x3 .*target=0x0+8 received=1 errors=0 timer_delta=[1-9]' -or
-            !$worker.Success -or ([Convert]::ToUInt32($worker.Groups[1].Value,16) -band 7) -ne 7 -or
+            !$worker -or ([Convert]::ToUInt32($worker.Groups[1].Value,16) -band 7) -ne 7 -or
             $log -notmatch 'worker_local_calls=[1-9]\d* worker_local_brokered=[1-9]\d*' -or
             [regex]::Matches($log,'PASS: local environment and heap diagnostics').Count -ne 3 -or
             [regex]::Matches($log,'job pid=\d+ exit=0').Count -ne 3 -or
@@ -2367,7 +2363,7 @@ if ($Fork) {
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$($profile.Name).log")
             if ([regex]::Matches($log,'PASS: fork context').Count -ne 2 -or
                 $log -notmatch 'Forks=6 refused=4 shared_pages=0 copies=[1-9]\d* promotions=[1-9]\d* cow_failures=0' -or
-                $log -notmatch 'EL0 ASIDs bits=8 kernel=0 in_use=0' -or
+                $log -notmatch 'EL0 ASIDs bits=16 kernel=0 in_use=0' -or
                 (Get-FileHash -LiteralPath $disk).Hash -ne $original) {
                 throw "$($profile.Name) fork results or disk readback differ"
             }
@@ -2393,8 +2389,8 @@ if ($ElasticProcesses) {
             'Process capacity: foreground=24 services=8 (0 uses available resources)',
             'Usage: proclimits [FOREGROUND SERVICES]','Usage: apprun [-n COUNT] ELF',
             'Service start refused.','Service forget refused.','Process capacity change refused.',
-            'EL0 ASIDs bits=8 kernel=0 in_use=8 limit=33',
-            'EL0 ASIDs bits=8 kernel=0 in_use=0 limit=12',
+            'EL0 ASIDs bits=16 kernel=0 in_use=8 limit=33',
+            'EL0 ASIDs bits=16 kernel=0 in_use=0 limit=12',
             'process=23 path=/boot/PS.ELF state=exited code=0',
             'No configured services.','Open files: 0/16','matches_mounted=yes') 2 'ouros.startup=shell'
         $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
