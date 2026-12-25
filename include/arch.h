@@ -106,7 +106,7 @@ struct arch_fault {
  *     mmu_tlb_sync mmu_clean_user_code mmu_publish_user_code mmu_user_page
  *     mmu_dma_buffer mmu_dma_compatible mmu_enabled mmu_kernel_return_pstate
  *   User page tables (user_mmu.h): user_mmu_build user_mmu_release
- *     user_mmu_lookup user_mmu_result_text
+ *     user_mmu_lookup user_mmu_result_text user_mmu_audit
  *   User entry and kernel context switch (arch.h, process_internal.h, task.h):
  *     arch_enter_user process_arch_return task_context_switch
  *   Per-thread kernel stacks (arch.h): arch_kernel_stack_alloc

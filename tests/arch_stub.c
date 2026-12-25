@@ -135,3 +135,10 @@ unsigned smp_park_io_worker(unsigned worker_mask, unsigned sequence)
 bool smp_resume_io_worker(unsigned slot) { return slot == 0; }
 
 void uart_putc(char c) { (void)c; }
+void user_mmu_audit(uint64_t root_physical, uint64_t user_first, uint64_t user_end, struct user_mmu_audit *out)
+{
+    (void)root_physical;
+    (void)user_first;
+    (void)user_end;
+    *out = (struct user_mmu_audit){0};
+}

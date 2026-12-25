@@ -72,4 +72,12 @@ bool user_mmu_release(struct user_tables *, const struct user_table_ops *);
  * do not count as accessible user mappings. Output changes only on success. */
 bool user_mmu_lookup(const struct user_tables *, uint64_t virtual_address, struct user_translation *);
 const char *user_mmu_result_text(enum user_mmu_result);
+/* vmaudit (task 537): walk a TTBR0 root and count what it maps. EL0 pages
+ * must lie in [user_first, user_end) and never be writable and executable
+ * at once; kernel_pages counts EL1-only mappings still present in TTBR0
+ * (they go away when the kernel moves to TTBR1). */
+struct user_mmu_audit {
+    uint64_t el0_pages, kernel_pages, el0_outside, el0_wx, tables;
+};
+void user_mmu_audit(uint64_t root_physical, uint64_t user_first, uint64_t user_end, struct user_mmu_audit *out);
 #endif

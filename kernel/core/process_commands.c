@@ -461,6 +461,15 @@ bool process_command(const char *line)
         }
         return true;
     }
+    if (same(verb, "vmaudit")) {
+        space(&p);
+        if (*p) {
+            console_write("Usage: vmaudit\n");
+        } else {
+            process_vm_audit();
+        }
+        return true;
+    }
     if (same(verb, "asidinfo")) {
         space(&p);
         if (*p) {

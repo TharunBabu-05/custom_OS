@@ -94,6 +94,53 @@ void process_page_owners(uint64_t *checked, uint64_t *bad)
 }
 
 static uint64_t owner_audits, owner_faults, owner_pages;
+static struct {
+    uint64_t audits, spaces, el0_pages, kernel_pages, el0_outside, el0_wx;
+} vm_audit;
+
+/* vmaudit (task 537): every live TTBR0 root must map EL0 pages only inside
+ * the user range and never writable and executable at once. */
+static void audit_spaces(void)
+{
+    ++vm_audit.audits;
+    for (const struct process *p = proc_tasks; p; p = p->next) {
+        if (p->thread_stack || !proc_live(p) || !p->tables.root.physical) { continue; }
+        struct user_mmu_audit audit;
+        user_mmu_audit(p->tables.root.physical, USER_VA_BASE, USER_MMAP_BASE + USER_MMAP_SIZE, &audit);
+        ++vm_audit.spaces;
+        vm_audit.el0_pages += audit.el0_pages;
+        vm_audit.kernel_pages += audit.kernel_pages;
+        vm_audit.el0_outside += audit.el0_outside;
+        vm_audit.el0_wx += audit.el0_wx;
+        if (audit.el0_outside || audit.el0_wx) {
+            console_write("VMAUDIT: pid=");
+            console_u64(process_pid(p));
+            console_write(" el0_outside=");
+            console_u64(audit.el0_outside);
+            console_write(" el0_wx=");
+            console_u64(audit.el0_wx);
+            console_write("\n");
+        }
+    }
+}
+
+void process_vm_audit(void)
+{
+    audit_spaces();
+    console_write(vm_audit.el0_outside || vm_audit.el0_wx ? "FAIL: vmaudit audits=" : "PASS: vmaudit audits=");
+    console_u64(vm_audit.audits);
+    console_write(" spaces=");
+    console_u64(vm_audit.spaces);
+    console_write(" el0_pages=");
+    console_u64(vm_audit.el0_pages);
+    console_write(" el0_outside=");
+    console_u64(vm_audit.el0_outside);
+    console_write(" el0_wx=");
+    console_u64(vm_audit.el0_wx);
+    console_write(" kernel_pages_in_ttbr0=");
+    console_u64(vm_audit.kernel_pages);
+    console_write("\n");
+}
 void proc_debug_page_owners(const char *where)
 {
 #ifdef OUROS_DEBUG_MEMORY
@@ -101,6 +148,7 @@ void proc_debug_page_owners(const char *where)
      * map only live user frames from table frames. */
     uint64_t checked, bad;
     process_page_owners(&checked, &bad);
+    audit_spaces();
     ++owner_audits;
     owner_pages += checked;
     if (bad) {

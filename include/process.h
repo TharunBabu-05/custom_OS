@@ -42,6 +42,8 @@ void process_asid_info(void);
 void process_page_owners(uint64_t *checked, uint64_t *bad);
 /* -DebugMemory kernels audit page owners after every fork. */
 void process_page_owner_stats(uint64_t *audits, uint64_t *faults, uint64_t *pages);
+/* vmaudit: audit every live TTBR0 root now and print the running totals. */
+void process_vm_audit(void);
 void process_elf_share_info(void);
 void process_fork_info(void);
 void process_oom_info(void);
