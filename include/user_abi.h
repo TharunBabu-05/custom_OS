@@ -873,7 +873,10 @@ enum {
     UOS_MAP_ANON = 4,
     UOS_MAP_NUMBERED = 8,
     UOS_MAP_HUGETLB = 16,
-    UOS_MAP_JIT = 32
+    UOS_MAP_JIT = 32,
+    /* Never back this mapping with transparent 2 MiB blocks (task 567), like
+     * MADV_NOHUGEPAGE: for programs that measure 4 KiB paging. */
+    UOS_MAP_NOHUGE = 64
 };
 enum { UOS_PROT_EXEC = 4 };
 #define UOS_HUGE_PAGE_SIZE (2ULL << 20)

@@ -513,6 +513,18 @@ static void transparent_collapse(void)
     assert(!user_vm_collapse(&vm, 1, 4)); /* a swapped page refuses */
     assert(!user_vm_unmap(&vm, root, 1, base, UOS_HUGE_PAGE_SIZE));
     assert(!saved && !live && !objects && !root[ROOT_INDEX] && !child_root[ROOT_INDEX]);
+    /* UOS_MAP_NOHUGE: 4 KiB faults with the policy on, and no collapse. */
+    mapped = user_vm_map(&vm, root, 0, UOS_HUGE_PAGE_SIZE, rw, anon | UOS_MAP_NOHUGE, 1, 0, 0, false);
+    assert(mapped > 0);
+    for (unsigned i = 0; i < UOS_HUGE_PAGE_SIZE / PAGE_SIZE; ++i) {
+        assert(user_vm_fault(&vm, root, 1, (uint64_t)mapped + i * PAGE_SIZE, true, 1024) == USER_VM_FAULT_OK);
+    }
+    assert(user_vm_lookup(&vm, (uint64_t)mapped, &t) && (t.descriptor & 3) == 3 && !vm.blocks);
+    assert(!user_vm_collapse(&vm, 1, 4));
+    assert(
+        user_vm_map(&vm, root, 0, UOS_HUGE_PAGE_SIZE, rw, anon | UOS_MAP_NOHUGE | UOS_MAP_HUGETLB, 1, 0, 0, false) < 0);
+    assert(!user_vm_unmap(&vm, root, 1, (uint64_t)mapped, UOS_HUGE_PAGE_SIZE));
+    assert(!live && !objects && !root[ROOT_INDEX]);
     /* An area that covers only part of the slot never collapses. */
     user_vm_set_thp(false);
     mapped = user_vm_map(&vm, root, 0, UOS_HUGE_PAGE_SIZE - PAGE_SIZE, rw, anon, 1, 0, 0, false);

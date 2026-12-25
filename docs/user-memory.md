@@ -419,6 +419,15 @@ Aligned kernel heap arenas can use L2 blocks and fall back to page tables
 when contiguous backing is unavailable. QEMU ramfb reserves block-aligned
 backing when the RAM map has room.
 
+Transparent 2 MiB blocks are on by default (task 567; `thp off` turns them
+off). A private anonymous read-write mapping of 2 MiB or more is placed
+2 MiB-aligned. The first fault in a slot it covers whole maps one block
+while free memory is above the high watermark. Reclaim and fork split
+blocks back into pages, and idle time collapses fully populated slots.
+`UOS_MAP_NOHUGE` opts a mapping out, like `MADV_NOHUGEPAGE`. Use it when a
+program measures 4 KiB paging: OOMCHK's swap round trip counts evictions by
+the free-page count, which a block would skew.
+
 ## Physical memory pressure
 
 Under pressure, the VM broker uses a rotating second-chance scan of

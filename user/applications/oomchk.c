@@ -70,7 +70,9 @@ static int swap_roundtrip(bool pause, bool threaded)
     const unsigned limit = 56 * MIB, block = (unsigned)UOS_HUGE_PAGE_SIZE;
     unsigned flags = UOS_MAP_ANON | UOS_MAP_PRIVATE, rw = UOS_READ | UOS_WRITE;
     int64_t reserve = uos_mmap(0, block, rw, flags | UOS_MAP_HUGETLB, 0, 0);
-    int64_t mapping = uos_mmap(0, limit, rw, flags, 0, 0);
+    /* Counting evictions by free pages needs one page per touch, so this
+     * mapping opts out of transparent 2 MiB blocks. */
+    int64_t mapping = uos_mmap(0, limit, rw, flags | UOS_MAP_NOHUGE, 0, 0);
     if (reserve <= 0 || mapping <= 0) { return fail("swap setup"); }
     *(volatile unsigned char *)(uintptr_t)reserve = 1;
     volatile unsigned char *data = (void *)(uintptr_t)mapping;

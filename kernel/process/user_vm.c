@@ -30,7 +30,7 @@ struct user_vma {
     struct elf_backing *image;
     uint64_t first, end, offset;
     unsigned protection, ceiling;
-    bool shared, huge, elf, jit;
+    bool shared, huge, elf, jit, nohuge;
 };
 struct vm_page {
     struct vm_page *next;
@@ -404,11 +404,13 @@ int64_t user_vm_map(
     uint64_t length, end;
     bool anon = (flags & UOS_MAP_ANON) != 0, shared = (flags & UOS_MAP_SHARED) != 0,
          huge = (flags & UOS_MAP_HUGETLB) != 0;
-    bool jit = (flags & UOS_MAP_JIT) != 0;
+    bool jit = (flags & UOS_MAP_JIT) != 0, nohuge = (flags & UOS_MAP_NOHUGE) != 0;
     uint64_t alignment = huge ? UOS_HUGE_PAGE_SIZE : PAGE_SIZE;
-    if (thp_enabled && anon && !shared && !jit && bytes >= UOS_HUGE_PAGE_SIZE) { alignment = UOS_HUGE_PAGE_SIZE; }
-    if (!rights(protection) || !rounded(bytes, &length) ||
-        (flags & ~(uint64_t)(UOS_MAP_ANON | UOS_MAP_HUGETLB | UOS_MAP_JIT)) !=
+    if (thp_enabled && anon && !shared && !jit && !nohuge && bytes >= UOS_HUGE_PAGE_SIZE) {
+        alignment = UOS_HUGE_PAGE_SIZE;
+    }
+    if (!rights(protection) || !rounded(bytes, &length) || (nohuge && huge) ||
+        (flags & ~(uint64_t)(UOS_MAP_ANON | UOS_MAP_HUGETLB | UOS_MAP_JIT | UOS_MAP_NOHUGE)) !=
             (shared ? UOS_MAP_SHARED : UOS_MAP_PRIVATE) ||
         (jit &&
          (!anon || shared || huge || protection != (UOS_READ | UOS_WRITE) || length > JIT_MAX_PAGES * PAGE_SIZE)) ||
@@ -480,7 +482,8 @@ int64_t user_vm_map(
         .ceiling = ceiling,
         .shared = shared,
         .huge = huge,
-        .jit = jit};
+        .jit = jit,
+        .nohuge = nohuge};
     *link = area;
     vm->index = index_insert(vm->index, area);
     return (int64_t)address;
@@ -641,7 +644,7 @@ static uint64_t slot_base(unsigned index) { return USER_MMAP_BASE + (uint64_t)in
 /* Low memory counts as a fallback: the fault maps a single page instead. */
 static bool thp_candidate(const struct user_vm_space *vm, const struct user_vma *area, unsigned index)
 {
-    if (!thp_enabled || area->file || area->elf || area->image || area->shared || area->jit ||
+    if (!thp_enabled || area->file || area->elf || area->image || area->shared || area->jit || area->nohuge ||
         area->protection != (UOS_READ | UOS_WRITE) || slot_base(index) < area->first ||
         area->end - slot_base(index) < UOS_HUGE_PAGE_SIZE || leaf_at(vm, index) || block_at(vm, index) ||
         io_pinned(vm, slot_base(index), slot_base(index) + UOS_HUGE_PAGE_SIZE)) {
@@ -1244,7 +1247,7 @@ static bool collapsible(const struct user_vm_space *vm, const struct user_vm_lea
     uint64_t base = leaf_base(leaf);
     const struct user_vma *area = area_at(vm, base);
     if (leaf->used != LEAF_PAGES || !area || area->file || area->elf || area->image || area->shared || area->jit ||
-        area->huge || area->protection != (UOS_READ | UOS_WRITE) || base < area->first ||
+        area->huge || area->nohuge || area->protection != (UOS_READ | UOS_WRITE) || base < area->first ||
         area->end - base < UOS_HUGE_PAGE_SIZE || io_pinned(vm, base, base + UOS_HUGE_PAGE_SIZE)) {
         return false;
     }
