@@ -27,6 +27,19 @@ static int fail(const char *reason)
     return 1;
 }
 
+static void put_field(const char *name, uint64_t value)
+{
+    char digits[21];
+    unsigned at = sizeof(digits) - 1;
+    digits[at] = 0;
+    do {
+        digits[--at] = (char)('0' + value % 10);
+        value /= 10;
+    } while (value);
+    uos_puts(name);
+    uos_puts(digits + at);
+}
+
 struct swap_check {
     volatile unsigned char *data;
     unsigned bytes;
@@ -119,8 +132,21 @@ static int pressure_notice(void)
         if (at % (64 * PAGE)) { continue; }
         struct uos_poll_fd event = {.fd = (int32_t)fd, .events = UOS_EVENT_READ};
         if (uos_poll(&event, 1, 0) == 1 && (event.revents & UOS_EVENT_READ)) {
-            if (uos_nfd_read((unsigned)fd, &notice, sizeof(notice)) != (int64_t)sizeof(notice) || !notice.sequence ||
-                !notice.low_pages || notice.min_pages >= notice.low_pages) {
+            /* A read reports either new reclaim or OOM events (the sequence
+             * moved) or free memory below the low watermark. The second can
+             * come before the first background reclaim run, which waits
+             * for the next scheduler tick, so the sequence may still be 0. */
+            int64_t read = uos_nfd_read((unsigned)fd, &notice, sizeof(notice));
+            bool pressure = notice.sequence || notice.free_pages < notice.low_pages;
+            if (read != (int64_t)sizeof(notice) || !pressure || !notice.low_pages ||
+                notice.min_pages >= notice.low_pages) {
+                put_field("oomchk: read=", read < 0 ? (uint64_t)-read : (uint64_t)read);
+                put_field(read < 0 ? " (negative) sequence=" : " sequence=", notice.sequence);
+                put_field(" free=", notice.free_pages);
+                put_field(" min=", notice.min_pages);
+                put_field(" low=", notice.low_pages);
+                put_field(" reclaim_runs=", notice.reclaim_runs);
+                uos_puts("\n");
                 return fail("pressure notice contents");
             }
             (void)uos_munmap((void *)(uintptr_t)base, 40 * MIB);

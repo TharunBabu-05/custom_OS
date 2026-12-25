@@ -56,7 +56,7 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "b472af17fc5ad730b1d002211fb8d84939ad82e3327b36c2c3abf381da2de4a6",
+      "source_sha256": "5b7c661545e4ed39c4747397688d23371635bae280954972c6702faee62c9d1a",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -67,7 +67,7 @@
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "42fc5c5c5459ad5108bc3f75e06dde19b9c34647665c2ae9a9e1206f0b21f630",
+      "source_sha256": "0a425985a0bb49dab9a101a8588d44fe551656f83315601eb670054f64252584",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "a1d5bf74e5bf7af10c2001e61c19b4daa67e76d8b39587ac86719d5e86d781f1",
+      "source_sha256": "9f54fd502e674c336a72fb90224f1a6e5e9a285fb11b5649755627b349882a16",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,7 +89,7 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "dc32eb5c36a831c704c1b1cf0878336844803671e9bd62344a9b282a06cddda6",
+      "source_sha256": "6f711adb26eac553478526a47a79518e345593e6ff8728945b427e001ab22d1a",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -122,7 +122,7 @@
     },
     "ELF runtime and native tools": {
       "maturity": "partial",
-      "source_sha256": "8c7b38b49682c3e86ef207f0d5d01054a1da9c26705a71907a78169ea2130876",
+      "source_sha256": "56a9053b7d61c3443e69710600fb6732b52f1e9a23bdbc2a8d1a6af39b8c8154",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -297,7 +297,7 @@
     },
     "OurHV, isolation and virtual devices": {
       "maturity": "partial",
-      "source_sha256": "84bf673d1fcd58d1464cff1f6d18c5cfd1cdbad4be1311fa23546e468e244e4b",
+      "source_sha256": "270dca48c7aa804b54bf474f7ae47ab9071c667bca1509b2458c217d964b9999",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
