@@ -1597,7 +1597,10 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
         balloon_service();
         network_worker_service();
         int input = console_getc();
-        if (input == CONSOLE_NO_INPUT) { process_service_step(); }
+        if (input == CONSOLE_NO_INPUT) {
+            process_service_step();
+            process_monitor_idle();
+        }
         if (input == CONSOLE_NO_INPUT || input == 4) { continue; }
         unsigned previous = line.length, cursor = line.cursor;
         switch (terminal_feed(&line, input)) {

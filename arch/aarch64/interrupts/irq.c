@@ -20,6 +20,9 @@ static struct bcm2836_irq_state bcm_ctrl;
 static bool bcm_local;
 static struct tick_state tick;
 static uint64_t idle_compare, process_compare;
+/* Tickless idle (task 543): every timer interrupt, and the idle waits that
+ * suppressed the periodic tick for lack of anything to poll. */
+static uint64_t timer_irqs, tickless_idles;
 static struct {
     uint64_t arms, expiries, cancels, max_delay;
 } idle_stats;
@@ -393,9 +396,18 @@ static void stop(void)
         failed = true;
     }
 }
+static uint64_t next_compare(void);
 void irq_idle_wait(uint64_t saved, uint64_t deadline, bool poll)
 {
     if (!running || (saved & 0x80) || (deadline && deadline <= timer_ticks())) { return; }
+    /* With console input on its IRQ and nothing to poll or transmit, stop
+     * the periodic tick: sleep until the next deadline, an interrupt, or at
+     * most one second (task 543). */
+    if (!poll && serial_active && serial_worker < 0 && !uart_tx_status().pending) {
+        uint64_t longest = timer_ticks() + tick.frequency;
+        if (!deadline || deadline > longest) { deadline = longest; }
+        ++tickless_idles;
+    }
     if (deadline && (!poll || deadline < tick.deadline)) {
         idle_compare = deadline;
         ++idle_stats.arms;
@@ -411,7 +423,11 @@ void irq_idle_wait(uint64_t saved, uint64_t deadline, bool poll)
     if (idle_compare) {
         idle_compare = 0;
         ++idle_stats.cancels;
-        if (running) { timer_local_deadline(tick.deadline); }
+        /* Ticks missed while woken early by another IRQ were suppressed,
+         * not late. */
+        uint64_t now = timer_ticks();
+        if (running && now >= tick.deadline) { (void)tick_suppress(&tick, now); }
+        if (running) { timer_local_deadline(next_compare()); }
     }
 }
 
@@ -433,6 +449,7 @@ static bool timer_interrupt(unsigned *events)
 {
     /* Deassert the PPI before EOI, then program the next comparator. */
     timer_local_control(2);
+    ++timer_irqs;
     uint64_t now = timer_ticks();
     enum tick_result result;
     if (idle_compare) {
@@ -914,6 +931,16 @@ static void deadline_info(void)
     console_u64(before_tick);
     console_write(" max_late_counter_ticks=");
     console_u64(active_delay);
+    console_write("\n");
+    flags = irq_save();
+    uint64_t interrupts = timer_irqs, tickless = tickless_idles;
+    irq_restore(flags);
+    console_write("Tickless idles=");
+    console_u64(tickless);
+    console_write(" timer_interrupts=");
+    console_u64(interrupts);
+    console_write(" uptime_ms=");
+    console_u64(frequency ? timer_ticks() / (frequency / 1000) : 0);
     console_write("\n");
 }
 static bool same(const char *a, const char *b)

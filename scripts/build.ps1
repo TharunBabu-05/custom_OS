@@ -7,6 +7,7 @@ param([ValidateSet('check','virt','rpi5','rpi_zero2w','handoff-test')][string]$T
       [ValidateSet('auto','on','off')][string]$ThreadKernelStacks='auto',
       [ValidateSet('auto','on','off')][string]$Asid16='auto',
       [ValidateSet('auto','on','off')][string]$Kaslr='auto',
+      [ValidateSet('auto','on','off')][string]$Tickless='auto',
       [ValidateSet('auto','on','off')][string]$ConsoleTxRing='auto')
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/compact-symbols.ps1"
@@ -133,6 +134,11 @@ try {
         # 8-bit ASIDs until a Pi 5 capture exists.
         if ($Asid16 -eq 'on' -or ($Asid16 -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
             $common+='-DOUROS_ASID16'
+        }
+        # Monitor idles in WFI, tickless with UART RX IRQs (task 543). Pi images
+        # keep the spinning monitor until a Pi 5 capture exists.
+        if ($Tickless -eq 'on' -or ($Tickless -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
+            $common+='-DOUROS_TICKLESS'
         }
         # Randomized heap and kernel stack base (task 538). Pi images keep the
         # fixed slot until a Pi 5 capture exists.

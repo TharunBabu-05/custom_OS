@@ -88,6 +88,8 @@ struct service_summary process_service_summary(void);
 bool process_service_uses_path(const char *path);
 unsigned process_revoke_uid(unsigned uid);
 void process_service_step(void);
+/* Monitor loop: idle until an interrupt or deadline when nothing can run. */
+void process_monitor_idle(void);
 bool process_test(void);
 bool process_hv_access(uint64_t owner);
 unsigned process_merge_anonymous(uint64_t first, uint64_t second);

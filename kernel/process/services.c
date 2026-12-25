@@ -671,6 +671,22 @@ struct service_summary process_service_summary(void)
     return summary;
 }
 
+/* Tickless monitor idle (task 543): with no service runnable, wait for an
+ * interrupt or the next process deadline instead of spinning. */
+void process_monitor_idle(void)
+{
+#ifndef OUROS_TICKLESS
+    return; /* Pi images keep the spinning monitor until a Pi 5 capture exists. */
+#endif
+    if (!irq_timer_running() || proc_compute_pending() || proc_hashes_pending) { return; }
+    for (const struct supervised_service *s = proc_services; s; s = s->next) {
+        if (s->task && proc_live(s->task) && s->task->status == READY && !s->task->suspended_at) { return; }
+    }
+    uint64_t flags = irq_save();
+    if (!(flags & 0x80)) { proc_idle_wait(flags); }
+    irq_restore(flags);
+}
+
 void process_service_step(void)
 {
     bool enabled = false;
