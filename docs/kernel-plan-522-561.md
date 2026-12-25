@@ -427,6 +427,18 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   one CPU. `SCHEDCHK.ELF realtime` left a fair spinner 0 ticks during a 1.2 s
   real-time burn (`scripts/test-fair-sched-qemu.py`). Still open: the
   four-CPU share measurement, which depends on the load balancing in 544.
+- **543 (2026-12-25): tickless idle implemented; verification pending in
+  CI.** Sleeps, timeouts and user timers already used one-shot deadlines
+  in counter ticks (`uos_sleep_us`). With `OUROS_TICKLESS` (QEMU builds) the
+  monitor waits in WFI instead of spinning. When UART receive interrupts
+  are on and nothing needs polling, `irq_idle_wait` stops the 100 Hz tick
+  until the next deadline, an interrupt or one second. Ticks missed in an
+  early wake count as suppressed. `scripts/test-tickless-qemu.py` measured
+  0.9 timer interrupts/s on the idle boot CPU, and `PERF.ELF timer 1000`
+  reported 1 ms sleep wakeup latency p50 1,070 us, p99 2,470 us, max
+  5,262 us. Still open: stopping the tick with a single runnable thread,
+  and idling shells and network sessions (they still poll devices from the
+  tick).
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

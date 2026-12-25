@@ -708,6 +708,43 @@ static bool mixed_worker(const char *address, const char *port, unsigned ready, 
     return rounds >= 2 && vm.reclaimed > 0;
 }
 
+/* perf timer COUNT: COUNT 1 ms sleeps, then the wakeup latency percentiles
+ * (time past the requested wakeup) as PERF lines (tasks 543 and 546). */
+enum { TIMER_SAMPLES_MAX = 4000 };
+static uint32_t timer_late[TIMER_SAMPLES_MAX];
+
+static bool timer_bench(const char *text)
+{
+    unsigned count = 0;
+    for (const char *p = text; *p; ++p) {
+        if (*p < '0' || *p > '9' || count > TIMER_SAMPLES_MAX) { return false; }
+        count = count * 10 + (unsigned)(*p - '0');
+    }
+    if (count < 10 || count > TIMER_SAMPLES_MAX) { return false; }
+    for (unsigned i = 0; i < count; ++i) {
+        int64_t start = uos_time_us();
+        if (uos_sleep_us(1000)) { return false; }
+        int64_t slept = uos_time_us() - start;
+        if (slept < 1000) { return false; } /* woke early */
+        timer_late[i] = slept - 1000 > UINT32_MAX ? UINT32_MAX : (uint32_t)(slept - 1000);
+    }
+    for (unsigned i = 1; i < count; ++i) {
+        uint32_t value = timer_late[i];
+        unsigned at = i;
+        for (; at && timer_late[at - 1] > value; --at) { timer_late[at] = timer_late[at - 1]; }
+        timer_late[at] = value;
+    }
+    static const struct {
+        const char *name;
+        unsigned permille;
+    } marks[] = {{"timer-p50", 500}, {"timer-p99", 990}, {"timer-max", 1000}};
+    for (unsigned i = 0; i < sizeof(marks) / sizeof(marks[0]); ++i) {
+        unsigned index = (unsigned)((uint64_t)(count - 1) * marks[i].permille / 1000);
+        printf("PERF {\"name\":\"%s\",\"amount\":%u,\"us\":%u}\n", marks[i].name, count, timer_late[index]);
+    }
+    return true;
+}
+
 static bool mixed_load(const char *address, const char *port)
 {
     int ready[2], stop[2];
@@ -957,6 +994,9 @@ int app_main(void)
     } else if (argc == 3 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "fill") &&
                uos_arg(2, first, sizeof(first)) > 0) {
         ok = fill_bench(first);
+    } else if (argc == 3 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "timer") &&
+               uos_arg(2, first, sizeof(first)) > 0) {
+        ok = timer_bench(first);
     } else if (argc == 2 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "io-drain")) {
         ok = io_drain();
     } else if (argc == 2 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "io-pin-quota")) {
