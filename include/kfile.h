@@ -18,7 +18,7 @@ enum {
 };
 enum kfile_whence { KFILE_SET, KFILE_CUR, KFILE_END };
 struct kfile_status {
-    uint32_t bytes, offset;
+    uint64_t bytes, offset; /* each filesystem keeps its own size limit (task 555) */
     unsigned flags;
 };
 struct kfile_entry {

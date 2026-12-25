@@ -19,7 +19,7 @@
 #include "tunnel.h"
 #endif
 struct description {
-    uint32_t offset, length;
+    uint64_t offset, length; /* 64-bit through the descriptor layer (task 555) */
     unsigned flags, refs, mappings, slot;
     char path[RAMFS_PATH_MAX];
     struct fat32_read_plan *plan;

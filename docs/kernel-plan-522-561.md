@@ -568,6 +568,16 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   31.3 ms. Still open: moving the filesystems onto the queue,
   interrupt-driven VirtIO block and NVMe completions, and the v7 `fsync`
   and power-cut fixtures through the queue.
+- **555 (2026-12-25): first part.** The kfile descriptor layer now keeps
+  64-bit offsets and lengths (`struct kfile_status`; the user ABI's
+  `uos_file_info` was already 64-bit), so the descriptor layer no longer
+  limits files to 4 GiB; each filesystem keeps its own limit. The online
+  v7 scrub already ran step by step from the maintenance scheduler
+  (`ourfs_v7_scrub_step`). Still open: v7 files beyond the
+  128 MiB large-index limit (needs a wider logical block index in the
+  format), delayed allocation with extent preallocation, the 4 GiB
+  write-and-hash test in QEMU, and measuring a scrub against the latency
+  budget during a workload.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,
