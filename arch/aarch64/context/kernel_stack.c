@@ -36,6 +36,7 @@ _Static_assert(
     "kernel stack slot layout: the arena base is 1 GiB aligned");
 _Static_assert(MMU_HEAP_SLOT_MIN >= 256, "vectors.S tests bit 38 for a kernel stack address");
 _Static_assert(ARCH_KSTACK_SHIFT == 16, "vectors.S tests bit 16 of a kernel stack address");
+_Static_assert(!(SMP_LOCK_SLOTS & SMP_WORKER_LIMIT), "vectors.S masks the CPU number with SMP_WORKER_LIMIT");
 #define PAINT UINT64_C(0x6b636174736c656b) /* "kelstack" */
 
 extern void process_arch_enter(
@@ -234,7 +235,7 @@ void arch_stack_overflow(uint64_t overflowed)
                      : "=r"(elr), "=r"(esr), "=r"(far), "=r"(mpidr));
     uint64_t top = (overflowed & ~(uint64_t)(KSTACK_SLOT - 1)) + KSTACK_SLOT;
     console_write("FATAL: kernel stack overflow on CPU ");
-    console_u64((mpidr ^ mpidr >> 8) & 3); /* the emergency stack index vectors.S used */
+    console_u64((mpidr ^ mpidr >> 8) & SMP_WORKER_LIMIT); /* the emergency stack index vectors.S used */
     console_write(" stack=");
     console_hex(stack_bottom(top));
     console_write("-");

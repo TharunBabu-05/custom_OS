@@ -2,6 +2,7 @@
  * Exceptions from EL0 clear branch history first (see speculation.c).
  * exception_dispatch returns the frame to restore: the same one, or a copy
  * at the top of the next thread's kernel stack (context/kernel_stack.c). */
+#include "smp.h"
 .section .text.vectors, "ax"
 .balign 2048
 .global exception_vectors
@@ -117,7 +118,7 @@ exception_vectors:
     mov x1, x0
     mrs x0, mpidr_el1
     eor x0, x0, x0, lsr #8
-    and x0, x0, #3
+    and x0, x0, #SMP_WORKER_LIMIT
     add x0, x0, #1
     lsl x0, x0, #12
     adrp x2, arch_emergency_stacks
