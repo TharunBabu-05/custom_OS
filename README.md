@@ -21,7 +21,7 @@ VirtIO Ethernet. [RV64 status](docs/riscv64.md) · [x86-64 status](docs/x86_64.m
 
 ## What works today
 
-The build produces **169 userland ELF programs**. The kernel exposes
+The build produces **170 userland ELF programs**. The kernel exposes
 **143 syscall IDs (0–142)** and defaults to **8 foreground process slots and 3 supervised service slots**.
 Process and service limits are configurable within available memory. [Application build](scripts/build-apps.ps1) · [Syscall ABI](include/user_abi.h) · [Process limits](include/process.h)
 

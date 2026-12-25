@@ -544,6 +544,18 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   open: caching RAMFS, data-extent and v7 lookups, reference-counted
   inodes, mounting any filesystem on any directory, symlinks with a depth
   limit, unmount refusing a busy mount, and the rename/unlink stress.
+- **553 (2026-12-25): user-space init implemented; verification pending in
+  CI.** `ouros.root=data-overlay` already mounted OurFS v7 over the RAM
+  root, and fell back to RAMFS with a message when the data volume was
+  missing. New: `INIT.ELF` reads `respawn`, `once` and `shutdown` entries
+  (from `/boot/INIT.CFG`, or a path argument) and watches child exits
+  through one event set. It restarts respawn jobs at most three times,
+  reaps one-shot jobs, and at shutdown sends SIGTERM to every running
+  child, reaps them and exits 0. `ouros.startup=init` boots into it.
+  `scripts/test-init-qemu.py` checks all of these. Still open: v7 as the
+  only root without the RAMFS layer, a page-cache tmpfs at `/tmp`, init as
+  PID 1 adopting orphans (the kernel stops children with their parent
+  today), and persistence across reboots in this test.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

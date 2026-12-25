@@ -582,6 +582,22 @@ static void startup_server(void)
     console_write("Headless server startup failed; serial recovery available.\n");
 }
 
+/* ouros.startup=init (task 553): run the user-space init from /boot/INIT.ELF
+ * with /boot/INIT.CFG, then fall back to the serial monitor. */
+static void startup_init(void)
+{
+    struct app_args args;
+    if (!storage_mount_boot() || !mmu_ensure_enabled() || !irq_ensure_periodic() ||
+        !app_args_parse("/boot/INIT.ELF /boot/INIT.CFG", &args)) {
+        console_write("Init startup unavailable; serial monitor available.\n");
+        return;
+    }
+    console_write("Starting user-space init from /boot/INIT.ELF\n");
+    int code = process_terminal(&args, 3600);
+    console_write(
+        code ? "Init failed; serial monitor available.\n" : "Init shut down cleanly; serial monitor available.\n");
+}
+
 /* Run once on an observed trial before starting the interactive shell. */
 static bool trial_health(const char *board, uintptr_t dtb)
 {
@@ -1562,6 +1578,10 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
         if (report) { boot_stats(); }
     } else if (healthy && !rescue && boot_requested(dtb, "ouros.startup=", "shell")) {
         startup(true, report);
+    } else if (healthy && !rescue && boot_requested(dtb, "ouros.startup=", "init")) {
+        startup_init();
+        boot_mark("monitor-ready", true);
+        if (report) { boot_stats(); }
     } else {
         if (rescue) {
             console_write(

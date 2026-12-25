@@ -1,0 +1,85 @@
+"""Run the user-space init and its configuration (kernel plan task 553).
+
+The monitor writes a configuration to /init.cfg and starts `INIT.ELF
+/init.cfg`. Init must start a respawning spinner, a respawning program that
+faults, and a one-shot HELLO. It must reap HELLO, restart the faulting
+program three times and then stop restarting it. After three seconds it
+must shut down cleanly: SIGTERM to the spinner, reap it, exit 0. Booting
+with `ouros.startup=init` runs the same program from /boot/INIT.CFG.
+"""
+
+import argparse
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+DIAG = runpy.run_path(str(ROOT / "scripts/test-qemu-diagnostics.py"))
+Console = DIAG["Console"]
+CONFIG = ("respawn spinner /boot/SPIN.ELF; respawn crasher /boot/FAULT.ELF; once hello /boot/HELLO.ELF; "
+          "shutdown 3")
+
+
+class Log:
+    def __init__(self):
+        self.lines = []
+
+    def capture(self, stream, emit):
+        for line in stream:
+            self.lines.append(line.decode(errors="replace").rstrip())
+            emit(line)
+
+    def assertion(self, marker):
+        pass
+
+    def missing(self, eof):
+        pass
+
+
+def run(kernel, image):
+    log = Log()
+    with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
+        disk = Path(directory) / "init.img"
+        shutil.copyfile(image, disk)
+        args = [str(DIAG["QEMU"]), "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76", "-smp", "1",
+                "-m", "512", "-display", "none", "-monitor", "none", "-net", "none", "-serial", "stdio", "-kernel",
+                str(kernel), "-append", "ouros.startup=monitor", "-drive", f"file={disk},if=none,format=raw,id=m",
+                "-device", "qemu-xhci,id=xhci,p3=0", "-device", "usb-storage,bus=xhci.0,drive=m"]
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+            guest = Console(process, log)
+            try:
+                guest.wait("Kernel monitor ready")
+                time.sleep(0.3)
+                guest.check("storageinit", "/boot: FAT32")
+                guest.check("irqinit", "GICv2 initialization")
+                guest.check("timerstart", "Periodic physical timer started")
+                guest.check("proclimits 6 3", "Process capacity: foreground=6")
+                guest.send(f"write /init.cfg {CONFIG}")
+                time.sleep(0.5)
+                guest.send("appterm 60 /boot/INIT.ELF /init.cfg")
+                guest.wait("init: clean shutdown", 60)
+                guest.wait("path=/boot/INIT.ELF state=exited code=0 ", 30)
+                guest.wait("App resources restored", 30)
+            finally:
+                process.kill()
+                process.wait()
+    text = "\n".join(log.lines)
+    for marker in ("init: started spinner", "init: started crasher", "init: started hello",
+                   "init: hello exited code=0", "init: restarting crasher (3 of 3)",
+                   "init: crasher stopped after 3 restarts", "init: spinner stopped with SIGTERM",
+                   "init: clean shutdown, 1 still running were stopped"):
+        assert marker in text, (marker, text[-2500:])
+    assert "init: restarting hello" not in text and "init: restarting spinner" not in text, text[-2500:]
+    print("PASS: init started three jobs, reaped the one-shot job, restarted the faulting job three times and "
+          "stopped it, then stopped the spinner with SIGTERM and shut down cleanly.", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("image", type=Path)
+    parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.bin")
+    options = parser.parse_args()
+    run(options.kernel.resolve(), options.image.resolve())
