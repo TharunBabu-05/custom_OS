@@ -451,6 +451,18 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   processes on four CPUs all passed and all migrated. Still open: the
   90 %-busy and 2 ms interactive p99 measurement with eight CPU-bound and
   eight interactive processes.
+- **545 (2026-12-25): implemented on QEMU; verification pending in CI; Pi 5
+  capture pending.** `cpu offline 0xAFF` moves the CPU's UART receive route
+  home, drops its SGI route and powers it off with PSCI `CPU_OFF`. It
+  refuses a CPU with pending batch work or a bound peripheral IRQ. `cpu
+  online 0xAFF` brings it back with `CPU_ON` and restores its SGI route.
+  `cpu cycle 0xAFF N` repeats both with an IPI round to the other CPUs each
+  time, and checks the free page count. Multicore EL0 sessions take their
+  CPU set from the CPUs online when they start, so threads never queue on
+  an offline CPU. `scripts/test-cpu-hotplug-qemu.py`: 100 cycles, 200 peer
+  IPI replies, no page stranded; six FPCHK processes passed on the two
+  remaining workers. Still open: offlining a CPU in the middle of a
+  multicore EL0 session.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

@@ -1686,11 +1686,140 @@ static void timer_information(void)
     }
 }
 
+/* CPU offline and online (task 545). Offline moves the CPU's UART route
+ * home, drops its SGI route and powers it off with PSCI CPU_OFF; a CPU with
+ * pending batch work or a bound peripheral IRQ is refused. Multicore EL0
+ * sessions take their CPU set from the CPUs online when they start. */
+static bool cpu_offline(unsigned slot)
+{
+    struct smp_worker *w = &smp_workers[slot];
+    if (!w->stack_top) { return true; }
+    if ((batch_mask & (1u << slot)) || user_pending || hv_pending || w->retained) {
+        cpu_label(w);
+        console_write("busy; offline refused.\n");
+        return false;
+    }
+    if (acquire(&worker_spis[slot].intid)) {
+        cpu_label(w);
+        console_write("owns a peripheral IRQ route; close it before offline.\n");
+        return false;
+    }
+    if (!irq_release_worker_serial(1u << slot) || (ipi_controller && !route_workers(1u << slot, false))) {
+        cpu_label(w);
+        console_write("IRQ routes did not move; offline refused.\n");
+        return false;
+    }
+    publish(&w->request, STOP_REQUEST);
+    wake_workers();
+    return reap_offline(w) && affinity_state(w) == PSCI_OFF;
+}
+
+static bool cpu_online(unsigned slot)
+{
+    struct smp_worker *w = &smp_workers[slot];
+    if (!start_worker(w)) { return false; }
+    return !ipi_controller || (route_workers(1u << slot, true) && ipi_targets(1u << slot));
+}
+
+static unsigned cpu_cycles;
+
+static void cpu_cycle(unsigned slot, unsigned count)
+{
+    uint64_t free_before = pages_stats().free_pages;
+    unsigned offline = 0, online_count = 0, pings = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned others = online_mask() & ~(1u << slot), replies = 0;
+        if (ipi_controller && !ipi_blocked && others && ipi_targets(others) &&
+            ipi_exchange(others, IPI_PING, &replies)) {
+            pings += replies;
+        }
+        if (!cpu_offline(slot)) { break; }
+        ++offline;
+        if (!cpu_online(slot)) { break; }
+        ++online_count;
+        ++cpu_cycles;
+    }
+    uint64_t free_after = pages_stats().free_pages;
+    bool clean = offline == count && online_count == count && free_after == free_before;
+    console_write(clean ? "PASS: CPU cycle " : "FAIL: CPU cycle ");
+    cpu_label(&smp_workers[slot]);
+    console_write("cycles=");
+    console_u64(count);
+    console_write(" offline=");
+    console_u64(offline);
+    console_write(" online=");
+    console_u64(online_count);
+    console_write(" peer_ipi_replies=");
+    console_u64(pings);
+    console_write(" free_pages_before=");
+    console_u64(free_before);
+    console_write(" after=");
+    console_u64(free_after);
+    console_write("\n");
+}
+
+static bool cpu_command(const char *line)
+{
+    const char *prefix = "cpu ";
+    while (*prefix && *prefix == *line) {
+        ++prefix;
+        ++line;
+    }
+    if (*prefix) { return false; }
+    enum { OFFLINE, ONLINE, CYCLE } action;
+    const char *words[3] = {"offline ", "online ", "cycle "};
+    for (action = OFFLINE; action <= CYCLE; ++action) {
+        const char *word = words[action], *at = line;
+        while (*word && *word == *at) {
+            ++word;
+            ++at;
+        }
+        if (!*word) {
+            line = at;
+            break;
+        }
+    }
+    char affinity[24];
+    unsigned length = 0, count = 1;
+    while (line[length] && line[length] != ' ' && length + 1 < sizeof(affinity)) {
+        affinity[length] = line[length];
+        ++length;
+    }
+    affinity[length] = 0;
+    if (action == CYCLE) {
+        if (line[length] != ' ' || !app_args_uint(line + length + 1, 1000, &count) || !count) { action = CYCLE + 1; }
+    } else if (line[length]) {
+        action = CYCLE + 1;
+    }
+    unsigned mask = length ? select_workers(affinity) : 0;
+    if (action > CYCLE || !mask || (mask & (mask - 1))) {
+        console_write("Usage: cpu offline|online 0xAFFINITY | cpu cycle 0xAFFINITY 1..1000\n");
+        return true;
+    }
+    unsigned slot = (unsigned)__builtin_ctz(mask);
+    if (action == CYCLE) {
+        cpu_cycle(slot, count);
+    } else if (action == OFFLINE) {
+        bool done = cpu_offline(slot);
+        cpu_label(&smp_workers[slot]);
+        console_write(done ? "offline (PSCI CPU_OFF).\n" : "offline unverified.\n");
+    } else {
+        bool done = cpu_online(slot);
+        cpu_label(&smp_workers[slot]);
+        console_write(done ? "back online.\n" : "online unverified.\n");
+    }
+    return true;
+}
+
 bool smp_command(const char *line, const void *dtb)
 {
 #ifdef OUROS_DEBUG_MEMORY
     if (smp_lock_debug_command(line)) { return true; }
 #endif
+    if (line[0] == 'c' && line[1] == 'p' && line[2] == 'u' && line[3] == ' ') {
+        if (!discover(dtb)) { return true; }
+        return cpu_command(line);
+    }
     const char io_name[] = "smpio";
     unsigned io_char = 0;
     while (io_name[io_char] && line[io_char] == io_name[io_char]) { ++io_char; }
