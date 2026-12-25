@@ -36,6 +36,8 @@ def run(kernel, image):
                 guest.check("storageinit", "/boot: FAT32")
                 guest.check("irqinit", "GICv2 initialization")
                 guest.check("timerstart", "Periodic physical timer started")
+                guest.check("smpstart", "Secondary CPUs online=3")
+                guest.check("smpirq on", "Secondary SGI routes ready")
                 before = guest.check("elfshare", "ELF shared pages")
                 guest.check("proclimits 16 3", "Process capacity: foreground=16")
                 guest.send("appmulti -t 3 -n 8 /boot/SPIN.ELF")

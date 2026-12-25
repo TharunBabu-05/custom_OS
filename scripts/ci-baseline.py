@@ -8,7 +8,7 @@ from urllib.request import urlopen
 
 
 REQUIRED = {"documentation-evidence", "linux-native", "windows-fixtures", "clang-sanitizers",
-            "traces-performance-reproducibility", "release-summary"} | {
+            "traces-performance-reproducibility", "release-summary", "performance-history"} | {
     f"release-target ({target})" for target in ("aarch64", "riscv64", "x86_64", "pi5")
 } | {
     f"windows-qemu ({group})"

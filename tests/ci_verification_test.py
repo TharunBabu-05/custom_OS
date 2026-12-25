@@ -41,7 +41,8 @@ class LocalReplayTest(unittest.TestCase):
         tool = runpy.run_path(str(ROOT / "scripts/replay-ci.py"))
         jobs = tool["workflow_steps"](tool["WORKFLOW"])
         self.assertEqual(set(jobs), {"documentation-evidence", "linux-native", "windows-fixtures", "windows-qemu",
-                         "release-target", "release-summary", "clang-sanitizers", "traces-performance-reproducibility"})
+                         "release-target", "release-summary", "clang-sanitizers", "traces-performance-reproducibility",
+                         "performance-history"})
         step = next(step for step in jobs["windows-qemu"] if step.get("name") == "Inject one independent group failure")
         self.assertTrue(tool["selected"](step, {"group": "storage"}, False, {}, {}, "storage"))
         self.assertFalse(tool["selected"](step, {"group": "network"}, False, {}, {}, "storage"))
