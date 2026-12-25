@@ -223,7 +223,12 @@ what is still open.
   allows for host noise. The reclaim and OOM policy tests pass with the
   policy on. The swap test's 768 MiB working set verified every page with
   no swap error; its last step, `swapoff` then reusing a swap file name,
-  found a separate `swapoff` bug that the next commit fixes. The OOM test
+  found a separate `swapoff` bug: OurFS v7 is copy-on-write, so a long-used
+  swap file is spread across the volume, and unlinking it needed more bitmap
+  sectors than one transaction can stage. `swapoff` now unlinks each file
+  while it is open; the last close reaps the orphan in bounded steps. With
+  that fix the whole swap test passes with the policy on (768 MiB in a 256
+  MiB guest in 787 s, 294070 pages out, 154112 back, no swap error). The OOM test
   needed an OOMCHK fix (72c804f): it failed on the old kernel too.
 
 ## Pi 5 captures when hardware returns

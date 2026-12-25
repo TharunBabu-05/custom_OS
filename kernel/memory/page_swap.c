@@ -495,8 +495,16 @@ static void swap_off(void)
     bool removed = true;
     for (unsigned a = 0; a < area_count; ++a) {
         struct swap_area *area = &areas[a];
+        /* Unlink while the file is still open. OurFS v7 then keeps it as
+         * an orphan and the last close frees its blocks in bounded steps.
+         * Copy-on-write spreads a long-used swap file across the volume:
+         * a 768 MiB run left more bitmap sectors to free than one unlink
+         * transaction can stage. Other volumes refuse to unlink an open
+         * file, so they close first. */
+        enum fs_result result = vfs_remove(area->path, false);
         (void)kfile_close(owner, area->handle);
-        removed &= vfs_remove(area->path, false) == FS_OK;
+        if (result == FS_BUSY) { result = vfs_remove(area->path, false); }
+        removed &= result == FS_OK;
         for (unsigned i = 0; i < AREA_META_PAGES && area->meta[i]; ++i) { (void)page_free((uintptr_t)area->meta[i]); }
         *area = (struct swap_area){0};
     }
