@@ -1,4 +1,5 @@
 #include "memory.h"
+#include "flight.h"
 #if (defined(__riscv) || defined(__x86_64__)) && !__STDC_HOSTED__
 #include <string.h>
 unsigned page_zero(uint64_t physical)
@@ -592,6 +593,23 @@ static void watermarks(void)
     reclaim.lowest_free = general_free;
 }
 
+/* Reclaim tracepoints (task 560). Host tests link no flight recorder. */
+#if !__STDC_HOSTED__
+static uint64_t trace_now(void) { return timer_ticks(); }
+static void trace_reclaim(unsigned kind, uint64_t begin, uint64_t pages)
+{
+    if (flight_active()) { flight_record(FLIGHT_RECLAIM, begin, kind, pages, timer_ticks() - begin); }
+}
+#else
+static uint64_t trace_now(void) { return 0; }
+static void trace_reclaim(unsigned kind, uint64_t begin, uint64_t pages)
+{
+    (void)kind;
+    (void)begin;
+    (void)pages;
+}
+#endif
+
 /* Outside the PMM lock: an allocation that would cross the min watermark
  * first gives back reclaimable pages, a bounded number of rounds. */
 static void direct_reclaim(unsigned wanted)
@@ -599,14 +617,17 @@ static void direct_reclaim(unsigned wanted)
     watermarks();
     if (!shrinker || general_free >= reclaim.min + wanted) { return; }
     ++reclaim.direct_runs;
+    uint64_t begin = trace_now(), total = 0;
     for (unsigned round = 0; round < DIRECT_ROUNDS && general_free < reclaim.low + wanted; ++round) {
         unsigned freed = shrinker(DIRECT_BATCH);
         reclaim.direct_pages += freed;
+        total += freed;
         if (!freed) {
             ++reclaim.direct_failures;
             break;
         }
     }
+    trace_reclaim(0, begin, total);
 }
 
 static void note_free_level(void)
@@ -625,12 +646,15 @@ void page_reclaim_service(void)
     if (!page_reclaim_wanted()) { return; }
     ++reclaim.background_runs;
     unsigned budget = BACKGROUND_BATCH;
+    uint64_t begin = trace_now(), total = 0;
     while (budget && general_free < reclaim.high) {
         unsigned freed = shrinker(budget < DIRECT_BATCH ? budget : DIRECT_BATCH);
         if (!freed) { break; }
         reclaim.background_pages += freed;
+        total += freed;
         budget = freed < budget ? budget - freed : 0;
     }
+    trace_reclaim(1, begin, total);
 }
 
 struct page_reclaim_stats page_reclaim_stats(void)

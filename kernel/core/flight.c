@@ -281,7 +281,8 @@ static void flightview(void)
 
 static void dump(void)
 {
-    static const char *const names[] = {"syscall", "irq", "switch", "page-fault", "network-rx", "kernel-switch"};
+    static const char *const names[] = {"syscall",    "irq",           "switch",  "page-fault",
+                                        "network-rx", "kernel-switch", "reclaim", "lock-contended"};
     uint64_t hz = timer_frequency(), lost = 0;
     bool comma = false;
     console_write("TRACE JSON BEGIN\n{\"traceEvents\":[\n");

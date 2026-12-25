@@ -1,7 +1,16 @@
 #ifndef OUROS_FLIGHT_H
 #define OUROS_FLIGHT_H
 #include "probe_vm.h"
-enum flight_kind { FLIGHT_SYSCALL, FLIGHT_IRQ, FLIGHT_SWITCH, FLIGHT_FAULT, FLIGHT_RX, FLIGHT_KERNEL_SWITCH };
+enum flight_kind {
+    FLIGHT_SYSCALL,
+    FLIGHT_IRQ,
+    FLIGHT_SWITCH,
+    FLIGHT_FAULT,
+    FLIGHT_RX,
+    FLIGHT_KERNEL_SWITCH,
+    FLIGHT_RECLAIM, /* task 560: code 0 direct, 1 background; value pages freed */
+    FLIGHT_LOCK /* task 560: a contended lock; code lock address, value CPU slot */
+};
 extern unsigned flight_recording, flight_probes;
 static inline bool flight_active(void) { return __atomic_load_n(&flight_recording, __ATOMIC_RELAXED) != 0; }
 static inline bool flight_hook_active(unsigned hook)

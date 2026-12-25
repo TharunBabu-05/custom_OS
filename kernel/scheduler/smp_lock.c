@@ -1,5 +1,6 @@
 #include "cpu.h"
 #include "smp_lock.h"
+#include "flight.h"
 #ifdef OUROS_DEBUG_MEMORY
 #include "console.h"
 #include "mmu.h"
@@ -357,11 +358,20 @@ static bool acquire(struct smp_lock *lock, unsigned slot, uint64_t start, uint64
     if (word) {
         /* Owner identity is slot+1. A slot never re-enters its own lock. */
         if (__atomic_load_n(word, __ATOMIC_RELAXED) == slot + 1) { return false; }
+        uint64_t contended = 0;
         for (;;) {
             uint32_t expected = 0;
             if (__atomic_compare_exchange_n(word, &expected, slot + 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                /* Only contended acquisitions are traced (task 560). */
+#if !__STDC_HOSTED__ /* host tests link no flight recorder */
+                if (contended && flight_active()) {
+                    uint64_t now = timer_ticks();
+                    flight_record(FLIGHT_LOCK, contended, (uintptr_t)lock, slot, now - contended);
+                }
+#endif
                 return true;
             }
+            if (!contended) { contended = timer_ticks(); }
             if (timer_ticks() - start >= budget) { return false; }
             arch_cpu_relax();
         }
