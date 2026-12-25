@@ -129,7 +129,7 @@ void page_swap_release(unsigned slot)
     assert(slot == 1 && saved);
     saved = false;
 }
-void mmu_invalidate_asid(uint8_t tag)
+void mmu_invalidate_asid(uint16_t tag)
 {
     assert(tag);
     ++invalidations;

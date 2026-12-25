@@ -356,6 +356,15 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   `UOS_NFD_PRESSURE_OPEN` (appended to the ABI) gives a pollable pressure
   descriptor. `scripts/test-oom-policy-qemu.py` and `OOMCHK.ELF pressurefd`
   check them.
+- **541 (2026-12-25): ASID part implemented; verification pending in CI.**
+  With `build.ps1 -Asid16 auto` (on for QEMU targets, off for the Pi images
+  until a capture), TCR_EL1.AS selects 16-bit ASIDs where ID_AA64MMFR0
+  reports them; the allocator then hands out up to 4,095 ASIDs instead of
+  255, `asidinfo` reports `bits=16`, and `scripts/test-asid-qemu.py` keeps 300
+  address spaces live (`FORKCHK.ELF wide`) with no eviction. Still open:
+  2 MiB blocks for the linear map and automatic large anonymous regions
+  (explicit `MAP_HUGETLB` blocks exist; automatic ones would not be
+  swappable), and the page-table and TLB-invalidation comparison.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

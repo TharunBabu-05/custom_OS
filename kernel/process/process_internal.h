@@ -275,7 +275,7 @@ struct process {
     unsigned debug_stop, syscall_trace;
     uint64_t trace_begin;
     struct uos_trace_event trace_event;
-    uint8_t asid;
+    uint16_t asid;
     enum status status;
     int code;
     char path[RAMFS_PATH_MAX];
@@ -394,7 +394,7 @@ const struct tcp_binding *proc_service_binding(const struct process *);
 bool proc_sandbox_tcp(const struct process *, const struct uos_tcp_peer *);
 
 enum {
-    ASID_LIMIT = UINT8_MAX,
+    ASID_LIMIT = 4095, /* 16-bit ASIDs; 255 with 8-bit ones */
     PROCESS_CONTEXT_PAGES = (sizeof(struct process) + PAGE_SIZE - 1) / PAGE_SIZE,
     SERVICE_RECORD_PAGES = (sizeof(struct supervised_service) + PAGE_SIZE - 1) / PAGE_SIZE
 };

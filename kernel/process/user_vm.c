@@ -509,7 +509,7 @@ static void attach_block(struct user_vm_space *vm, struct user_vm_block *block, 
 }
 
 static enum user_vm_fault_result fault_block(
-    struct user_vm_space *vm, uint64_t *root, uint8_t asid, unsigned index, unsigned protection, unsigned available)
+    struct user_vm_space *vm, uint64_t *root, uint16_t asid, unsigned index, unsigned protection, unsigned available)
 {
     struct user_vm_block *block = block_at(vm, index);
     if (block) {
@@ -566,7 +566,7 @@ static bool free_leaf(struct user_vm_leaf *leaf)
 }
 
 enum user_vm_fault_result user_vm_fault_accounted(
-    struct user_vm_space *vm, uint64_t *root, uint8_t asid, uint64_t address, bool write, unsigned available)
+    struct user_vm_space *vm, uint64_t *root, uint16_t asid, uint64_t address, bool write, unsigned available)
 {
     const struct user_vma *area = area_at(vm, address);
     if (!area || !(area->protection & (write ? UOS_WRITE : UOS_READ))) { return USER_VM_FAULT_DENIED; }
@@ -660,13 +660,13 @@ fail:
 }
 
 enum user_vm_fault_result
-user_vm_fault(struct user_vm_space *vm, uint64_t *root, uint8_t asid, uint64_t address, bool write, unsigned available)
+user_vm_fault(struct user_vm_space *vm, uint64_t *root, uint16_t asid, uint64_t address, bool write, unsigned available)
 {
     enum user_vm_fault_result result = user_vm_fault_accounted(vm, root, asid, address, write, available);
     return result == USER_VM_FAULT_QUOTA ? USER_VM_FAULT_DENIED : result;
 }
 
-void user_vm_touch(struct user_vm_space *vm, uint8_t asid, uint64_t address)
+void user_vm_touch(struct user_vm_space *vm, uint16_t asid, uint64_t address)
 {
     if (!user_mmap_address(address)) { return; }
     struct user_vm_leaf *leaf = leaf_at(vm, leaf_slot(address));
@@ -686,7 +686,7 @@ struct swap_candidate {
     unsigned index;
 };
 
-static unsigned commit_swap(struct user_vm_space *vm, uint8_t asid, struct swap_candidate *run, unsigned count)
+static unsigned commit_swap(struct user_vm_space *vm, uint16_t asid, struct swap_candidate *run, unsigned count)
 {
     uint64_t physical[SWAP_RUN];
     for (unsigned k = 0; k < count; ++k) { physical[k] = run[k].leaf->pages[run[k].index]->physical; }
@@ -722,7 +722,7 @@ static unsigned commit_swap(struct user_vm_space *vm, uint8_t asid, struct swap_
     return done;
 }
 
-bool user_vm_reclaim(struct user_vm_space *vm, uint8_t asid, uint64_t skip, bool age)
+bool user_vm_reclaim(struct user_vm_space *vm, uint16_t asid, uint64_t skip, bool age)
 {
     if (!vm->leaves || !page_swap_available()) { return false; }
     struct user_vm_leaf *first = leaf_at(vm, vm->reclaim_leaf);
@@ -766,7 +766,7 @@ bool user_vm_reclaim(struct user_vm_space *vm, uint8_t asid, uint64_t skip, bool
     return false;
 }
 
-bool user_vm_restore_disk(struct user_vm_space *vm, uint8_t asid)
+bool user_vm_restore_disk(struct user_vm_space *vm, uint16_t asid)
 {
     for (struct user_vm_leaf *leaf = vm->leaves; leaf; leaf = leaf->next) {
         for (unsigned i = 0; i < LEAF_PAGES; ++i) {
@@ -886,7 +886,7 @@ bool user_vm_discardable(const struct user_vm_space *vm)
     }
     return true;
 }
-bool user_vm_move_page(struct user_vm_space *vm, uint8_t asid, uint64_t source, uint64_t destination)
+bool user_vm_move_page(struct user_vm_space *vm, uint16_t asid, uint64_t source, uint64_t destination)
 {
     for (struct user_vm_leaf *leaf = vm->leaves; leaf; leaf = leaf->next) {
         for (unsigned i = 0; i < LEAF_PAGES; ++i) {
@@ -1031,7 +1031,7 @@ static bool block_boundaries(const struct user_vm_space *vm, uint64_t first, uin
 static uint64_t block_base(const struct user_vm_block *block)
 { return USER_MMAP_BASE + (uint64_t)block->index * UOS_HUGE_PAGE_SIZE; }
 
-static void protect_pages(struct user_vm_space *vm, uint8_t asid, uint64_t first, uint64_t end, unsigned protection)
+static void protect_pages(struct user_vm_space *vm, uint16_t asid, uint64_t first, uint64_t end, unsigned protection)
 {
     bool changed = false;
     for (struct user_vm_block *block = vm->blocks; block; block = block->next) {
@@ -1074,7 +1074,7 @@ static void protect_pages(struct user_vm_space *vm, uint8_t asid, uint64_t first
     if (changed) { mmu_invalidate_asid(asid); }
 }
 
-static int64_t seal_jit(struct user_vm_space *vm, uint8_t asid, uint64_t first, uint64_t end)
+static int64_t seal_jit(struct user_vm_space *vm, uint16_t asid, uint64_t first, uint64_t end)
 {
     struct user_vma *area = area_at(vm, first);
     if (!area || !area->jit || area->first != first || area->end != end || area->protection != (UOS_READ | UOS_WRITE)) {
@@ -1096,7 +1096,7 @@ static int64_t seal_jit(struct user_vm_space *vm, uint8_t asid, uint64_t first, 
     return 0;
 }
 
-int64_t user_vm_protect(struct user_vm_space *vm, uint8_t asid, uint64_t address, uint64_t bytes, uint64_t protection)
+int64_t user_vm_protect(struct user_vm_space *vm, uint16_t asid, uint64_t address, uint64_t bytes, uint64_t protection)
 {
     uint64_t end;
     if (!extent(address, bytes, &end) || !block_boundaries(vm, address, end)) { return UOS_ERROR; }
@@ -1125,7 +1125,7 @@ static bool free_area(struct user_vma *area)
     return kfree(area) && clean;
 }
 
-int64_t user_vm_unmap(struct user_vm_space *vm, uint64_t *root, uint8_t asid, uint64_t first, uint64_t bytes)
+int64_t user_vm_unmap(struct user_vm_space *vm, uint64_t *root, uint16_t asid, uint64_t first, uint64_t bytes)
 {
     uint64_t end;
     if (!extent(first, bytes, &end) || !block_boundaries(vm, first, end)) { return UOS_ERROR; }
@@ -1236,7 +1236,7 @@ bool user_vm_destroy(struct user_vm_space *vm, bool sync)
     return clean;
 }
 
-bool user_vm_restrict(struct user_vm_space *vm, uint8_t asid)
+bool user_vm_restrict(struct user_vm_space *vm, uint16_t asid)
 {
     for (const struct user_vma *area = vm->areas; area; area = area->next) {
         if (sync_area(vm, area, area->first, area->end) != FS_OK) { return false; }
@@ -1311,7 +1311,7 @@ fail:
     return false;
 }
 
-void user_vm_cow_parent(struct user_vm_space *vm, uint8_t asid)
+void user_vm_cow_parent(struct user_vm_space *vm, uint16_t asid)
 {
     for (const struct user_vma *area = vm->areas; area; area = area->next) {
         if (!area->huge && !area->shared && (area->protection & UOS_WRITE)) {
@@ -1385,7 +1385,7 @@ anon_bucket(struct anon_candidate buckets[128], const struct vm_page *page, unsi
     return &buckets[hash[0] & 127];
 }
 
-unsigned user_vm_merge(struct user_vm_space *a, uint8_t asid_a, struct user_vm_space *b, uint8_t asid_b)
+unsigned user_vm_merge(struct user_vm_space *a, uint16_t asid_a, struct user_vm_space *b, uint16_t asid_b)
 {
     struct anon_candidate *buckets = kcalloc(128, sizeof(*buckets));
     if (!buckets) { return 0; }

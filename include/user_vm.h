@@ -46,28 +46,28 @@ bool user_vm_load_segment(
 unsigned user_vm_image_shared(unsigned *references);
 enum user_vm_fault_result { USER_VM_FAULT_DENIED, USER_VM_FAULT_OK, USER_VM_FAULT_NO_PAGES, USER_VM_FAULT_QUOTA };
 enum user_vm_fault_result user_vm_fault_accounted(
-    struct user_vm_space *, uint64_t *root, uint8_t asid, uint64_t address, bool write, unsigned available);
+    struct user_vm_space *, uint64_t *root, uint16_t asid, uint64_t address, bool write, unsigned available);
 enum user_vm_fault_result user_vm_fault(
-    struct user_vm_space *, uint64_t *root, uint8_t asid, uint64_t page, bool write, unsigned available_pages);
-bool user_vm_reclaim(struct user_vm_space *, uint8_t asid, uint64_t skip, bool age);
-void user_vm_touch(struct user_vm_space *, uint8_t asid, uint64_t address);
-bool user_vm_restore_disk(struct user_vm_space *, uint8_t asid);
+    struct user_vm_space *, uint64_t *root, uint16_t asid, uint64_t page, bool write, unsigned available_pages);
+bool user_vm_reclaim(struct user_vm_space *, uint16_t asid, uint64_t skip, bool age);
+void user_vm_touch(struct user_vm_space *, uint16_t asid, uint64_t address);
+bool user_vm_restore_disk(struct user_vm_space *, uint16_t asid);
 bool user_vm_discardable(const struct user_vm_space *);
 /* Both address spaces and physical page ownership must be stable. A zero
  * destination only checks eligibility. The PMM owns the destination frame. */
-bool user_vm_move_page(struct user_vm_space *, uint8_t asid, uint64_t source, uint64_t destination);
-int64_t user_vm_protect(struct user_vm_space *, uint8_t asid, uint64_t address, uint64_t bytes, uint64_t protection);
-int64_t user_vm_unmap(struct user_vm_space *, uint64_t *root, uint8_t asid, uint64_t address, uint64_t bytes);
+bool user_vm_move_page(struct user_vm_space *, uint16_t asid, uint64_t source, uint64_t destination);
+int64_t user_vm_protect(struct user_vm_space *, uint16_t asid, uint64_t address, uint64_t bytes, uint64_t protection);
+int64_t user_vm_unmap(struct user_vm_space *, uint64_t *root, uint16_t asid, uint64_t address, uint64_t bytes);
 int64_t user_vm_sync(const struct user_vm_space *, uint64_t address, uint64_t bytes);
 bool user_vm_sync_files(const struct user_vm_space *);
 /* Call after retiring the ASID. A staged space that has never run can
  * drop its references without writing back pages owned by the parent. */
 bool user_vm_destroy(struct user_vm_space *, bool writeback);
-bool user_vm_restrict(struct user_vm_space *, uint8_t asid);
+bool user_vm_restrict(struct user_vm_space *, uint16_t asid);
 bool user_vm_clone(struct user_vm_space *, uint64_t *root, const struct user_vm_space *source);
 bool user_vm_external(const struct user_vm_space *);
-void user_vm_cow_parent(struct user_vm_space *, uint8_t asid);
-unsigned user_vm_merge(struct user_vm_space *, uint8_t, struct user_vm_space *, uint8_t);
+void user_vm_cow_parent(struct user_vm_space *, uint16_t asid);
+unsigned user_vm_merge(struct user_vm_space *, uint16_t, struct user_vm_space *, uint16_t);
 unsigned user_vm_owned_pages(const struct user_vm_space *const *, unsigned count);
 /* Mark every space in the accounting group, then clear the marks. */
 unsigned user_vm_mark_owned(const struct user_vm_space *, bool mark);

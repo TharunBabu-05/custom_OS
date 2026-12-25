@@ -604,8 +604,9 @@ static bool vm_release(struct vm_region *region, uint64_t owner)
 
 static unsigned asid_budget(void)
 {
+    unsigned limit = mmu_asid_bits() == 16 ? ASID_LIMIT : UINT8_MAX;
     uint64_t requested = (uint64_t)proc_foreground_limit + proc_service_limit + 1;
-    return !proc_foreground_limit || !proc_service_limit || requested > ASID_LIMIT ? ASID_LIMIT : (unsigned)requested;
+    return !proc_foreground_limit || !proc_service_limit || requested > limit ? limit : (unsigned)requested;
 }
 
 void proc_allocate_asid(struct process *space)
@@ -619,7 +620,7 @@ void proc_allocate_asid(struct process *space)
             proc_asid_victim = proc_asid_victim < limit ? proc_asid_victim + 1 : 1;
         } while (proc_asid_pinned[proc_asid_victim]);
         tag = proc_asid_victim;
-        mmu_invalidate_asid((uint8_t)tag);
+        mmu_invalidate_asid((uint16_t)tag);
         proc_asid_owners[tag]->asid = 0;
         ++proc_asid_evictions;
         ++proc_asid_retirements;
@@ -628,7 +629,7 @@ void proc_allocate_asid(struct process *space)
     if (proc_asid_used[tag]) { ++proc_asid_reuses; }
     proc_asid_used[tag] = true;
     proc_asid_owners[tag] = space;
-    space->asid = (uint8_t)tag;
+    space->asid = (uint16_t)tag;
 }
 
 uint64_t process_ttbr0(struct process *p)
@@ -640,7 +641,7 @@ uint64_t process_ttbr0(struct process *p)
 
 void process_asid_info(void)
 {
-    console_write("EL0 ASIDs bits=8 kernel=0 in_use=");
+    console_write(mmu_asid_bits() == 16 ? "EL0 ASIDs bits=16 kernel=0 in_use=" : "EL0 ASIDs bits=8 kernel=0 in_use=");
     console_u64(proc_asid_assignments - proc_asid_retirements);
     console_write(" limit=");
     console_u64(asid_budget());

@@ -364,11 +364,37 @@ static int storm(void)
     return 0;
 }
 
+/* forkchk wide: keep 300 children alive at once, blocked on a pipe, so
+ * more than 255 address spaces need ASIDs together (task 541). */
+static int wide(void)
+{
+    enum { WIDE = 300 };
+    int pipe_fds[2];
+    CHECK(!uos_pipe(pipe_fds, 0));
+    static int64_t children[WIDE];
+    for (unsigned i = 0; i < WIDE; ++i) {
+        int64_t child = uos_fork();
+        if (!child) {
+            char byte;
+            (void)uos_nfd_close((unsigned)pipe_fds[1]);
+            child_exit(uos_nfd_read((unsigned)pipe_fds[0], &byte, 1) == 0 ? 0 : 3);
+        }
+        CHECK(child > 0);
+        children[i] = child;
+    }
+    uos_puts("forkchk: 300 children live\n");
+    CHECK(!uos_nfd_close((unsigned)pipe_fds[1]));
+    for (unsigned i = 0; i < WIDE; ++i) { CHECK(uos_wait((uint64_t)children[i]) == 0); }
+    uos_puts("PASS: 300 children were live at once and exited cleanly.\n");
+    return 0;
+}
+
 int app_main(void)
 {
     if (uos_argc() == 2) {
         char mode[16];
         if (uos_arg(1, mode, sizeof(mode)) > 0) {
+            if (!strcmp(mode, "wide")) { return wide(); }
             if (!strcmp(mode, "storm")) { return storm(); }
             if (!strcmp(mode, "budget")) { return budget_checks(); }
             if (!strcmp(mode, "regions")) { return region_checks(); }
