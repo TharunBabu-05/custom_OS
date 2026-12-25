@@ -426,6 +426,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-kaslr-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-thp-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-fd-race-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-broker-share-qemu.py $image

@@ -49,12 +49,21 @@ struct user_vm_block {
     struct user_vm_block *next;
     uint64_t physical;
     unsigned index;
+    bool transparent; /* an automatic block inside an ordinary anonymous area */
 };
+/* Transparent large pages (task 541): with the policy on, the first fault in
+ * a 2 MiB slot that an ordinary private anonymous read-write area covers
+ * whole, with nothing mapped there yet, maps one 2 MiB block. That saves
+ * the L3 table and 511 faults. A block splits back into 512 pages when a
+ * munmap or mprotect covers only part of it. */
+static bool thp_enabled;
+static uint64_t thp_blocks, thp_splits, thp_fallbacks;
 static struct vm_page *file_pages, *image_pages;
 static struct user_vm_leaf *cache_leaves;
 enum { DIRTY_FILE_PAGE_LIMIT = 32 };
 static unsigned dirty_file_pages;
 static struct user_vma *area_at(const struct user_vm_space *, uint64_t);
+static struct user_vm_block *block_at(const struct user_vm_space *, unsigned);
 static uint64_t leaf_base(const struct user_vm_leaf *);
 
 static bool io_pinned(const struct user_vm_space *vm, uint64_t first, uint64_t end)
@@ -364,6 +373,7 @@ bool user_vm_new_anon_page(const struct user_vm_space *vm, uint64_t address, boo
         !(area->protection & (write ? UOS_WRITE : UOS_READ))) {
         return false;
     }
+    if (block_at(vm, leaf_slot(address))) { return false; }
     const struct user_vm_leaf *leaf = leaf_at(vm, leaf_slot(address));
     return !leaf || !leaf->pages[page_slot(address)];
 }
@@ -393,6 +403,7 @@ int64_t user_vm_map(
          huge = (flags & UOS_MAP_HUGETLB) != 0;
     bool jit = (flags & UOS_MAP_JIT) != 0;
     uint64_t alignment = huge ? UOS_HUGE_PAGE_SIZE : PAGE_SIZE;
+    if (thp_enabled && anon && !shared && !jit && bytes >= UOS_HUGE_PAGE_SIZE) { alignment = UOS_HUGE_PAGE_SIZE; }
     if (!rights(protection) || !rounded(bytes, &length) ||
         (flags & ~(uint64_t)(UOS_MAP_ANON | UOS_MAP_HUGETLB | UOS_MAP_JIT)) !=
             (shared ? UOS_MAP_SHARED : UOS_MAP_PRIVATE) ||
@@ -622,6 +633,23 @@ static enum user_vm_fault_result fault_block(
     return USER_VM_FAULT_OK;
 }
 
+static uint64_t slot_base(unsigned index) { return USER_MMAP_BASE + (uint64_t)index * UOS_HUGE_PAGE_SIZE; }
+
+/* Low memory counts as a fallback: the fault maps a single page instead. */
+static bool thp_candidate(const struct user_vm_space *vm, const struct user_vma *area, unsigned index)
+{
+    if (!thp_enabled || area->file || area->elf || area->image || area->shared || area->jit ||
+        area->protection != (UOS_READ | UOS_WRITE) || slot_base(index) < area->first ||
+        area->end - slot_base(index) < UOS_HUGE_PAGE_SIZE || leaf_at(vm, index) || block_at(vm, index) ||
+        io_pinned(vm, slot_base(index), slot_base(index) + UOS_HUGE_PAGE_SIZE)) {
+        return false;
+    }
+    struct page_reclaim_stats memory = page_reclaim_stats();
+    if (memory.free >= memory.high + LEAF_PAGES) { return true; }
+    ++thp_fallbacks;
+    return false;
+}
+
 static struct user_vm_leaf *new_leaf(unsigned index, enum user_vm_fault_result *result)
 {
     struct user_vm_leaf *leaf = kmalloc(sizeof(*leaf));
@@ -657,6 +685,15 @@ enum user_vm_fault_result user_vm_fault_accounted(
     if (!area || !(area->protection & (write ? UOS_WRITE : UOS_READ))) { return USER_VM_FAULT_DENIED; }
     unsigned index = leaf_slot(address), slot = page_slot(address);
     if (area->huge) { return fault_block(vm, root, asid, index, area->protection, available); }
+    if (thp_candidate(vm, area, index)) {
+        enum user_vm_fault_result made = fault_block(vm, root, asid, index, area->protection, available);
+        if (made == USER_VM_FAULT_OK) {
+            block_at(vm, index)->transparent = true;
+            ++thp_blocks;
+            return made;
+        }
+        ++thp_fallbacks;
+    }
     if (area->file && area->offset + (address & ~(PAGE_SIZE - 1)) - area->first >= current_file_bytes(area->file)) {
         return USER_VM_FAULT_DENIED;
     }
@@ -1120,6 +1157,59 @@ static bool block_boundaries(const struct user_vm_space *vm, uint64_t first, uin
 static uint64_t block_base(const struct user_vm_block *block)
 { return USER_MMAP_BASE + (uint64_t)block->index * UOS_HUGE_PAGE_SIZE; }
 
+/* Turn a transparent block into an L3 table of 512 single pages, each owning
+ * its 4 KiB of the old run, so part of it can be unmapped or reprotected. */
+static bool split_block(struct user_vm_space *vm, uint16_t asid, struct user_vm_block *block)
+{
+    struct user_vm_leaf *leaf = new_leaf(block->index, NULL);
+    if (!leaf) { return false; }
+    const struct user_vma *area = area_at(vm, block_base(block));
+    unsigned protection = area ? area->protection : 0;
+    for (unsigned i = 0; i < LEAF_PAGES; ++i) {
+        struct vm_page *page = kmalloc(sizeof(*page));
+        if (!page) {
+            for (unsigned j = 0; j < i; ++j) { (void)kfree(leaf->pages[j]); }
+            for (unsigned j = 0; j < i; ++j) { leaf->pages[j] = NULL; }
+            (void)free_leaf(leaf);
+            return false;
+        }
+        *page = (struct vm_page){.physical = block->physical + (uint64_t)i * PAGE_SIZE, .refs = 1};
+        leaf->pages[i] = page;
+        leaf->entries[i] = descriptor(page, protection);
+    }
+    leaf->used = LEAF_PAGES;
+    struct user_vm_block **link = &vm->blocks;
+    while (*link != block) { link = &(*link)->next; }
+    *link = block->next;
+    vm->middle[block->index] = 0; /* break before make */
+    if (asid) { mmu_invalidate_asid(asid); }
+    vm->middle[block->index] = (uintptr_t)leaf->entries | 3;
+    leaf->next = vm->leaves;
+    vm->leaves = leaf;
+    ++vm->table_pages;
+    if (asid) { mmu_invalidate_asid(asid); }
+    ++thp_splits;
+    return kfree(block);
+}
+
+/* Split each transparent block that [first, end) covers only in part. */
+static bool split_partial_blocks(struct user_vm_space *vm, uint16_t asid, uint64_t first, uint64_t end)
+{
+    for (struct user_vm_block *block = vm->blocks, *next; block; block = next) {
+        next = block->next;
+        uint64_t base = block_base(block);
+        bool overlaps = base < end && first < base + UOS_HUGE_PAGE_SIZE;
+        bool whole = base >= first && end - base >= UOS_HUGE_PAGE_SIZE;
+        if (block->transparent && overlaps && !whole && !split_block(vm, asid, block)) { return false; }
+    }
+    return true;
+}
+
+void user_vm_set_thp(bool enabled) { thp_enabled = enabled; }
+
+struct user_vm_thp_stats user_vm_thp_stats(void)
+{ return (struct user_vm_thp_stats){thp_enabled, thp_blocks, thp_splits, thp_fallbacks}; }
+
 static void protect_pages(struct user_vm_space *vm, uint16_t asid, uint64_t first, uint64_t end, unsigned protection)
 {
     bool changed = false;
@@ -1194,7 +1284,7 @@ int64_t user_vm_protect(struct user_vm_space *vm, uint16_t asid, uint64_t addres
     if (!rights(protection)) { return UOS_ERROR; }
     if (!covered(vm, address, end, 0)) { return UOS_ENOENT; }
     if (!covered(vm, address, end, (unsigned)protection)) { return UOS_EACCES; }
-    if (!split_range(vm, address, end)) { return UOS_ENOMEM; }
+    if (!split_partial_blocks(vm, asid, address, end) || !split_range(vm, address, end)) { return UOS_ENOMEM; }
     for (struct user_vma *area = area_at(vm, address); area && area->first < end; area = area->next) {
         area->protection = (unsigned)protection;
     }
@@ -1221,7 +1311,7 @@ int64_t user_vm_unmap(struct user_vm_space *vm, uint64_t *root, uint16_t asid, u
     if (io_pinned(vm, first, end)) { return UOS_EBUSY; }
     int64_t result = user_vm_sync(vm, first, bytes);
     if (result) { return result; }
-    if (!split_range(vm, first, end)) { return UOS_ENOMEM; }
+    if (!split_partial_blocks(vm, asid, first, end) || !split_range(vm, first, end)) { return UOS_ENOMEM; }
     bool changed = false, clean = true;
     struct user_vm_block *retired = NULL, **block_link = &vm->blocks;
     while (*block_link) {
@@ -1370,6 +1460,7 @@ bool user_vm_clone(struct user_vm_space *target, uint64_t *root, const struct us
         struct user_vm_block *copy = allocate_block(block->index);
         if (!copy) { goto fail; }
         memcpy((void *)(uintptr_t)copy->physical, (const void *)(uintptr_t)block->physical, UOS_HUGE_PAGE_SIZE);
+        copy->transparent = block->transparent;
         attach_block(target, copy, area_at(source, block_base(block))->protection);
     }
     for (const struct user_vm_leaf *leaf = source->leaves; leaf; leaf = leaf->next) {

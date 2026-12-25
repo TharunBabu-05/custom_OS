@@ -365,6 +365,17 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   2 MiB blocks for the linear map and automatic large anonymous regions
   (explicit `MAP_HUGETLB` blocks exist; automatic ones would not be
   swappable), and the page-table and TLB-invalidation comparison.
+- **541, block part (2026-12-25): implemented; verification pending in CI.**
+  The boot linear map already used 1 GiB and 2 MiB blocks. With `thp on`
+  (off by default, because blocks cannot be swapped yet), a private
+  anonymous read-write mapping of 2 MiB or more is placed 2 MiB-aligned. The
+  first fault in each slot it covers whole maps one 2 MiB block, if free
+  memory is above the high watermark; otherwise it maps a single page and
+  counts a fallback. A `munmap` or `mprotect` that covers part of a block
+  splits it into 512 pages first, keeping the data. Fork copies blocks.
+  `scripts/test-thp-qemu.py`: a 64 MiB fill used 32 blocks and split each one,
+  and ran in 80 ms against 900 ms with 4 KiB pages. Still open: splitting
+  blocks under reclaim, so the policy can default to on.
 - **539 (2026-12-25): region tree done; wider range open.** Each address
   space indexes its mapped areas in an AVL tree by start address beside the
   sorted list, so fault and access lookups take O(log n). The user VM host

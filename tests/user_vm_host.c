@@ -111,6 +111,8 @@ static unsigned char saved_page[PAGE_SIZE];
 static bool saved, swap_io_error;
 bool page_swap_available(void) { return !saved; }
 bool page_swap_is_disk(unsigned slot) { return slot == 1; }
+static uint64_t reclaim_free = 1u << 20;
+struct page_reclaim_stats page_reclaim_stats(void) { return (struct page_reclaim_stats){.free = reclaim_free}; }
 /* One slot of swap: the run store is never offered (task 535). */
 bool page_swap_has_disk(void) { return false; }
 unsigned page_swap_store_run(const uint64_t *physical, unsigned count)
@@ -416,6 +418,50 @@ static void blocks_and_reclaim(void)
     puts("PASS: huge block alignment, fault rollback, protection, fork, eviction, failed page-in and disk drain.");
 }
 
+/* Transparent 2 MiB blocks (task 541): placement, block fault, fork copy,
+ * split on partial munmap and mprotect with data kept, low-memory fallback. */
+static void transparent_blocks(void)
+{
+    unsigned rw = UOS_READ | UOS_WRITE, anon = UOS_MAP_ANON | UOS_MAP_PRIVATE;
+    struct user_vm_space vm = {0}, child = {0};
+    struct user_translation t;
+    user_vm_set_thp(true);
+    struct user_vm_thp_stats before = user_vm_thp_stats();
+    int64_t mapped = user_vm_map(&vm, root, 0, 2 * UOS_HUGE_PAGE_SIZE, rw, anon, 1, 0, 0, false);
+    assert(mapped > 0 && !(mapped % UOS_HUGE_PAGE_SIZE));
+    uint64_t base = (uint64_t)mapped;
+    assert(user_vm_fault(&vm, root, 1, base + 5 * PAGE_SIZE, true, 1024) == USER_VM_FAULT_OK);
+    assert(user_vm_lookup(&vm, base, &t) && (t.descriptor & 3) == 1 && vm.resident == 512 && vm.table_pages == 1);
+    assert(user_vm_thp_stats().blocks == before.blocks + 1);
+    *(unsigned char *)(uintptr_t)t.physical = 7;
+    *(unsigned char *)(uintptr_t)(t.physical + 300 * PAGE_SIZE) = 9;
+    assert(user_vm_clone(&child, child_root, &vm));
+    assert(!user_vm_unmap(&vm, root, 1, base + 256 * PAGE_SIZE, PAGE_SIZE));
+    assert(user_vm_thp_stats().splits == before.splits + 1 && vm.resident == 511 && vm.table_pages == 2);
+    assert(user_vm_lookup(&vm, base, &t) && (t.descriptor & 3) == 3 && *(unsigned char *)(uintptr_t)t.physical == 7);
+    assert(!user_vm_lookup(&vm, base + 256 * PAGE_SIZE, &t));
+    assert(user_vm_lookup(&vm, base + 300 * PAGE_SIZE, &t) && *(unsigned char *)(uintptr_t)t.physical == 9);
+    assert(!user_vm_protect(&child, 2, base + PAGE_SIZE, PAGE_SIZE, UOS_READ));
+    assert(user_vm_thp_stats().splits == before.splits + 2);
+    assert(user_vm_lookup(&child, base + PAGE_SIZE, &t) && t.kind == USER_PAGE_RO);
+    assert(user_vm_lookup(&child, base + 300 * PAGE_SIZE, &t) && t.kind == USER_PAGE_RW);
+    assert(*(unsigned char *)(uintptr_t)t.physical == 9);
+    reclaim_free = 0;
+    assert(user_vm_fault(&vm, root, 1, base + UOS_HUGE_PAGE_SIZE, true, 1024) == USER_VM_FAULT_OK);
+    assert(user_vm_lookup(&vm, base + UOS_HUGE_PAGE_SIZE, &t) && (t.descriptor & 3) == 3);
+    assert(user_vm_thp_stats().fallbacks == before.fallbacks + 1);
+    reclaim_free = 1u << 20;
+    /* munmap refuses a range with a hole (it syncs first), so unmap around the page removed above. */
+    assert(!user_vm_unmap(&vm, root, 1, base, 256 * PAGE_SIZE));
+    assert(!user_vm_unmap(&vm, root, 1, base + 257 * PAGE_SIZE, 2 * UOS_HUGE_PAGE_SIZE - 257 * PAGE_SIZE));
+    assert(!user_vm_unmap(&child, child_root, 2, base, 2 * UOS_HUGE_PAGE_SIZE) && user_vm_destroy(&child, false));
+    user_vm_set_thp(false);
+    assert(!live && !objects && !root[ROOT_INDEX] && !child_root[ROOT_INDEX]);
+    puts(
+        "PASS: transparent 2 MiB blocks: aligned placement, block fault, fork copy, split on partial munmap and "
+        "mprotect with data kept, low-memory fallback to 4 KiB pages.");
+}
+
 static void immutable_image_pages(void)
 {
     struct user_vm_space execute = {0}, mapping = {0};
@@ -520,6 +566,7 @@ int main(void)
     reclaim_cursor();
     immutable_image_pages();
     blocks_and_reclaim();
+    transparent_blocks();
     many_regions();
     return 0;
 }

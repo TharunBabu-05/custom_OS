@@ -1,0 +1,78 @@
+"""Back large anonymous mappings with transparent 2 MiB blocks (kernel plan task 541).
+
+`PERF.ELF fill 64` maps 64 MiB of private anonymous memory, touches every
+page, checks the pattern and unmaps it in 1 MiB pieces. It runs once with
+`thp off` and once with `thp on`. With the policy on, the 2 MiB-aligned
+mapping must be backed by at least 31 blocks (one fault and no L3 table per
+2 MiB instead of 512 faults and a table). Each block must split back into
+pages when its first 1 MiB is unmapped, with the data intact. Both runs must
+restore the app's resources, and the page audit must find no bad frame.
+"""
+
+import argparse
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+DIAG = runpy.run_path(str(ROOT / "scripts/test-qemu-diagnostics.py"))
+Console = DIAG["Console"]
+FILL_MIB = 64
+
+
+def values(line):
+    return {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", line)}
+
+
+def fill(guest):
+    line = guest.check(f"appterm 120 /boot/PERF.ELF fill {FILL_MIB}", "PERF {\"name\":\"fill\"", 130)
+    guest.wait("App resources restored", 60)
+    return int(re.search(r"\"us\":(\d+)", line)[1])
+
+
+def run(kernel, image):
+    with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
+        disk = Path(directory) / "thp.img"
+        shutil.copyfile(image, disk)
+        args = [str(DIAG["QEMU"]), "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76", "-smp", "1",
+                "-m", "512", "-display", "none", "-monitor", "none", "-net", "none", "-serial", "stdio", "-kernel",
+                str(kernel), "-append", "ouros.startup=monitor", "-drive", f"file={disk},if=none,format=raw,id=m",
+                "-device", "qemu-xhci,id=xhci,p3=0", "-device", "usb-storage,bus=xhci.0,drive=m"]
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+            guest = Console(process)
+            try:
+                guest.wait("Kernel monitor ready")
+                time.sleep(0.3)
+                guest.check("storageinit", "/boot: FAT32")
+                guest.check("irqinit", "GICv2 initialization")
+                guest.check("timerstart", "Periodic physical timer started")
+                off = values(guest.check("thp off", "Transparent 2 MiB blocks enabled=no"))
+                small_us = fill(guest)
+                unchanged = values(guest.check("thp", "Transparent 2 MiB blocks"))
+                guest.check("thp on", "Transparent 2 MiB blocks enabled=yes")
+                large_us = fill(guest)
+                on = values(guest.check("thp", "Transparent 2 MiB blocks"))
+                guest.check("thp off", "enabled=no")
+                audit = guest.check("pageaudit", "page owners checked=")
+            finally:
+                process.kill()
+                process.wait()
+    assert unchanged["blocks"] == off["blocks"] and unchanged["splits"] == off["splits"], (off, unchanged)
+    blocks, splits = on["blocks"] - off["blocks"], on["splits"] - off["splits"]
+    assert blocks >= FILL_MIB // 2 - 1, on
+    assert splits == blocks, on
+    assert "PASS: page owners checked=" in audit and " mismatched=0" in audit, audit
+    print(f"PASS: {FILL_MIB} MiB fill used {blocks} transparent 2 MiB blocks and split each one on a 1 MiB munmap; "
+          f"fill took {large_us} us with blocks against {small_us} us with 4 KiB pages.", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("image", type=Path)
+    parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.bin")
+    options = parser.parse_args()
+    run(options.kernel.resolve(), options.image.resolve())

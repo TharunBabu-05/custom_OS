@@ -10,6 +10,7 @@
 #include "heap.h"
 #include "user_abi.h"
 #include "accounts.h"
+#include "user_vm.h"
 static bool same(const char *a, const char *b)
 {
     while (*a && *a == *b) {
@@ -459,6 +460,30 @@ bool process_command(const char *line)
         } else {
             process_latency_info(reset);
         }
+        return true;
+    }
+    if (same(verb, "thp")) {
+        char mode[8];
+        int n = word(&p, mode, sizeof(mode));
+        space(&p);
+        if (n > 0 && same(mode, "on") && !*p) {
+            user_vm_set_thp(true);
+        } else if (n > 0 && same(mode, "off") && !*p) {
+            user_vm_set_thp(false);
+        } else if (n || *p) {
+            console_write("Usage: thp [on|off]\n");
+            return true;
+        }
+        struct user_vm_thp_stats thp = user_vm_thp_stats();
+        console_write("Transparent 2 MiB blocks enabled=");
+        console_write(thp.enabled ? "yes" : "no");
+        console_write(" blocks=");
+        console_u64(thp.blocks);
+        console_write(" splits=");
+        console_u64(thp.splits);
+        console_write(" fallbacks=");
+        console_u64(thp.fallbacks);
+        console_write("\n");
         return true;
     }
     if (same(verb, "vmaudit")) {

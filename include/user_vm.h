@@ -28,6 +28,13 @@ struct user_vm_space {
     unsigned reclaim_leaf, reclaim_offset;
 };
 void user_vm_usage(const struct user_vm_space *, struct user_vm_usage *);
+/* Transparent 2 MiB blocks for large private anonymous areas (task 541). */
+struct user_vm_thp_stats {
+    bool enabled;
+    uint64_t blocks, splits, fallbacks;
+};
+void user_vm_set_thp(bool enabled);
+struct user_vm_thp_stats user_vm_thp_stats(void);
 /* The boot CPU edits quiesced process address spaces. This slot is shared
  * with a replacement root only during publication of that process's tables. */
 bool user_vm_install(const struct user_vm_space *, uint64_t root[512]);
