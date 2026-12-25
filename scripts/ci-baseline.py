@@ -10,7 +10,10 @@ from urllib.request import urlopen
 REQUIRED = {"documentation-evidence", "linux-native", "windows-fixtures", "clang-sanitizers",
             "traces-performance-reproducibility", "release-summary"} | {
     f"release-target ({target})" for target in ("aarch64", "riscv64", "x86_64", "pi5")
-} | {f"windows-qemu ({group})" for group in ("boot-platform", "storage", "userland", "network")}
+} | {
+    f"windows-qemu ({group})"
+    for group in ("boot-platform", "storage", "userland", "network", "kernel-memory", "kernel-sched")
+}
 
 
 def verdict(run, jobs, revision):

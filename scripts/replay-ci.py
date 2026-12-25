@@ -16,7 +16,8 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/verify.yml"
-MATRICES = {"windows-qemu": ("group", ("boot-platform", "storage", "userland", "network")),
+MATRICES = {"windows-qemu": ("group", ("boot-platform", "storage", "userland", "network", "kernel-memory",
+                                       "kernel-sched")),
             "release-target": ("target", ("aarch64", "riscv64", "x86_64", "pi5"))}
 
 

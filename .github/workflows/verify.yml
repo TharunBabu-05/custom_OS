@@ -9,7 +9,7 @@ on:
         description: Inject a failure in one Windows group's diagnostic rehearsal
         type: choice
         default: none
-        options: [none, boot-platform, storage, userland, network]
+        options: [none, boot-platform, storage, userland, network, kernel-memory, kernel-sched]
       linux_build:
         description: Also build and boot all three QEMU architectures on Ubuntu
         type: boolean
@@ -223,7 +223,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [boot-platform, storage, userland, network]
+        group: [boot-platform, storage, userland, network, kernel-memory, kernel-sched]
     defaults:
       run:
         shell: powershell
@@ -284,6 +284,70 @@ jobs:
           New-Item -ItemType Directory -Force build/ci-checks | Out-Null
           'Intentional verification failure in ${{ matrix.group }}' | Set-Content build/ci-checks/injected.log
           throw 'Intentional diagnostic rehearsal failure'
+      - name: Verify kernel plan memory, VM and storage checks (batches 9, 10, 13, 14)
+        if: matrix.group == 'kernel-memory'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-ExecutionPolicy -Scope Process Bypass -Force
+          New-Item -ItemType Directory -Force build/ci-checks | Out-Null
+          Start-Transcript -LiteralPath build/ci-checks/verification.log
+          $image = (Resolve-Path build/ci-fixture/work.img).Path
+          python scripts/test-page-cache-qemu.py $image --host-compiler $env:OUROS_HOST_CC --warm-factor 2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-reclaim-qemu.py $image --host-compiler $env:OUROS_HOST_CC
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-swap-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-oom-policy-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-asid-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-elf-share-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-vmaudit-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-kaslr-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-thp-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-name-cache-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-block-queue-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-hardening-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-trace-proc-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify kernel plan scheduling, process and signal checks (batches 11, 12, 13)
+        if: matrix.group == 'kernel-sched'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-ExecutionPolicy -Scope Process Bypass -Force
+          New-Item -ItemType Directory -Force build/ci-checks | Out-Null
+          Start-Transcript -LiteralPath build/ci-checks/verification.log
+          $image = (Resolve-Path build/ci-fixture/work.img).Path
+          python scripts/test-fair-sched-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-tickless-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-balance-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-cpu-hotplug-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-cyclic-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-threads-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-signals-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-credentials-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-event-set-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-limits-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-init-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify boot, platform and release checks
         if: matrix.group == 'boot-platform'
         run: |
@@ -409,54 +473,6 @@ jobs:
           python scripts/test-worker-io.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-vfs-local-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-page-cache-qemu.py $image --host-compiler $env:OUROS_HOST_CC --warm-factor 2
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-reclaim-qemu.py $image --host-compiler $env:OUROS_HOST_CC
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-swap-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-oom-policy-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-asid-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-elf-share-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-vmaudit-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-kaslr-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-thp-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-fair-sched-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-tickless-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-balance-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-cpu-hotplug-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-cyclic-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-threads-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-signals-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-credentials-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-event-set-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-limits-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-name-cache-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-init-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-block-queue-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-hardening-qemu.py $image
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-trace-proc-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-fd-race-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
