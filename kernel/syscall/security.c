@@ -93,6 +93,7 @@ static int64_t assume_account(struct process *p, uint64_t address, bool confined
     keyring_drop(p->owner);
     p->uid = account.uid;
     p->gid = account.gid;
+    p->cred = (struct proc_credentials){0};
     p->file_mask = 077;
     account_environment(p);
     if (confined) {
@@ -101,6 +102,69 @@ static int64_t assume_account(struct process *p, uint64_t address, bool confined
         proc_copy(p->cwd, home, proc_length(home) + 1);
         (void)app_env_set(&p->environment, "HOME", "/");
     }
+    return 0;
+}
+
+/* Real, effective and saved IDs (task 549), POSIX setresuid rules. */
+static void current_ids(const struct process *p, struct uos_resid *ids)
+{
+    *ids = (struct uos_resid){p->uid, p->uid, p->uid, p->gid, p->gid, p->gid};
+    if (p->cred.split) {
+        ids->ruid = p->cred.ruid;
+        ids->suid = p->cred.suid;
+        ids->rgid = p->cred.rgid;
+        ids->sgid = p->cred.sgid;
+    }
+}
+
+static bool id_allowed(uint32_t next, uint32_t real, uint32_t effective, uint32_t saved, bool privileged)
+{ return next == UOS_ID_KEEP || privileged || next == real || next == effective || next == saved; }
+
+static int64_t set_ids(struct process *p, uint64_t address)
+{
+    if (p != proc_address_space(p) || proc_thread_count(p)) { return UOS_EBUSY; }
+    struct uos_resid next, ids;
+    if (!proc_user_range(p, address, sizeof(next), false)) { return UOS_EFAULT; }
+    proc_user_copy(p, address, &next, sizeof(next), false);
+    current_ids(p, &ids);
+    bool root = !ids.euid;
+    if (!id_allowed(next.ruid, ids.ruid, ids.euid, ids.suid, root) ||
+        !id_allowed(next.euid, ids.ruid, ids.euid, ids.suid, root) ||
+        !id_allowed(next.suid, ids.ruid, ids.euid, ids.suid, root) ||
+        !id_allowed(next.rgid, ids.rgid, ids.egid, ids.sgid, root) ||
+        !id_allowed(next.egid, ids.rgid, ids.egid, ids.sgid, root) ||
+        !id_allowed(next.sgid, ids.rgid, ids.egid, ids.sgid, root)) {
+        audit_record(UOS_AUDIT_LOGIN, process_pid(p), p->uid, 0);
+        return UOS_EACCES;
+    }
+    uint32_t *fields[6] = {&ids.ruid, &ids.euid, &ids.suid, &ids.rgid, &ids.egid, &ids.sgid};
+    const uint32_t values[6] = {next.ruid, next.euid, next.suid, next.rgid, next.egid, next.sgid};
+    for (unsigned i = 0; i < 6; ++i) {
+        if (values[i] != UOS_ID_KEEP) { *fields[i] = values[i]; }
+    }
+    p->uid = ids.euid;
+    p->gid = ids.egid;
+    p->cred.ruid = ids.ruid;
+    p->cred.suid = ids.suid;
+    p->cred.rgid = ids.rgid;
+    p->cred.sgid = ids.sgid;
+    p->cred.split = true;
+    vfs_identity(p->uid, p->gid);
+    vfs_identity_groups(p->cred.groups, p->cred.group_count);
+    return 0;
+}
+
+static int64_t set_groups(struct process *p, uint64_t address)
+{
+    struct uos_groups next;
+    if (p != proc_address_space(p) || proc_thread_count(p)) { return UOS_EBUSY; }
+    if (p->uid) { return UOS_EACCES; }
+    if (!proc_user_range(p, address, sizeof(next), false)) { return UOS_EFAULT; }
+    proc_user_copy(p, address, &next, sizeof(next), false);
+    if (next.count > UOS_GROUPS_MAX) { return UOS_ERROR; }
+    p->cred.group_count = next.count;
+    for (unsigned i = 0; i < next.count; ++i) { p->cred.groups[i] = next.gids[i]; }
+    vfs_identity_groups(p->cred.groups, p->cred.group_count);
     return 0;
 }
 
@@ -115,6 +179,18 @@ static int64_t credential_call(struct process *p, uint64_t action, uint64_t addr
     }
     if (action == UOS_CREDENTIAL_ASSUME || action == UOS_CREDENTIAL_ASSUME_HOME) {
         return assume_account(p, address, action == UOS_CREDENTIAL_ASSUME_HOME);
+    }
+    if (action == UOS_CREDENTIAL_SETRES) { return set_ids(p, address); }
+    if (action == UOS_CREDENTIAL_SETGROUPS) { return set_groups(p, address); }
+    if (action == UOS_CREDENTIAL_GETRES || action == UOS_CREDENTIAL_GETGROUPS) {
+        size_t bytes = action == UOS_CREDENTIAL_GETRES ? sizeof(struct uos_resid) : sizeof(struct uos_groups);
+        if (!proc_user_range(p, address, bytes, true)) { return UOS_EFAULT; }
+        struct uos_resid ids;
+        struct uos_groups groups = {.count = space->cred.group_count};
+        current_ids(space, &ids);
+        for (unsigned i = 0; i < groups.count; ++i) { groups.gids[i] = space->cred.groups[i]; }
+        proc_user_copy(p, address, action == UOS_CREDENTIAL_GETRES ? (void *)&ids : (void *)&groups, bytes, true);
+        return 0;
     }
     if (action != UOS_CREDENTIAL_LOGIN || !proc_user_range(p, address, sizeof(struct uos_login), false)) {
         return UOS_EFAULT;
@@ -147,6 +223,7 @@ static int64_t credential_call(struct process *p, uint64_t action, uint64_t addr
     keyring_drop(p->owner);
     p->uid = result.uid;
     p->gid = result.gid;
+    p->cred = (struct proc_credentials){0};
     p->file_mask = 077;
     account_environment(p);
     return 0;

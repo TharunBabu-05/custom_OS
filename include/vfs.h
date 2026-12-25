@@ -1,6 +1,8 @@
 #ifndef OS_VFS_H
 #define OS_VFS_H
 void vfs_identity(unsigned uid, unsigned gid);
+/* Supplementary groups for the identity just set (task 549). */
+void vfs_identity_groups(const unsigned *groups, unsigned count);
 #include "fat32.h"
 #include "persist.h"
 #include "data_extents.h"

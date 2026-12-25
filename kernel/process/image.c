@@ -423,6 +423,7 @@ int64_t proc_replace_image(
     staged->next_namespace_pid = p->next_namespace_pid;
     staged->uid = p->uid;
     staged->gid = p->gid;
+    staged->cred = p->cred;
     staged->permissions = p->permissions;
     staged->file_mask = p->file_mask;
     /* The kernel root is active. Old pages, handles and frame remain intact
@@ -447,6 +448,7 @@ int64_t proc_replace_image(
     staged->tty_flags_xor = p->tty_flags_xor;
     staged->uid = p->uid;
     staged->gid = p->gid;
+    staged->cred = p->cred;
     staged->slot = p->slot;
     staged->kstack_top = p->kstack_top; /* exec runs on this stack */
     staged->last_cpu = p->last_cpu;
@@ -634,6 +636,7 @@ int64_t proc_spawn(struct process *p, const struct exception_frame *f)
     child->tty_flags_xor = p->tty_flags_xor;
     child->uid = p->uid;
     child->gid = p->gid;
+    child->cred = p->cred;
     child->terminal_idle = terminal_idle;
     child->listen_binding = p->listen_binding;
     child->quantum_ticks = p->quantum_ticks;
@@ -734,6 +737,7 @@ int64_t proc_pipeline_start(struct process *p, struct exception_frame *f)
         proc_inherit_cpu_policy(stage, p);
         stage->uid = p->uid;
         stage->gid = p->gid;
+        stage->cred = p->cred;
         proc_assign_namespace_pids(stage, false);
         proc_set_status(stage, READY);
         proc_record_event(stage, UOS_PROCESS_EVENT_START, 0);

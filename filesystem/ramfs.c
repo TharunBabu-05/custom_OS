@@ -18,6 +18,8 @@ static struct node nodes[RAMFS_NODES];
 static struct inode inodes[RAMFS_NODES];
 static bool ready;
 static unsigned create_mask, current_uid, current_gid;
+/* Supplementary groups of the current identity (task 549). */
+static unsigned current_groups[FS_GROUPS_MAX], current_group_count;
 static uint64_t now, serial;
 void ramfs_set_file_defaults(unsigned mask, uint64_t timestamp)
 {
@@ -28,6 +30,20 @@ void fs_identity(unsigned uid, unsigned gid)
 {
     current_uid = uid;
     current_gid = gid;
+    current_group_count = 0;
+}
+void fs_identity_groups(const unsigned *groups, unsigned count)
+{
+    current_group_count = count < FS_GROUPS_MAX ? count : FS_GROUPS_MAX;
+    for (unsigned i = 0; i < current_group_count; ++i) { current_groups[i] = groups[i]; }
+}
+bool fs_group_member(unsigned gid)
+{
+    if (gid == current_gid) { return true; }
+    for (unsigned i = 0; i < current_group_count; ++i) {
+        if (current_groups[i] == gid) { return true; }
+    }
+    return false;
 }
 void fs_get_identity(unsigned *uid, unsigned *gid)
 {
@@ -36,7 +52,7 @@ void fs_get_identity(unsigned *uid, unsigned *gid)
 }
 bool fs_mode_allows(const struct fs_metadata *info, unsigned owner_bits)
 {
-    unsigned shift = !current_uid || current_uid == info->uid ? 0 : current_gid == info->gid ? 3 : 6;
+    unsigned shift = !current_uid || current_uid == info->uid ? 0 : fs_group_member(info->gid) ? 3 : 6;
     unsigned mask = owner_bits >> shift;
     return (info->mode & mask) == mask;
 }

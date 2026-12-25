@@ -323,6 +323,7 @@ int64_t proc_fork_process(struct process *p, const struct exception_frame *f, un
     proc_inherit_cpu_policy(child, p);
     child->uid = p->uid;
     child->gid = p->gid;
+    child->cred = p->cred;
     child->args = p->args;
     child->environment = p->environment;
     proc_copy(child->cwd, p->cwd, proc_length(p->cwd) + 1);
@@ -449,6 +450,7 @@ int64_t proc_thread_create(struct process *p, const struct exception_frame *f)
     thread->owner = (1ULL << 63) | ++proc_pid_sequence;
     thread->uid = p->uid;
     thread->gid = p->gid;
+    thread->cred = p->cred;
     thread->permissions = p->permissions;
     thread->file_mask = p->file_mask;
     thread->syscall_filter = p->syscall_filter;

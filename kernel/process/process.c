@@ -333,6 +333,7 @@ bool proc_kernel_wait(struct process *p, struct exception_frame *f)
     const struct process *space = proc_address_space(p);
     proc_view_owner = space->owner;
     vfs_identity(space->uid, space->gid);
+    vfs_identity_groups(space->cred.groups, space->cred.group_count);
     proc_restore_user_registers(p->sp, p->thread_pointer);
     *f = p->context;
     return true;
@@ -1281,6 +1282,7 @@ bool proc_dispatch_exception(struct exception_frame *f, unsigned events, bool ir
     const struct process *space = proc_address_space(proc_task_at(proc_current));
     proc_view_owner = space->owner;
     vfs_identity(space->uid, space->gid);
+    vfs_identity_groups(space->cred.groups, space->cred.group_count);
     /* Classify before dispatch: scheduling may replace the frame. */
     enum arch_trap trap = arch_frame_trap(f);
     uint64_t slot = trap == ARCH_TRAP_IRQ     ? PROC_LATENCY_IRQ

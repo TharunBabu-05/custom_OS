@@ -53,6 +53,10 @@ struct fs_metadata {
     uint32_t mode, links, uid, gid;
 };
 void fs_identity(unsigned uid, unsigned gid);
+/* Supplementary groups for permission checks; fs_identity clears them. */
+enum { FS_GROUPS_MAX = 8 };
+void fs_identity_groups(const unsigned *groups, unsigned count);
+bool fs_group_member(unsigned gid);
 void fs_get_identity(unsigned *uid, unsigned *gid);
 bool fs_mode_allows(const struct fs_metadata *, unsigned owner_bits);
 /* A single volatile root filesystem. Node IDs are internal, not open handles. */

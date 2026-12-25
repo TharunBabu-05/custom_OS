@@ -50,6 +50,13 @@ static bool allocated[32];
 /* These fixtures exercise local filesystems without a scheduled FUSE daemon. */
 uint64_t timer_ticks(void) { return 0; }
 uint64_t timer_frequency(void) { return 0; }
+/* Reclaim hooks (kernel/memory/pages.c, task 534): no memory pressure on the host. */
+page_shrinker page_reclaim_register(page_shrinker shrinker)
+{
+    (void)shrinker;
+    return NULL;
+}
+struct page_reclaim_stats page_reclaim_stats(void) { return (struct page_reclaim_stats){.free = 1u << 20}; }
 struct page_stats pages_stats(void) { return (struct page_stats){.ready = true}; }
 bool page_alloc(uint64_t *physical)
 {

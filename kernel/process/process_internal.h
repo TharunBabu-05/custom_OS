@@ -275,7 +275,14 @@ struct process {
     struct process_pi_mutex *pi_wait;
     struct file_hash_job *file_hash;
     uint64_t writeback_owner, writeback_handle, writeback_queued, writeback_ticket;
-    unsigned file_mask, uid, gid;
+    unsigned file_mask, uid, gid; /* uid and gid are the effective IDs */
+    /* Real and saved IDs and supplementary groups (task 549). With split
+     * clear, the real and saved IDs equal the effective ones, so a copy
+     * site that forgets these fields can only lose privilege. */
+    struct proc_credentials {
+        unsigned ruid, suid, rgid, sgid, groups[UOS_GROUPS_MAX], group_count;
+        bool split;
+    } cred;
     struct tcp_binding listen_binding;
     unsigned tty_flags_xor, vt;
     bool tty_stream;

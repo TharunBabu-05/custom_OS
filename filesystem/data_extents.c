@@ -29,10 +29,26 @@ void data_extents_file_defaults(unsigned mask, uint64_t timestamp)
     create_mask = mask & 0777;
     edit_time = timestamp;
 }
+/* Supplementary groups of the current identity (task 549). */
+static unsigned current_groups[DATA_GROUPS_MAX], current_group_count;
 void data_extents_identity(unsigned uid, unsigned gid)
 {
     current_uid = uid;
     current_gid = gid;
+    current_group_count = 0;
+}
+void data_extents_identity_groups(const unsigned *groups, unsigned count)
+{
+    current_group_count = count < DATA_GROUPS_MAX ? count : DATA_GROUPS_MAX;
+    for (unsigned i = 0; i < current_group_count; ++i) { current_groups[i] = groups[i]; }
+}
+static bool group_member(unsigned gid)
+{
+    if (gid == current_gid) { return true; }
+    for (unsigned i = 0; i < current_group_count; ++i) {
+        if (current_groups[i] == gid) { return true; }
+    }
+    return false;
 }
 struct checkpoint {
     struct data_extent_slot status;
@@ -173,7 +189,7 @@ static unsigned entry_uid(const unsigned char *p) { return u16(p + 2) & OWNER_FL
 static unsigned entry_gid(const unsigned char *p) { return u16(p + 2) & OWNER_FLAG ? u32(p + 80) : 0; }
 static bool entry_allows(const unsigned char *p, unsigned bits)
 {
-    unsigned shift = !current_uid || current_uid == entry_uid(p) ? 0 : current_gid == entry_gid(p) ? 3 : 6;
+    unsigned shift = !current_uid || current_uid == entry_uid(p) ? 0 : group_member(entry_gid(p)) ? 3 : 6;
     unsigned mask = bits >> shift;
     return (entry_mode(p) & mask) == mask;
 }

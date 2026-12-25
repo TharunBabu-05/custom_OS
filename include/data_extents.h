@@ -45,6 +45,9 @@ enum fs_result data_extents_remove(struct data_extents *, const char *, bool);
 enum fs_result data_extents_move(struct data_extents *, const char *, const char *, bool);
 void data_extents_file_defaults(unsigned mask, uint64_t timestamp);
 void data_extents_identity(unsigned uid, unsigned gid);
+/* Supplementary groups; data_extents_identity clears them (task 549). */
+enum { DATA_GROUPS_MAX = 8 };
+void data_extents_identity_groups(const unsigned *groups, unsigned count);
 enum fs_result data_extents_metadata(const struct data_extents *, const char *, struct fs_metadata *);
 enum fs_result data_extents_chmod(struct data_extents *, const char *, unsigned);
 enum fs_result data_extents_chown(struct data_extents *, const char *, unsigned uid, unsigned gid);

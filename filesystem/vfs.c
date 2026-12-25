@@ -489,6 +489,12 @@ void vfs_identity(unsigned uid, unsigned gid)
     data_extents_identity(uid, gid);
 }
 
+void vfs_identity_groups(const unsigned *groups, unsigned count)
+{
+    fs_identity_groups(groups, count);
+    data_extents_identity_groups(groups, count);
+}
+
 static enum fs_result pending_patch(const char *path, uint32_t size, uint32_t offset, const void *bytes, size_t length)
 {
     if (extents.failed) { return FS_IO; }

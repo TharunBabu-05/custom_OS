@@ -291,6 +291,24 @@ struct uos_ipv6_peer {
 };
 enum { UOS_CREDENTIAL_INFO = 0, UOS_CREDENTIAL_LOGIN = 1, UOS_ACCOUNT_NAME = 24, UOS_PASSWORD_MAX = 96 };
 enum { UOS_CREDENTIAL_ASSUME = 2, UOS_CREDENTIAL_ASSUME_HOME = 3 };
+/* Task 549: real, effective and saved IDs and supplementary groups. Without
+ * EUID 0 each ID may only be set to one of the current real, effective or
+ * saved values, so dropping all three to an unprivileged ID is final. */
+enum {
+    UOS_CREDENTIAL_SETRES = 4,
+    UOS_CREDENTIAL_GETRES = 5,
+    UOS_CREDENTIAL_SETGROUPS = 6,
+    UOS_CREDENTIAL_GETGROUPS = 7,
+    UOS_GROUPS_MAX = 8
+};
+#define UOS_ID_KEEP UINT32_MAX
+struct uos_resid {
+    uint32_t ruid, euid, suid, rgid, egid, sgid;
+};
+struct uos_groups {
+    uint32_t count, gids[UOS_GROUPS_MAX];
+};
+_Static_assert(sizeof(struct uos_resid) == 24 && sizeof(struct uos_groups) == 36, "credential ABI sizes");
 struct uos_assume_account {
     char name[UOS_ACCOUNT_NAME];
 };
