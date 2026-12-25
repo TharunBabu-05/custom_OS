@@ -373,6 +373,16 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   100 areas and 84 ns at 10,000. Still open: lifting the 1 GiB mmap arena
   (one middle table today) and the 4-region legacy limit, which needs the
   TTBR0-only user layout of task 537.
+- **540 (2026-12-25): shared text widened; page-cache mappings open.**
+  The system-wide table of shared read-only and executable ELF pages grows
+  from 32 to 256 entries, so larger programs no longer fall back to
+  private copies, and `scripts/test-elf-share-qemu.py` runs eight
+  instances of one program and checks that `elfshare` reports pages saved
+  and no private fallback. Shared and private file mappings with
+  writeback, `msync`, partial `munmap` and `mprotect` already existed (user
+  VM host tests). Still open: mapping and loading file pages straight from
+  the page cache (it holds clean v7 pages only; task 533's writeback is
+  missing).
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

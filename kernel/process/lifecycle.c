@@ -537,7 +537,7 @@ static struct background_resources background_usage(void)
     struct background_resources usage = {
         .pages = network_worker_dma_pages() + vfs_data_owned_pages() + (unsigned)page_cache_stats().pages +
             (unsigned)page_cache_stats().metadata + page_swap_pages()};
-    uint32_t shared = 0;
+    uint64_t shared[(ELF_SHARED_LIMIT + 63) / 64] = {0};
     for (const struct supervised_service *s = proc_services; s; s = s->next) {
         const struct process *p = s->task;
         usage.cleanup_failed |= s->cleanup_failed;
@@ -546,9 +546,13 @@ static struct background_resources background_usage(void)
         usage.pages += PROCESS_CONTEXT_PAGES + 2 + p->tables.count;
         for (unsigned j = 0; j < p->map_count; ++j) {
             unsigned slot = proc_shared_elf_slot(&p->maps[j]);
-            uint32_t bit = slot < ELF_SHARED_LIMIT ? 1u << slot : 0;
-            usage.pages += !(shared & bit);
-            shared |= bit;
+            if (slot >= ELF_SHARED_LIMIT) {
+                ++usage.pages; /* private page */
+                continue;
+            }
+            uint64_t bit = 1ULL << (slot % 64);
+            usage.pages += !(shared[slot / 64] & bit);
+            shared[slot / 64] |= bit;
         }
         usage.handles += kfile_owner_count(p->owner) + kfile_owner_count(proc_numbered_owner(p->owner)) +
             local_socket_pending_files(p->owner) + kfile_owner_count(proc_ipc_escrow(p)) +

@@ -414,7 +414,8 @@ enum { ALL_CPUS = (1u << RUN_QUEUE_CPUS) - 1 };
 
 /* The boot CPU changes these references with EL0 workers quiesced. Entries
  * name live immutable /boot pages or COW templates and hold no extra ref. */
-enum { ELF_SHARED_LIMIT = 32 };
+/* Shared read-only and text ELF pages system-wide (task 540; was 32). */
+enum { ELF_SHARED_LIMIT = 256 };
 
 /* One bit per entry in background_usage. */
 struct shared_elf_page {
