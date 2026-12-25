@@ -25,7 +25,7 @@
     },
     "Automatic trial health gate": {
       "maturity": "works",
-      "source_sha256": "7d899cbfaeb56acf9d00703693c35905dfd5981cbb998bc63c7d71a710ad232f",
+      "source_sha256": "484cde7df5373544d15264dafd614a553984a19d4f8b13e6f5bfd3ea230493c5",
       "physical_captures": 1,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-automatic-trial-health-2026-12-12.txt",
@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "ebe54eb3110394d1ed69872af6d028a92268e87276f7b567915b5229cee8b60b",
+      "source_sha256": "599683326c804312752a586cd05b24cc4842d4960c48478bff2ea1167d569b9a",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -319,7 +319,7 @@
     },
     "Diagnostics and build verification": {
       "maturity": "works",
-      "source_sha256": "a66c191478815f321bcd085e31320e2fa92e2aa7d793dca7ba0ebdf77e832468",
+      "source_sha256": "d81cc496abe55863572910048e1253012babdc23ee3fc8150b49f4ac58f4fef6",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

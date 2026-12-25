@@ -83,6 +83,14 @@ enum mmu_heap_result mmu_heap_map_guarded(unsigned pages, uintptr_t *base);
 /* Map fresh pages at an exact address in the kernel stack region. */
 enum mmu_heap_result mmu_heap_map_at(uintptr_t base, unsigned pages);
 bool mmu_heap_unmap(uintptr_t base, unsigned pages);
+/* A writable arena alias of one existing physical page, which unaliasing
+ * never frees: the boot rewrites read-only kernel table pages through it
+ * when it seals ro_after_init data (task 564). */
+enum mmu_heap_result mmu_heap_alias(uint64_t physical, uintptr_t *base);
+bool mmu_heap_unalias(uintptr_t base);
+/* Map the ro_after_init section read-only (task 564); pages sealed, or -1
+ * when the MMU is off or a descriptor is not a 4 KiB page. */
+int mmu_seal_ro_after_init(void);
 unsigned mmu_heap_table_pages(void);
 /* Global-map changes still require the flushing root switch. */
 void mmu_switch_root(uint64_t ttbr0);

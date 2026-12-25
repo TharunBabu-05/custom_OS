@@ -3,8 +3,10 @@
 `hardentest` walks the kernel's page tables: no page may be both writable
 and executable at EL1. It then stores to kernel text and to read-only data
 and fetches an instruction from a heap page through the MMU probe handler;
-each access must fault and be contained. The run uses `-cpu max`, so the
-report also shows whether the CPU offers PAC and BTI.
+each access must fault and be contained. Boot must have sealed the
+ro_after_init section read-only (task 564), and a store to it must fault
+too. The run uses `-cpu max`, so the report also shows whether the CPU
+offers PAC and BTI.
 """
 
 import argparse
@@ -37,6 +39,7 @@ def run(kernel, image):
                 guest.send("hardentest")
                 mappings = guest.wait("Kernel mappings pages:", 30)
                 cpu = guest.wait("CPU PAC=", 30)
+                sealed = guest.wait("ro_after_init pages=", 30)
                 verdict = guest.wait(": kernel", 30)
             finally:
                 process.kill()
@@ -44,7 +47,9 @@ def run(kernel, image):
     fields = {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", mappings)}
     assert fields["writable_and_executable"] == 0 and fields["executable"] > 0, mappings
     assert verdict.startswith("PASS"), verdict
-    print(f"PASS: {mappings.strip()}; {cpu.strip()}; text, read-only data and heap execution faults contained.",
+    assert re.search(r"ro_after_init pages=[1-9]\d* sealed, write faulted", sealed), sealed
+    print(f"PASS: {mappings.strip()}; {cpu.strip()}; {sealed.strip()}; text, read-only data, ro_after_init and "
+          "heap execution faults contained.",
           flush=True)
 
 

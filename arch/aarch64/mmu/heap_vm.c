@@ -1,5 +1,6 @@
 #include "mmu.h"
 #include "hardening.h"
+#include "ro_after_init.h"
 #include <string.h>
 
 enum { TABLE_ENTRIES = 512, ARENA_PAGES = TABLE_ENTRIES * TABLE_ENTRIES };
@@ -14,7 +15,7 @@ _Static_assert(MMU_HEAP_SIZE - MMU_KSTACK_SIZE == (uint64_t)GENERAL_PAGES * PAGE
 _Static_assert(
     MMU_HEAP_SLOT_MIN >= 256 && MMU_HEAP_SLOT_MIN <= MMU_HEAP_SLOT_DEFAULT && MMU_HEAP_SLOT_DEFAULT < 512,
     "heap slots keep bit 38 set and stay inside the 39-bit TTBR0 range");
-uint64_t mmu_heap_base_va = (uint64_t)MMU_HEAP_SLOT_DEFAULT << 30;
+uint64_t mmu_heap_base_va __ro_after_init = (uint64_t)MMU_HEAP_SLOT_DEFAULT << 30;
 static const char *heap_entropy = "fixed";
 #define HEAP_VA_BASE ((uintptr_t)MMU_HEAP_BASE)
 /* Every user root copies this L1 entry. The shared L2 and its lazily
@@ -226,6 +227,52 @@ static enum mmu_heap_result map_heap(unsigned pages, uintptr_t *base, enum map_m
 }
 
 enum mmu_heap_result mmu_heap_map(unsigned pages, uintptr_t *base) { return map_heap(pages, base, MAP_ANYWHERE); }
+
+enum mmu_heap_result mmu_heap_alias(uint64_t physical, uintptr_t *base)
+{
+    unsigned first;
+    if (poisoned) { return MMU_HEAP_CORRUPT; }
+    if (!prepared || !mmu_enabled() || !base || !page_address(physical) || (physical & (PAGE_SIZE - 1)) ||
+        !find_span(1, &first)) {
+        return MMU_HEAP_UNAVAILABLE;
+    }
+    unsigned index = first / TABLE_ENTRIES;
+    uint64_t *table = leaf(index);
+    if (!table) {
+        uint64_t page;
+        if (!page_alloc(&page)) { return MMU_HEAP_UNAVAILABLE; }
+        (void)page_set_kind(page, 1, PAGE_KIND_TABLE, 0);
+        table = (void *)(uintptr_t)page;
+        memset(table, 0, PAGE_SIZE);
+        middle[index] = page | 3u;
+        ++tables;
+    }
+    table[first % TABLE_ENTRIES] = mmu_page_descriptor(physical, MMU_RW);
+    ++used[index];
+    mmu_tlb_sync();
+    *base = HEAP_VA_BASE + (uintptr_t)first * PAGE_SIZE;
+#ifdef OUROS_DEBUG_MEMORY
+    hardening_shadow(*base, 1, PAGE_SIZE); /* -DebugMemory checks every arena access. */
+#endif
+    return MMU_HEAP_OK;
+}
+
+bool mmu_heap_unalias(uintptr_t base)
+{
+    if (base < HEAP_VA_BASE || (base & (PAGE_SIZE - 1)) || (base - HEAP_VA_BASE) / PAGE_SIZE >= GENERAL_PAGES) {
+        return false;
+    }
+    unsigned page = (unsigned)((base - HEAP_VA_BASE) / PAGE_SIZE), index = page / TABLE_ENTRIES;
+    uint64_t *table = leaf(index);
+    if ((middle[index] & 3) != 3 || !table || !(table[page % TABLE_ENTRIES] & 1)) { return false; }
+#ifdef OUROS_DEBUG_MEMORY
+    hardening_shadow(base, 1, 0);
+#endif
+    table[page % TABLE_ENTRIES] = 0;
+    --used[index]; /* An empty leaf table stays; the next mapping reuses it. */
+    mmu_tlb_sync();
+    return true;
+}
 
 enum mmu_heap_result mmu_heap_map_guarded(unsigned pages, uintptr_t *base)
 { return map_heap(pages, base, MAP_GUARDED); }

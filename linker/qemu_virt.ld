@@ -22,6 +22,15 @@ SECTIONS
         . = ALIGN(4096);
     } :code
     __rodata_end = .;
+    /* Read-only after init (task 564): sealed when boot finishes. Empty in
+     * builds that do not use it, and then nothing moves. */
+    . = ALIGN(4096);
+    .data.ro_after_init : {
+        __ro_after_init_start = .;
+        *(.data..ro_after_init)
+        . = ALIGN(4096);
+        __ro_after_init_end = .;
+    } :data
     . = ALIGN(4096);
     .data : {
         __data_start = .;

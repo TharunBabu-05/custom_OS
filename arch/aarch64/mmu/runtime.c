@@ -6,6 +6,7 @@
 #include "irq.h"
 #include "task.h"
 #include "arm_platform.h"
+#include "ro_after_init.h"
 extern unsigned char __text_start[], __text_end[], __rodata_end[], __kernel_end[], __stack_guard[], __stack_bottom[],
     __stack_top[];
 extern unsigned char __cpu_bss_start[], __cpu_bss_end[];
@@ -738,6 +739,53 @@ static void kernel_wx_walk(const uint64_t *table, unsigned level, struct kernel_
 
 static const char hardening_rodata[] = "OurOS read-only data probe";
 
+/* Read-only after init (task 564). The kernel's tables are mapped
+ * read-only, so each 4 KiB descriptor of the section is rewritten through a
+ * writable arena alias of its table page. Boot runs this on one CPU before
+ * any process or secondary CPU starts. */
+extern unsigned char __ro_after_init_start[], __ro_after_init_end[];
+static int sealed_pages = -1;
+static uint64_t ro_probe __ro_after_init = 0x726f2d696e6974ULL; /* "ro-init" */
+
+static uint64_t *table_of(uint64_t descriptor) { return (uint64_t *)(uintptr_t)(descriptor & MMU_OUTPUT_MASK); }
+
+int mmu_seal_ro_after_init(void)
+{
+    uintptr_t start = (uintptr_t)__ro_after_init_start, end = (uintptr_t)__ro_after_init_end;
+    if (sealed_pages >= 0) { return sealed_pages; }
+    if (!state.active || !readback()) { return -1; }
+    unsigned pages = 0;
+    for (uintptr_t va = start; va < end;) {
+        uint64_t d1 = tables.entries[0][(va >> 30) & 511];
+        if ((d1 & 3) != 3) { return -1; }
+        uint64_t d2 = table_of(d1)[(va >> 21) & 511];
+        if ((d2 & 3) != 3) { return -1; } /* A 2 MiB block: the image is mapped in pages. */
+        uint64_t *leaf = table_of(d2);
+        uintptr_t alias;
+        if (mmu_heap_alias((uintptr_t)leaf, &alias) != MMU_HEAP_OK) { return -1; }
+        uint64_t *writable = (uint64_t *)alias;
+        /* Every page of this section that the same leaf table maps. */
+        uintptr_t stop = (va | ((2u << 20) - 1)) + 1;
+        if (stop > end) { stop = end; }
+        bool ok = true;
+        for (; va < stop; va += PAGE_SIZE) {
+            unsigned slot = (unsigned)((va >> 12) & 511);
+            if ((leaf[slot] & 3) != 3 || (leaf[slot] & MMU_OUTPUT_MASK) != va) {
+                ok = false;
+                break;
+            }
+            writable[slot] = leaf[slot] | (1ULL << 7); /* AP[2]: read-only at EL1. */
+            ++pages;
+        }
+        __asm__ volatile("dsb ishst" ::: "memory");
+        (void)mmu_heap_unalias(alias);
+        if (!ok) { return -1; }
+    }
+    mmu_tlb_sync();
+    sealed_pages = (int)pages;
+    return sealed_pages;
+}
+
 static void hardening_test(void)
 {
     if (!mmu_ensure_enabled()) {
@@ -760,6 +808,7 @@ static void hardening_test(void)
     bool text = probe((uintptr_t)hardening_test & ~(uintptr_t)(PAGE_SIZE - 1), true, false, false);
     bool rodata = probe((uintptr_t)hardening_rodata, true, false, false);
     bool data = heap && probe((uintptr_t)heap, false, true, false);
+    bool ro = sealed_pages > 0 && probe((uintptr_t)&ro_probe, true, false, false) && ro_probe == 0x726f2d696e6974ULL;
     irq_restore(flags);
     (void)kfree(heap);
     uint64_t isar1, pfr1;
@@ -771,8 +820,13 @@ static void hardening_test(void)
     console_write(" BTI=");
     console_write(bti ? "available" : "absent");
     console_write(" (kernel not yet built with branch protection)\n");
+    console_write("ro_after_init pages=");
+    console_u64(sealed_pages > 0 ? (unsigned)sealed_pages : 0);
     console_write(
-        !wx.both && text && rodata && data
+        sealed_pages > 0 ? (ro ? " sealed, write faulted\n" : " sealed, write NOT PROTECTED\n")
+                         : " not sealed in this build\n");
+    console_write(
+        !wx.both && text && rodata && data && (sealed_pages <= 0 || ro)
             ? "PASS: kernel W^X, text and read-only data writes and heap execution all faulted and were contained.\n"
             : "FAIL: kernel hardening check.\n");
 }

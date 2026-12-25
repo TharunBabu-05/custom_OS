@@ -22,6 +22,7 @@
 #include "memory.h"
 #include "page_swap.h"
 #include "hardening.h"
+#include "ro_after_init.h"
 #ifdef OUROS_DEBUG_MEMORY
 void hardening_probe(volatile unsigned char *object, unsigned offset) { object[offset] = 23; }
 
@@ -85,7 +86,7 @@ unsigned hardening_canary_probe(void)
 #include "virtio_9p.h"
 #include "virtio_gpu.h"
 #endif
-static struct board_info board;
+static struct board_info board __ro_after_init;
 static bool console_ready;
 static uint64_t boot_ticks;
 static uint64_t boot_entry_ticks;
@@ -114,8 +115,8 @@ static enum platform_result board_ipi_probe(void)
 static const struct platform_ops board_ops = {timer_ticks, board_timer_probe, mmu_test_permissions, board_ipi_probe, 0};
 
 uint64_t cpu_uptime_ticks(void) { return timer_ticks() - boot_ticks; }
-static unsigned long entry_el;
-static uintptr_t firmware_dtb;
+static unsigned long entry_el __ro_after_init;
+static uintptr_t firmware_dtb __ro_after_init;
 void kernel_main(uintptr_t dtb, unsigned long boot_el);
 void exception_fatal(unsigned long vector, unsigned long esr, unsigned long elr, unsigned long far);
 static bool equal(const char *a, const char *b)
@@ -1565,6 +1566,18 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     bool report = boot_requested(dtb, "ouros.bootstats=", "on");
     bool healthy = rescue || !boot_requested(dtb, "ouros.trialhealth=", "auto") || trial_health(board.name, dtb);
     setup_disabled = rescue || !healthy;
+#ifdef OUROS_RO_AFTER_INIT
+    /* Boot-only data becomes read-only before any process or secondary CPU
+     * starts (task 564). */
+    int sealed = mmu_seal_ro_after_init();
+    console_write(sealed >= 0 ? "ro_after_init: " : "ro_after_init: not sealed; the MMU is off or ");
+    if (sealed >= 0) {
+        console_u64((unsigned)sealed);
+        console_write(" pages read-only.\n");
+    } else {
+        console_write("the section is not mapped in pages.\n");
+    }
+#endif
     if (healthy && !rescue && !boot_requested(dtb, "ouros.startup=", "resc") &&
         boot_requested(dtb, "ouros.root=", "data-overlay")) {
         bool mounted = storage_mount_boot() && storage_mount_data() && vfs_root_overlay_enable() == FS_OK;

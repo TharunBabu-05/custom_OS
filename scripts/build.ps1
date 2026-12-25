@@ -6,6 +6,7 @@ param([ValidateSet('check','virt','rpi5','rpi_zero2w','handoff-test')][string]$T
       [ValidateSet('diagnostic','release')][string]$KernelProfile='diagnostic',
       [ValidateSet('auto','on','off')][string]$ThreadKernelStacks='auto',
       [ValidateSet('auto','on','off')][string]$Asid16='auto',
+      [ValidateSet('auto','on','off')][string]$RoAfterInit='auto',
       [ValidateSet('auto','on','off')][string]$Kaslr='auto',
       [ValidateSet('auto','on','off')][string]$Tickless='auto',
       [ValidateSet('auto','on','off')][string]$ConsoleTxRing='auto')
@@ -143,6 +144,11 @@ try {
         if ($ThreadKernelStacks -eq 'on' -or
             ($ThreadKernelStacks -eq 'auto' -and $Target -in @('virt','handoff-test') -and !$kasanFull)) {
             $common+='-DOUROS_THREAD_KERNEL_STACKS'
+        }
+        # Read-only after init (task 564). Pi images keep the boot-only data
+        # writable until a Pi 5 capture exists.
+        if ($RoAfterInit -eq 'on' -or ($RoAfterInit -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
+            $common+='-DOUROS_RO_AFTER_INIT'
         }
         # 16-bit ASIDs where the CPU reports them (task 541). Pi images keep
         # 8-bit ASIDs until a Pi 5 capture exists.
