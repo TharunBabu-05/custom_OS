@@ -1164,6 +1164,8 @@ fail:
 
 bool proc_stack_grow(struct process *p, uint64_t first)
 {
+    uint64_t stack = proc_address_space(p)->limits[UOS_RLIMIT_STACK];
+    if (stack && p->stack_top - first > stack) { return false; }
     unsigned count = p->map_count;
     for (uint64_t va = first; va < p->stack_low; va += PAGE_SIZE) {
         uint64_t physical;
@@ -1533,6 +1535,8 @@ int64_t proc_general_vm_call(struct process *p, const struct exception_frame *f)
                 if (!handle) { return UOS_EBADF; }
                 flags &= ~(uint64_t)UOS_MAP_NUMBERED;
             }
+            uint64_t as = p->limits[UOS_RLIMIT_AS];
+            if (as && (bytes > as || user_vm_mapped_bytes(&p->vm) > as - bytes)) { return UOS_ENOMEM; }
             return user_vm_map(
                 &p->vm, p->tables.root.entries, address, bytes, ARCH_SYSCALL_ARG(f, 2), flags, owner, handle,
                 ARCH_SYSCALL_ARG(f, 5), (p->permissions & UOS_ALLOW_FILE_WRITE) != 0);

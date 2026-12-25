@@ -719,11 +719,22 @@ void proc_dispatch(unsigned next, bool timer)
     ++p->dispatches;
 }
 
+/* RLIMIT_CPU (task 551): user ticks plus system time against the limit. */
+static void cpu_limit_check(struct process *p)
+{
+    uint64_t limit = proc_address_space(p)->limits[UOS_RLIMIT_CPU], hz = timer_frequency();
+    if (!limit || !hz || !proc_live(p)) { return; }
+    uint64_t used_us = p->user_ticks * 10000, system_us = proc_ticks_us(p->system_ticks, hz);
+    if (system_us > used_us) { used_us = system_us; } /* ticks include system time */
+    if (used_us >= limit) { proc_stop_process(p, CANCELLED, UOS_CPU_LIMIT_CODE, 0); }
+}
+
 void proc_account_tick(struct process *p)
 {
     proc_cpu_user_time[0] += timer_frequency() / 100;
     ++p->user_ticks;
     proc_fair_charge(p, timer_frequency() / 100);
+    cpu_limit_check(p);
     if (p->slice_left) { --p->slice_left; }
     for (unsigned i = 0; i < proc_scheduled_slots(); ++i) {
         struct process *peer = proc_task_at(proc_scheduled_slot(i));

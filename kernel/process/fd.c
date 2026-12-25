@@ -405,9 +405,12 @@ unsigned proc_descriptor_count(const struct process *p)
 
 unsigned proc_descriptor_room(const struct process *p)
 {
-    if (!p->descriptor_limit) { return UOS_NUMBERED_FD_MAX; }
+    unsigned limit = p->descriptor_limit;
+    uint64_t nofile = proc_address_space((struct process *)p)->limits[UOS_RLIMIT_NOFILE];
+    if (nofile && (!limit || nofile < limit)) { limit = (unsigned)nofile; }
+    if (!limit) { return UOS_NUMBERED_FD_MAX; }
     unsigned used = proc_descriptor_count(p);
-    return used < p->descriptor_limit ? p->descriptor_limit - used : 0;
+    return used < limit ? limit - used : 0;
 }
 
 static unsigned numbered_free(const struct process *p)

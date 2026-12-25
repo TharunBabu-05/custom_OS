@@ -279,6 +279,9 @@ struct process {
     /* Real and saved IDs and supplementary groups (task 549). With split
      * clear, the real and saved IDs equal the effective ones, so a copy
      * site that forgets these fields can only lose privilege. */
+    /* Resource limits (task 551), indexed by UOS_RLIMIT_*; 0 is unlimited.
+     * system_ticks counts kernel time spent on the process's exceptions. */
+    uint64_t limits[UOS_RLIMIT_COUNT], system_ticks;
     struct proc_credentials {
         unsigned ruid, suid, rgid, sgid, groups[UOS_GROUPS_MAX], group_count;
         bool split;

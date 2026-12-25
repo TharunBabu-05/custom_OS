@@ -228,7 +228,11 @@ enum {
     UOS_CGROUP_IO_INFO = 4,
     UOS_CGROUP_VM_INFO = 5,
     UOS_CGROUP_PRESSURE_INFO = 6,
-    UOS_CGROUP_WRITEBACK_INFO = 7
+    UOS_CGROUP_WRITEBACK_INFO = 7,
+    /* Per-process resource limits and CPU times (task 551). */
+    UOS_CGROUP_RLIMIT_GET = 8,
+    UOS_CGROUP_RLIMIT_SET = 9,
+    UOS_CGROUP_TIMES = 10
 };
 enum {
     UOS_PRESSURE_WATERMARK = 1,
@@ -257,6 +261,20 @@ struct uos_cgroup_vm_info {
 };
 struct uos_cgroup_limits {
     uint32_t pages, quota_us, period_us, reserved;
+};
+/* A limit of 0 is unlimited. Reaching one returns its error: NOFILE ENOSPC,
+ * AS (bytes of mappings) ENOMEM, NPROC (live children) EAGAIN; CPU
+ * (microseconds of user plus system time) stops the process with code 152;
+ * STACK (bytes) refuses further stack growth. Without EUID 0 a limit may
+ * only be lowered. Children inherit limits. */
+enum { UOS_RLIMIT_NOFILE = 0, UOS_RLIMIT_AS, UOS_RLIMIT_CPU, UOS_RLIMIT_NPROC, UOS_RLIMIT_STACK, UOS_RLIMIT_COUNT };
+enum { UOS_CPU_LIMIT_CODE = 152 };
+struct uos_rlimit {
+    uint32_t resource, reserved;
+    uint64_t value;
+};
+struct uos_cpu_times {
+    uint64_t user_us, system_us;
 };
 struct uos_cgroup_info {
     struct uos_cgroup_limits limits;

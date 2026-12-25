@@ -251,6 +251,7 @@ int64_t proc_fork_process(struct process *p, const struct exception_frame *f, un
     unsigned children = 0;
     for (unsigned i = 0; i < proc_total; ++i) { children += proc_is_child(proc_current, proc_task_at(i)); }
     unsigned slot = proc_free_foreground_slot();
+    if (p->limits[UOS_RLIMIT_NPROC] && children >= p->limits[UOS_RLIMIT_NPROC]) { return UOS_EAGAIN; }
     if (children >= UOS_JOB_MAX || slot == NO_TASK || proc_pid_sequence >= (1ULL << 60) - 1) { return UOS_ENOSPC; }
     struct process *child = proc_allocate_task(slot);
     if (!child) { return UOS_ENOMEM; }
@@ -324,6 +325,7 @@ int64_t proc_fork_process(struct process *p, const struct exception_frame *f, un
     child->uid = p->uid;
     child->gid = p->gid;
     child->cred = p->cred;
+    proc_copy(child->limits, p->limits, sizeof(p->limits));
     child->args = p->args;
     child->environment = p->environment;
     proc_copy(child->cwd, p->cwd, proc_length(p->cwd) + 1);
@@ -451,6 +453,7 @@ int64_t proc_thread_create(struct process *p, const struct exception_frame *f)
     thread->uid = p->uid;
     thread->gid = p->gid;
     thread->cred = p->cred;
+    proc_copy(thread->limits, p->limits, sizeof(p->limits));
     thread->permissions = p->permissions;
     thread->file_mask = p->file_mask;
     thread->syscall_filter = p->syscall_filter;

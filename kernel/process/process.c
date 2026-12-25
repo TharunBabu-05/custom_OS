@@ -1292,6 +1292,8 @@ bool proc_dispatch_exception(struct exception_frame *f, unsigned events, bool ir
         : trap == ARCH_TRAP_FP                ? PROC_LATENCY_FP_TRAP
                                               : PROC_LATENCY_FAULT;
     struct process *faulting = proc_task_at(proc_current);
+    unsigned charged_slot = proc_current;
+    uint64_t charged_owner = faulting->owner;
     uint64_t started = timer_ticks(), parked = 0;
     faulting->parked_sink = &parked;
     bool handled = proc_settle_copy_fault(f, dispatch_user_exception(f, events, irq_ok));
@@ -1300,7 +1302,12 @@ bool proc_dispatch_exception(struct exception_frame *f, unsigned events, bool ir
     }
     /* Time parked in a kernel wait does not block anything. faulting is not
      * read here for a system call: exiting can free it. */
-    proc_latency_record(slot, timer_ticks() - started - parked);
+    uint64_t spent = timer_ticks() - started - parked;
+    proc_latency_record(slot, spent);
+    /* System time (task 551): look the slot up again, since exit can free
+     * the faulting record, and charge it only to the same process. */
+    struct process *still = proc_task_at(charged_slot);
+    if (still && still->owner == charged_owner) { still->system_ticks += spent; }
     vfs_identity(0, 0);
     proc_view_owner = 0;
     return handled;

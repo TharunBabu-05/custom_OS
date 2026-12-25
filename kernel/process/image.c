@@ -430,6 +430,7 @@ int64_t proc_replace_image(
     staged->uid = p->uid;
     staged->gid = p->gid;
     staged->cred = p->cred;
+    proc_copy(staged->limits, p->limits, sizeof(p->limits));
     staged->permissions = p->permissions;
     staged->file_mask = p->file_mask;
     /* The kernel root is active. Old pages, handles and frame remain intact
@@ -455,6 +456,7 @@ int64_t proc_replace_image(
     staged->uid = p->uid;
     staged->gid = p->gid;
     staged->cred = p->cred;
+    proc_copy(staged->limits, p->limits, sizeof(p->limits));
     staged->slot = p->slot;
     staged->kstack_top = p->kstack_top; /* exec runs on this stack */
     staged->last_cpu = p->last_cpu;
@@ -604,6 +606,7 @@ int64_t proc_spawn(struct process *p, const struct exception_frame *f)
         const struct process *child = proc_task_at(i);
         children += proc_is_child(proc_current, child) && !child->thread_stack;
     }
+    if (p->limits[UOS_RLIMIT_NPROC] && children >= p->limits[UOS_RLIMIT_NPROC]) { return UOS_EAGAIN; }
     if (children >= (extended ? UOS_JOB_MAX : 2)) { return UOS_ERROR; }
     unsigned slot = proc_free_foreground_slot();
     if (slot == NO_TASK) { return UOS_ERROR; }
@@ -653,6 +656,7 @@ int64_t proc_spawn(struct process *p, const struct exception_frame *f)
     child->uid = p->uid;
     child->gid = p->gid;
     child->cred = p->cred;
+    proc_copy(child->limits, p->limits, sizeof(p->limits));
     child->terminal_idle = terminal_idle;
     child->listen_binding = p->listen_binding;
     child->quantum_ticks = p->quantum_ticks;
@@ -754,6 +758,7 @@ int64_t proc_pipeline_start(struct process *p, struct exception_frame *f)
         stage->uid = p->uid;
         stage->gid = p->gid;
         stage->cred = p->cred;
+        proc_copy(stage->limits, p->limits, sizeof(p->limits));
         proc_assign_namespace_pids(stage, false);
         proc_set_status(stage, READY);
         proc_record_event(stage, UOS_PROCESS_EVENT_START, 0);

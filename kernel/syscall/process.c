@@ -158,8 +158,43 @@ done:
     }
 }
 
+/* Resource limits and CPU times (task 551). */
+static int64_t limit_call(struct process *p, uint64_t action, uint64_t address, uint64_t bytes)
+{
+    struct process *space = proc_address_space(p);
+    if (action == UOS_CGROUP_TIMES) {
+        /* Ticks sample the whole time the process was current, its system
+         * calls included, so user time is the ticks minus system time. */
+        uint64_t hz = timer_frequency(), total = p->user_ticks * 10000;
+        uint64_t system = hz ? proc_ticks_us(p->system_ticks, hz) : 0;
+        if (system > total) { total = system; }
+        struct uos_cpu_times times = {total - system, system};
+        if (bytes != sizeof(times) || !proc_user_range(p, address, sizeof(times), true)) { return UOS_EFAULT; }
+        proc_user_copy(p, address, &times, sizeof(times), true);
+        return 0;
+    }
+    struct uos_rlimit limit;
+    if (bytes != sizeof(limit) || !proc_user_range(p, address, sizeof(limit), action == UOS_CGROUP_RLIMIT_GET)) {
+        return UOS_EFAULT;
+    }
+    proc_user_copy(p, address, &limit, sizeof(limit), false);
+    if (limit.resource >= UOS_RLIMIT_COUNT) { return UOS_ERROR; }
+    uint64_t *current = &space->limits[nospec_index(limit.resource, UOS_RLIMIT_COUNT)];
+    if (action == UOS_CGROUP_RLIMIT_GET) {
+        limit.value = *current;
+        proc_user_copy(p, address, &limit, sizeof(limit), true);
+        return 0;
+    }
+    bool lowering = limit.value && (!*current || limit.value <= *current);
+    if (!lowering && space->uid) { return UOS_EACCES; }
+    if (limit.resource == UOS_RLIMIT_NOFILE && limit.value > UOS_NUMBERED_FD_MAX) { return UOS_ERROR; }
+    *current = limit.value;
+    return 0;
+}
+
 static int64_t group_call(struct process *p, uint64_t action, uint64_t address, uint64_t bytes)
 {
+    if (action >= UOS_CGROUP_RLIMIT_GET && action <= UOS_CGROUP_TIMES) { return limit_call(p, action, address, bytes); }
     struct resource_group *group = p->group;
     if (action == UOS_CGROUP_PRESSURE_INFO || action == UOS_CGROUP_WRITEBACK_INFO) {
         if (!group) { return UOS_ENOENT; }

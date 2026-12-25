@@ -28,6 +28,8 @@ struct user_vm_space {
     unsigned reclaim_leaf, reclaim_offset;
 };
 void user_vm_usage(const struct user_vm_space *, struct user_vm_usage *);
+/* Bytes of address space the regions cover (RLIMIT_AS, task 551). */
+uint64_t user_vm_mapped_bytes(const struct user_vm_space *);
 /* Transparent 2 MiB blocks for large private anonymous areas (task 541). */
 struct user_vm_thp_stats {
     bool enabled;

@@ -1207,6 +1207,13 @@ static bool split_partial_blocks(struct user_vm_space *vm, uint16_t asid, uint64
 
 void user_vm_set_thp(bool enabled) { thp_enabled = enabled; }
 
+uint64_t user_vm_mapped_bytes(const struct user_vm_space *vm)
+{
+    uint64_t bytes = 0;
+    for (const struct user_vma *area = vm->areas; area; area = area->next) { bytes += area->end - area->first; }
+    return bytes;
+}
+
 struct user_vm_thp_stats user_vm_thp_stats(void)
 { return (struct user_vm_thp_stats){thp_enabled, thp_blocks, thp_splits, thp_fallbacks}; }
 
