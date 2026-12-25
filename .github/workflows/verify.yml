@@ -440,6 +440,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-threads-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-signals-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-fd-race-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-broker-share-qemu.py $image

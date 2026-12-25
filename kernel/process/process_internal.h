@@ -265,6 +265,9 @@ struct process {
     unsigned rt_priority;
     /* Real-time priority inherited through PI mutexes (task 546). */
     unsigned rt_inherited, rt_boost;
+    /* SA_RESTART (task 548): first argument of the current system call. */
+    uint64_t restart_arg0;
+    bool restart_valid;
     unsigned slot, last_cpu, page_charge, page_limit, descriptor_limit;
     unsigned quantum_ticks, slice_left, permissions, affinity, cpuset, boost, inherited, visited;
     struct edf_task edf;
@@ -1048,6 +1051,10 @@ int64_t proc_configure_signal(struct process *p, const struct exception_frame *f
 
 static inline unsigned proc_ready_signals(const struct process *p) { return p->pending_signals & ~p->blocked_signals; }
 bool proc_deliver_signal(struct process *p, struct exception_frame *f);
+/* Deliver SIGSEGV for a user fault at address to an installed handler. */
+bool proc_fault_signal(struct process *p, struct exception_frame *f, uint64_t address);
+/* Post SIGCHLD to a parent that handles it (task 548). */
+void proc_signal_child(struct process *child);
 
 bool proc_restore_signal(struct process *p, struct exception_frame *f);
 

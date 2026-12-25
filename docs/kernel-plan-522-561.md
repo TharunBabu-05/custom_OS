@@ -484,6 +484,16 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   condition-word stress: 12,800 exact mutex increments and handoffs with
   4,796 futex waits (`scripts/test-threads-qemu.py`). Still open: the libc
   test suite run under threads.
+- **548 (2026-12-25): implemented on AArch64; verification pending in CI.**
+  Handlers with masks and `SA_ONSTACK`/`SA_NODEFER`, the alternate stack,
+  sigprocmask/sigsuspend, SIGALRM and SIGTSTP/SIGCONT job control already
+  existed. New: a SIGSEGV handler gets the fault address as its second
+  argument and its return retries the instruction. `SA_RESTART` re-executes
+  an interrupted wait, using x0 saved at system call entry; as in POSIX,
+  sleeps and poll never restart. SIGCHLD reaches a parent with a handler
+  when a child stops. `POSIXCHK.ELF signals` checks all of these plus stop
+  and continue of a child (`scripts/test-signals-qemu.py`). Still open:
+  x86-64 and RV64 after 557–558, and a `siginfo_t` (`SA_SIGINFO`) view.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

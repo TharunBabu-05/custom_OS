@@ -713,8 +713,12 @@ _Static_assert(sizeof(struct uos_timer_info_us) == 24, "microsecond timer object
 enum {
     UOS_SIGINT = 2,
     UOS_SIGUSR1 = 10,
+    /* Task 548: a SIGSEGV handler gets the fault address in its second
+     * argument, and returning retries the faulting instruction. */
+    UOS_SIGSEGV = 11,
     UOS_SIGALRM = 14,
     UOS_SIGTERM = 15,
+    UOS_SIGCHLD = 17, /* posted to a parent with a handler when a child stops (task 548) */
     UOS_SIGCONT = 18,
     UOS_SIGTSTP = 20,
     UOS_SIGWINCH = 28,
@@ -729,6 +733,7 @@ enum {
     UOS_SIG_STACK = 3,
     UOS_SA_ONSTACK = 1,
     UOS_SA_NODEFER = 2,
+    UOS_SA_RESTART = 4, /* restart an interrupted wait instead of returning EINTR (task 548) */
     UOS_SS_DISABLE = 1,
     UOS_SS_ONSTACK = 2,
     UOS_SIG_BLOCK = 0,

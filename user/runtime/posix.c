@@ -1043,7 +1043,7 @@ int sigaction(int signal, const struct sigaction *action, struct sigaction *old)
 #else
     struct uos_sigaction_ex request = {0}, previous;
     if (action) {
-        if (action->sa_flags & ~(SA_ONSTACK | SA_NODEFER)) {
+        if (action->sa_flags & ~(SA_ONSTACK | SA_NODEFER | SA_RESTART)) {
             errno = EINVAL;
             return -1;
         }

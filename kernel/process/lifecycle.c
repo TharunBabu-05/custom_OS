@@ -110,6 +110,7 @@ void proc_stop_process(struct process *p, enum status status, int code, unsigned
     keyring_drop(p->owner);
     user_timers_close_owner(p->owner);
     proc_record_event(p, UOS_PROCESS_EVENT_STOP, 0);
+    proc_signal_child(p);
     if (p->owner && proc_pid_namespace(p) == p->owner) {
         for (struct process *child = proc_tasks; child; child = child->next) {
             if (child != p && proc_live(child) && proc_visible_pid(p, child)) {

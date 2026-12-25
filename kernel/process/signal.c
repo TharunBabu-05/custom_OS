@@ -6,6 +6,15 @@ static bool signal_interrupts_suspend(const struct process *p, unsigned signal)
     return handler > 1 || (!handler && (signal == UOS_SIGINT || signal == UOS_SIGTERM));
 }
 
+/* POSIX restarts interrupted waits under SA_RESTART, but never sleeps or
+ * poll (task 548). The wait's first argument was kept at system call entry
+ * (restart_arg0), before the handler stored its armed result over it. */
+static void interrupt_wait(struct process *p)
+{
+    p->restart_valid = p->status != SLEEPING && p->status != POLL_WAIT;
+    proc_wait_complete(p, UOS_EINTR);
+}
+
 static void post_signal(struct process *p, unsigned signal)
 {
     if (p->signals && p->signals->actions[signal].code.handler == 1) { return; }
@@ -30,7 +39,7 @@ static void post_signal(struct process *p, unsigned signal)
         if (p->status == INPUT_WAIT && proc_foreground_slot(p) == proc_terminal_owner_on(p->vt)) {
             proc_input_clear_on(p->vt);
         }
-        proc_wait_complete(p, UOS_EINTR);
+        interrupt_wait(p);
     }
 }
 
@@ -38,6 +47,20 @@ static bool process_signal(unsigned signal)
 {
     return signal == UOS_SIGINT || signal == UOS_SIGTERM || signal == UOS_SIGUSR1 || signal == UOS_SIGALRM ||
         signal == UOS_SIGWINCH;
+}
+
+/* Signals a handler may be installed for; SIGSEGV and SIGCHLD come only
+ * from the kernel, never from kill. */
+static bool handled_signal(unsigned signal)
+{ return process_signal(signal) || signal == UOS_SIGSEGV || signal == UOS_SIGCHLD; }
+
+void proc_signal_child(struct process *child)
+{
+    if (!child || child->thread_stack || child->parent >= SERVICE_SLOT_BASE) { return; }
+    struct process *parent = proc_task_at(child->parent);
+    if (parent && proc_live(parent) && parent->signals && parent->signals->actions[UOS_SIGCHLD].code.handler > 1) {
+        post_signal(parent, UOS_SIGCHLD);
+    }
 }
 
 int64_t process_desktop_stop_task(unsigned vt, uint64_t pid)
@@ -93,7 +116,10 @@ static bool signal_code(struct process *p, uint64_t address)
 }
 
 static uint64_t signal_mask_bits(void)
-{ return (1u << UOS_SIGINT) | (1u << UOS_SIGTERM) | (1u << UOS_SIGUSR1) | (1u << UOS_SIGALRM) | (1u << UOS_SIGWINCH); }
+{
+    return (1u << UOS_SIGINT) | (1u << UOS_SIGTERM) | (1u << UOS_SIGUSR1) | (1u << UOS_SIGALRM) | (1u << UOS_SIGWINCH) |
+        (1u << UOS_SIGSEGV) | (1u << UOS_SIGCHLD);
+}
 
 static int64_t signal_options(struct process *p, const struct exception_frame *f)
 {
@@ -148,7 +174,7 @@ int64_t proc_configure_signal(struct process *p, const struct exception_frame *f
     }
     unsigned signal = (unsigned)ARCH_SYSCALL_ARG(f, 0);
     uint64_t updated = ARCH_SYSCALL_ARG(f, 1), previous = ARCH_SYSCALL_ARG(f, 2);
-    if (ARCH_SYSCALL_ARG(f, 3) > UOS_SIG_EXTENDED || ARCH_SYSCALL_ARG(f, 0) != signal || !process_signal(signal)) {
+    if (ARCH_SYSCALL_ARG(f, 3) > UOS_SIG_EXTENDED || ARCH_SYSCALL_ARG(f, 0) != signal || !handled_signal(signal)) {
         return UOS_ERROR;
     }
     signal = (unsigned)nospec_index(signal, UOS_SIGWINCH + 1);
@@ -160,7 +186,7 @@ int64_t proc_configure_signal(struct process *p, const struct exception_frame *f
     struct uos_sigaction_ex next = {0}, old = p->signals ? p->signals->actions[signal] : (struct uos_sigaction_ex){0};
     if (updated) {
         proc_user_copy(p, updated, &next, bytes, false);
-        if (next.flags & ~(uint64_t)(UOS_SA_ONSTACK | UOS_SA_NODEFER)) { return UOS_ERROR; }
+        if (next.flags & ~(uint64_t)(UOS_SA_ONSTACK | UOS_SA_NODEFER | UOS_SA_RESTART)) { return UOS_ERROR; }
         next.mask &= signal_mask_bits();
         if (next.code.handler > 1 && (!signal_code(p, next.code.handler) || !signal_code(p, next.code.restorer))) {
             return UOS_EFAULT;
@@ -215,6 +241,12 @@ bool proc_deliver_signal(struct process *p, struct exception_frame *f)
         saved->fp_used = p->fp_used;
         if (p->fp_used) { saved->fp = p->fp; }
         saved->interrupted = *f;
+        /* SA_RESTART: sigreturn re-executes the interrupted wait. */
+        if (p->restart_valid && (action.flags & UOS_SA_RESTART) && (int64_t)ARCH_SYSCALL_RESULT(f) == UOS_EINTR) {
+            ARCH_SYSCALL_ARG(&saved->interrupted, 0) = p->restart_arg0;
+            arch_frame_restart_syscall(&saved->interrupted);
+        }
+        p->restart_valid = false;
         saved->frame = address;
         saved->cookie = frame.cookie;
         saved->signal = signal;
@@ -231,6 +263,25 @@ bool proc_deliver_signal(struct process *p, struct exception_frame *f)
         arch_frame_set_return_address(f, action.code.restorer);
         return true;
     }
+    return true;
+}
+
+bool proc_fault_signal(struct process *p, struct exception_frame *f, uint64_t address)
+{
+    struct signal_delivery *d = p->signals;
+    if (!d || d->actions[UOS_SIGSEGV].code.handler <= 1 || (p->blocked_signals & (1u << UOS_SIGSEGV)) ||
+        d->depth == SIGNAL_NEST_LIMIT) {
+        return false;
+    }
+    /* Deliver SIGSEGV alone; other pending signals wait for the next return. */
+    unsigned others = p->pending_signals;
+    p->pending_signals = 1u << UOS_SIGSEGV;
+    unsigned depth = d->depth;
+    bool delivered = proc_deliver_signal(p, f) && d->depth == depth + 1;
+    p->pending_signals = others | (delivered ? 0 : p->pending_signals);
+    if (!delivered) { return false; }
+    ARCH_CALL_ARG(f, 1) = address;
+    proc_restore_user_registers(p->sp, p->thread_pointer);
     return true;
 }
 

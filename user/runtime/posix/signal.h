@@ -18,6 +18,7 @@ struct sigaction {
 #define SIG_SETMASK 2
 #define SA_ONSTACK 1
 #define SA_NODEFER 2
+#define SA_RESTART 4
 #define SS_DISABLE 1
 #define SS_ONSTACK 2
 #define MINSIGSTKSZ 4096
@@ -26,8 +27,10 @@ struct sigaction {
 #define SIG_IGN ((void (*)(int))1)
 #define SIGINT 2
 #define SIGUSR1 10
+#define SIGSEGV 11
 #define SIGALRM 14
 #define SIGTERM 15
+#define SIGCHLD 17
 #define SIGCONT 18
 #define SIGTSTP 20
 #define SIGWINCH 28

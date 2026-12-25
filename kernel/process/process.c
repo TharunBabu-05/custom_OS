@@ -1202,7 +1202,12 @@ static bool dispatch_user_exception(struct exception_frame *f, unsigned events, 
     }
     ++p->calls;
     struct process *space = proc_address_space(p);
-    if (trap == ARCH_TRAP_SYSCALL) { return syscall_dispatch(p, space, f); }
+    if (trap == ARCH_TRAP_SYSCALL) {
+        /* Handlers overwrite x0 with their armed result before a wait, so
+         * keep the first argument for SA_RESTART (task 548). */
+        p->restart_arg0 = ARCH_SYSCALL_ARG(f, 0);
+        return syscall_dispatch(p, space, f);
+    }
     proc_save_user_registers(p);
     bool data_abort = trap == ARCH_TRAP_DATA_ABORT, code_abort = trap == ARCH_TRAP_INSTRUCTION_ABORT;
     struct arch_fault fault = arch_frame_fault(f);
@@ -1253,6 +1258,8 @@ static bool dispatch_user_exception(struct exception_frame *f, unsigned events, 
             return true;
         }
     }
+    /* A SIGSEGV handler gets the fault before the process is stopped. */
+    if ((data_abort || code_abort) && fault.address_valid && proc_fault_signal(p, f, fault.address)) { return true; }
     p->has_exception = true;
     p->esr = arch_frame_syndrome(f);
     p->far = arch_frame_fault_address(f);

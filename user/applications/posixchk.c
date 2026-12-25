@@ -4,6 +4,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sched.h>
@@ -344,6 +345,105 @@ static int portable_runtime(void)
     return 0;
 }
 
+/* POSIXCHK signals (task 548): SIGSEGV with the fault address and a retried
+ * store, SA_RESTART on an interrupted futex wait, SIGCHLD on child exit, and
+ * stop and continue of a child. */
+static volatile uintptr_t segv_address;
+static volatile sig_atomic_t segv_count, alarm_count, child_count;
+static void *segv_page;
+
+static void segv_handler(int signal, uintptr_t address)
+{
+    if (signal != SIGSEGV) { return; }
+    segv_address = address;
+    ++segv_count;
+    (void)mprotect(segv_page, 4096, PROT_READ | PROT_WRITE);
+}
+static void alarm_handler(int signal)
+{
+    if (signal == SIGALRM) { ++alarm_count; }
+}
+static void child_handler(int signal)
+{
+    if (signal == SIGCHLD) { ++child_count; }
+}
+
+static volatile uint32_t restart_word;
+static void *restart_waker(void *argument)
+{
+    (void)argument;
+    (void)usleep(200000);
+    __atomic_store_n(&restart_word, 1, __ATOMIC_RELEASE);
+    (void)uos_word_wake(&restart_word, 1);
+    return NULL;
+}
+
+/* One futex wait interrupted by SIGALRM after 50 ms; the word changes at
+ * 200 ms. Returns the wait's result and its duration. */
+static int64_t interrupted_wait(int flags, int64_t *elapsed_us)
+{
+    struct sigaction alarm = {.sa_handler = alarm_handler, .sa_flags = flags};
+    pthread_t waker;
+    int64_t timer = uos_timer_open();
+    restart_word = 0;
+    if (timer < 0 || sigaction(SIGALRM, &alarm, NULL) || uos_timer_notify((uint64_t)timer, true) ||
+        pthread_create(&waker, NULL, restart_waker, NULL) || uos_timer_arm((uint64_t)timer, 50, 0)) {
+        return INT64_MIN;
+    }
+    int64_t start = uos_time_us(), result = uos_word_wait(&restart_word, 0, 2000);
+    *elapsed_us = uos_time_us() - start;
+    if (pthread_join(waker, NULL) || uos_timer_close((uint64_t)timer)) { return INT64_MIN; }
+    return result;
+}
+
+static int signal_checks(void)
+{
+    segv_page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    struct sigaction segv = {.sa_handler = (void (*)(int))(uintptr_t)segv_handler};
+    if (segv_page == MAP_FAILED || mprotect(segv_page, 4096, PROT_READ) || sigaction(SIGSEGV, &segv, NULL)) {
+        return 70;
+    }
+    volatile unsigned char *target = (unsigned char *)segv_page + 123;
+    *target = 0x5a;
+    if (segv_count != 1 || segv_address != (uintptr_t)target || *target != 0x5a) { return 71; }
+
+    int64_t waited = 0, plain = interrupted_wait(0, &waited);
+    if (plain != UOS_EINTR || alarm_count != 1 || waited >= 150000) { return 72; }
+    int64_t restarted = interrupted_wait(SA_RESTART, &waited);
+    if (restarted != 0 || alarm_count != 2 || waited < 150000) { return 73; }
+
+    struct sigaction chld = {.sa_handler = child_handler};
+    if (sigaction(SIGCHLD, &chld, NULL)) { return 74; }
+    pid_t child = fork();
+    if (child < 0) { return 75; }
+    if (!child) { _exit(7); }
+    for (unsigned i = 0; i < 100 && !child_count; ++i) { (void)usleep(10000); }
+    int status = 0;
+    if (child_count != 1 || waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 7) {
+        return 76;
+    }
+
+    pid_t spinner = fork();
+    if (spinner < 0) { return 77; }
+    if (!spinner) {
+        for (;;) { __asm__ volatile("" ::: "memory"); }
+    }
+    struct uos_sched_info before, during, after;
+    (void)usleep(50000);
+    if (kill(spinner, SIGTSTP) || uos_sched_get((uint64_t)spinner, &before)) { return 78; }
+    (void)usleep(200000);
+    if (uos_sched_get((uint64_t)spinner, &during) || during.user_ticks - before.user_ticks > 1) { return 79; }
+    if (kill(spinner, SIGCONT)) { return 80; }
+    (void)usleep(200000);
+    if (uos_sched_get((uint64_t)spinner, &after) || after.user_ticks - during.user_ticks < 5) { return 81; }
+    if (kill(spinner, SIGTERM) || waitpid(spinner, &status, 0) != spinner) { return 82; }
+    printf(
+        "PASS: POSIX signals: SIGSEGV address and retried store, EINTR without and restart with SA_RESTART, SIGCHLD, "
+        "stop and continue (restarted wait %lld us).\n",
+        (long long)waited);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 4 && !strcmp(argv[1], "cloexec")) {
@@ -355,6 +455,7 @@ int main(int argc, char **argv)
     }
     if (argc == 2) {
         if (!strcmp(argv[1], "threads")) { return thread_libc(); }
+        if (!strcmp(argv[1], "signals")) { return signal_checks(); }
         if (!strcmp(argv[1], "tty")) { return tty_checks(); }
         if (!strcmp(argv[1], "suspend")) { return suspend_checks(); }
         if (!strcmp(argv[1], "owner")) { return extent_owner(true); }
