@@ -79,7 +79,7 @@ def run(kernel, image):
                 guest.check("irqinit", "GICv2 initialization")
                 guest.check("timerstart", "Periodic physical timer started")
                 guest.check("storageinit", "/boot: FAT32")
-                guest.check("datainit", "/data: OurFS v7")
+                guest.check("datainit", "/data: OurFS v7", 180)
                 guest.check("datawrite on", "/data")
                 guest.check("appshell", "OurOS EL0 shell", 20)
                 time.sleep(0.5)

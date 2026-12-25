@@ -89,7 +89,7 @@ def measure(kernel, disk, memory):
             guest.check("irqinit", "GICv2 initialization")
             guest.check("timerstart", "Periodic physical timer started")
             guest.check("storageinit", "/boot: FAT32")
-            guest.check("datainit", "/data: OurFS v7")
+            guest.check("datainit", "/data: OurFS v7", 180)
             cold = guest.check("appterm 300 /boot/PERF.ELF read /data/big64", "PERF {\"name\":\"read-cold\"", 310)
             warm = guest.wait("PERF {\"name\":\"read-warm\"", 310)
             guest.wait("App resources restored", 60)

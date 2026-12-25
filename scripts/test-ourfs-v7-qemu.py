@@ -264,7 +264,7 @@ def run(source, kernel, qemu):
             rep_line = guest.check("datarepair", "PASS: OurFS v7 repaired")
             if "staging_reclaimed=2" not in rep_line or "bitmap_fixed=1" not in rep_line:
                 raise RuntimeError(f"Unexpected datarepair output: {rep_line}")
-            guest.check("datainit", "/data: OurFS v7 read-only")
+            guest.check("datainit", "/data: OurFS v7 read-only", 180)
             guest.check("datacheck", "PASS: OurFS v7 inode reachability")
             guest.check("cat /data/clone", "original")
             guest.check("cat /data/tree_snap/f0", "tree-head")

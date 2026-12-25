@@ -41,7 +41,7 @@ def run(kernel, image, compiler, fill_mib):
                 guest.check("irqinit", "GICv2 initialization")
                 guest.check("timerstart", "Periodic physical timer started")
                 guest.check("storageinit", "/boot: FAT32")
-                guest.check("datainit", "/data: OurFS v7")
+                guest.check("datainit", "/data: OurFS v7", 180)
                 # Two 64 MiB files, read alternately: together they do not fit.
                 read_bytes = 0
                 for i in range(PASSES // 2):

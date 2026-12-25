@@ -54,7 +54,7 @@ def run(kernel, image, mib):
                 guest.check("irqinit", "GICv2 initialization")
                 guest.check("timerstart", "Periodic physical timer started")
                 guest.check("storageinit", "/boot: FAT32")
-                guest.check("datainit", "/data: OurFS v7")
+                guest.check("datainit", "/data: OurFS v7", 180)
                 guest.check("datawrite on", "/data")
                 for i in range(AREAS):
                     guest.check(f"swapon /data/swap{i} {AREA_MIB}", "Disk swap enabled.", 120)

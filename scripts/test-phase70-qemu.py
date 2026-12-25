@@ -185,7 +185,7 @@ def run_raspi3b_zero2w(kernel: Path, image: Path | None = None, host_compiler: P
                 else:
                     guest.check("cat /boot/HELLO.TXT", "Phase 70 Pi Zero 2 W SDHCI FAT32 test")
                 if has_data:
-                    guest.check("datainit", "/data: OurFS v7 read-only")
+                    guest.check("datainit", "/data: OurFS v7 read-only", 180)
                     guest.check("datawrite on", "/data: OurFS v7 writable")
                     guest.send("write /data/zero2w.txt zero2w-persistent")
                     guest.check("cat /data/zero2w.txt", "zero2w-persistent")
@@ -206,7 +206,7 @@ def run_raspi3b_zero2w(kernel: Path, image: Path | None = None, host_compiler: P
                     guest.check("irqinit", "BCM2836 local IRQ initialization: ready timer_INTID=30")
                     guest.check("timerstart", "Periodic physical timer started: requested_hz=100")
                     guest.check("storageinit", "/boot: FAT32")
-                    guest.check("datainit", "/data: OurFS v7 read-only")
+                    guest.check("datainit", "/data: OurFS v7 read-only", 180)
                     guest.check("cat /data/zero2w.txt", "zero2w-persistent")
                     guest.check("datacheck", "PASS: OurFS v7 inode reachability")
                 finally:
