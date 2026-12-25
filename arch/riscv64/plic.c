@@ -14,7 +14,10 @@ void rv_plic_uart_init(unsigned hart)
 {
     unsigned ctx = context(hart);
     uart[1] = 0;
-    uart[2] = 7;
+    /* Interrupt at 14 waiting bytes or after a short pause. With a 1-byte
+     * trigger QEMU refuses input while one byte waits, and its Windows
+     * stdio console drops what the UART refuses. */
+    uart[2] = 0xc7;
     *reg(4 * UART_IRQ) = 1;
     *reg(0x2000 + 0x80 * ctx) = 1u << UART_IRQ;
     *reg(0x200000 + 0x1000 * ctx) = 0;
