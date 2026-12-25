@@ -269,8 +269,18 @@ bool mmu_heap_unalias(uintptr_t base)
     hardening_shadow(base, 1, 0);
 #endif
     table[page % TABLE_ENTRIES] = 0;
-    --used[index]; /* An empty leaf table stays; the next mapping reuses it. */
+    bool empty = !--used[index];
+    if (empty) { middle[index] &= MMU_OUTPUT_MASK; }
     mmu_tlb_sync();
+    if (empty) {
+        /* Free an empty table as retire() does, so no caller sees its page count move later. */
+        if (!page_free((uintptr_t)table)) {
+            poisoned = true;
+            return false;
+        }
+        middle[index] = 0;
+        --tables;
+    }
     return true;
 }
 
