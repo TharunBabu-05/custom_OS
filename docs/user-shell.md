@@ -124,7 +124,7 @@ Reflashing replaces `/data` and is not this persistence test.
   open-ended shell, the replacement gets a 30-second deadline. Subsequent
   replacements inherit that deadline. Ordinary application batches have a
   two-second budget.
-- `appterm <1..300 seconds> <ELF> [arguments]` assigns the terminal to another
+- `appterm <1..3600 seconds> <ELF> [arguments]` assigns the terminal to another
   single application, or runs a shell with a chosen deadline. For example:
   `appterm 60 /boot/SHELL.ELF`. All launch prerequisites still apply.
 

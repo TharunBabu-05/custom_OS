@@ -413,7 +413,7 @@ static struct vm_page *new_page(enum user_vm_fault_result *result)
         return NULL;
     }
     uint64_t physical;
-    if (!page_alloc(&physical)) {
+    if (!page_alloc_user(&physical)) {
         *result = USER_VM_FAULT_NO_PAGES;
         (void)kfree(page);
         return NULL;
@@ -678,16 +678,62 @@ void user_vm_touch(struct user_vm_space *vm, uint8_t asid, uint64_t address)
     }
 }
 
+/* Swap out up to SWAP_RUN cold pages per call: with a disk area they go to
+ * consecutive slots in one write (task 535), else one page at a time. */
+enum { SWAP_RUN = 16 };
+struct swap_candidate {
+    struct user_vm_leaf *leaf;
+    unsigned index;
+};
+
+static unsigned commit_swap(struct user_vm_space *vm, uint8_t asid, struct swap_candidate *run, unsigned count)
+{
+    uint64_t physical[SWAP_RUN];
+    for (unsigned k = 0; k < count; ++k) { physical[k] = run[k].leaf->pages[run[k].index]->physical; }
+    unsigned first = count > 1 ? page_swap_store_run(physical, count) : 0;
+    if (!first) {
+        count = 1;
+        first = page_swap_store((const void *)(uintptr_t)physical[0]);
+        if (!first) { return 0; }
+    }
+    uint64_t previous[SWAP_RUN];
+    for (unsigned k = 0; k < count; ++k) {
+        previous[k] = run[k].leaf->entries[run[k].index];
+        run[k].leaf->entries[run[k].index] = 0;
+    }
+    mmu_invalidate_asid(asid);
+    unsigned done = 0;
+    for (unsigned k = 0; k < count; ++k) {
+        struct vm_page *page = run[k].leaf->pages[run[k].index];
+        if (!page_free(page->physical)) {
+            page_swap_release(first + k);
+            run[k].leaf->entries[run[k].index] = previous[k];
+            mmu_invalidate_asid(asid);
+            continue;
+        }
+        page->physical = 0;
+        page->swap = first + k;
+        --vm->resident;
+        ++vm->swapped;
+        ++done;
+    }
+    vm->reclaim_leaf = run[count - 1].leaf->index;
+    vm->reclaim_offset = run[count - 1].index + 1;
+    return done;
+}
+
 bool user_vm_reclaim(struct user_vm_space *vm, uint8_t asid, uint64_t skip, bool age)
 {
     if (!vm->leaves || !page_swap_available()) { return false; }
     struct user_vm_leaf *first = leaf_at(vm, vm->reclaim_leaf);
     unsigned start = first ? vm->reclaim_offset : 0, offset = start, limit = LEAF_PAGES;
     if (!first) { first = vm->leaves; }
+    unsigned wanted = page_swap_has_disk() ? SWAP_RUN : 1, count = 0;
+    struct swap_candidate run[SWAP_RUN];
     bool aged = false, wrapped = false;
     struct user_vm_leaf *leaf = first;
     for (;;) {
-        for (unsigned i = offset; i < limit; ++i) {
+        for (unsigned i = offset; i < limit && count < wanted; ++i) {
             struct vm_page *page = leaf->pages[i];
             if (!page || page->swap || page->refs != 1 || page->identity || page->image) { continue; }
             uint64_t address = leaf_base(leaf) + i * PAGE_SIZE;
@@ -704,26 +750,9 @@ bool user_vm_reclaim(struct user_vm_space *vm, uint8_t asid, uint64_t skip, bool
                 }
                 continue;
             }
-            unsigned slot = page_swap_store((const void *)(uintptr_t)page->physical);
-            if (!slot) { continue; }
-            uint64_t previous = *entry;
-            *entry = 0;
-            mmu_invalidate_asid(asid);
-            if (!page_free(page->physical)) {
-                page_swap_release(slot);
-                *entry = previous;
-                mmu_invalidate_asid(asid);
-                return false;
-            }
-            page->physical = 0;
-            page->swap = slot;
-            --vm->resident;
-            ++vm->swapped;
-            vm->reclaim_leaf = leaf->index;
-            vm->reclaim_offset = i + 1;
-            return true;
+            run[count++] = (struct swap_candidate){leaf, i};
         }
-        if (wrapped) { break; }
+        if (count == wanted || wrapped) { break; }
         leaf = leaf->next ? leaf->next : vm->leaves;
         offset = 0;
         if (leaf == first) {
@@ -732,6 +761,7 @@ bool user_vm_reclaim(struct user_vm_space *vm, uint8_t asid, uint64_t skip, bool
             limit = start;
         }
     }
+    if (count) { return commit_swap(vm, asid, run, count) != 0; }
     if (aged) { mmu_invalidate_asid(asid); }
     return false;
 }

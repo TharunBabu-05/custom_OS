@@ -1,5 +1,6 @@
 #include "process_internal.h"
 #include "page_cache.h"
+#include "page_swap.h"
 #include "accounts.h"
 
 static const struct uos_credentials *desktop_credentials;
@@ -535,7 +536,7 @@ static struct background_resources background_usage(void)
     /* Cached file pages belong to the page cache, not to the app that read them. */
     struct background_resources usage = {
         .pages = network_worker_dma_pages() + vfs_data_owned_pages() + (unsigned)page_cache_stats().pages +
-            (unsigned)page_cache_stats().metadata};
+            (unsigned)page_cache_stats().metadata + page_swap_pages()};
     uint32_t shared = 0;
     for (const struct supervised_service *s = proc_services; s; s = s->next) {
         const struct process *p = s->task;
@@ -934,7 +935,7 @@ int process_exec(const struct app_args *args) { return exec_args(args, false, 2)
 int process_exec_timed(const struct app_args *args, unsigned seconds) { return exec_args(args, false, seconds); }
 
 int process_terminal(const struct app_args *args, unsigned seconds)
-{ return seconds && seconds <= 300 ? exec_args(args, true, seconds) : 2; }
+{ return seconds && seconds <= 3600 ? exec_args(args, true, seconds) : 2; }
 
 int proc_shell(bool multicore)
 {

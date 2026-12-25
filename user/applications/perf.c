@@ -870,6 +870,69 @@ static bool fill_bench(const char *text)
     return result("fill", bytes, start);
 }
 
+/* perf swap MIB: write every page of MIB MiB of anonymous memory with
+ * words derived from its index, then read every page back and check it
+ * (task 535). More than the guest's RAM forces pages through swap. */
+static uint64_t swap_word(uint64_t page, uint64_t word)
+{
+    uint64_t x = page * 0x9e3779b97f4a7c15ULL ^ (word + 1) * 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 31;
+    return x * 0x94d049bb133111ebULL;
+}
+
+/* Unbuffered, so progress shows while the run is still going. */
+static void swap_progress(const char *what, size_t mib)
+{
+    char line[48] = "perf: swap ", digits[21];
+    unsigned at = 11, end = sizeof(digits) - 1;
+    while (*what) { line[at++] = *what++; }
+    line[at++] = ' ';
+    digits[end] = 0;
+    do {
+        digits[--end] = (char)('0' + mib % 10);
+        mib /= 10;
+    } while (mib);
+    while (digits[end]) { line[at++] = digits[end++]; }
+    for (const char *tail = " MiB\n"; *tail;) { line[at++] = *tail++; }
+    line[at] = 0;
+    uos_puts(line);
+}
+
+static bool swap_bench(const char *text)
+{
+    uint64_t mib = 0;
+    for (const char *p = text; *p; ++p) {
+        if (*p < '0' || *p > '9' || mib > 4096) { return false; }
+        mib = mib * 10 + (uint64_t)(*p - '0');
+    }
+    if (!mib || mib > 4096) { return false; }
+    size_t bytes = (size_t)mib << 20, pages = bytes / PAGE;
+    uint64_t start = (uint64_t)uos_time_us();
+    int64_t base = uos_mmap(NULL, bytes, UOS_READ | UOS_WRITE, UOS_MAP_PRIVATE | UOS_MAP_ANON, 0, 0);
+    if (base < 0) { return false; }
+    volatile uint64_t *data = (void *)(uintptr_t)base;
+    for (size_t page = 0; page < pages; ++page) {
+        for (size_t word = 0; word < PAGE / 8; ++word) { data[page * (PAGE / 8) + word] = swap_word(page, word); }
+        if (!((page + 1) % 16384)) { swap_progress("wrote", (page + 1) / 256); }
+    }
+    if (!result("swap-write", bytes, start)) { return false; }
+    uint64_t check_start = (uint64_t)uos_time_us();
+    for (size_t page = 0; page < pages; ++page) {
+        for (size_t word = 0; word < PAGE / 8; ++word) {
+            if (data[page * (PAGE / 8) + word] != swap_word(page, word)) {
+                printf("perf: swap page %llu word %llu differs\n", (unsigned long long)page, (unsigned long long)word);
+                return false;
+            }
+        }
+        if (!((page + 1) % 16384)) { swap_progress("checked", (page + 1) / 256); }
+    }
+    if (!result("swap-verify", bytes, check_start)) { return false; }
+    for (size_t at = 0; at < bytes; at += 1u << 20) {
+        if (uos_munmap((void *)(uintptr_t)(base + at), 1u << 20)) { return false; }
+    }
+    return true;
+}
+
 int app_main(void)
 {
     char mode[16], first[128], second[128], third[16];
@@ -888,6 +951,9 @@ int app_main(void)
             }
         }
         ok = passes >= 2 && passes <= 1000 && read_bench(first, passes);
+    } else if (argc == 3 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "swap") &&
+               uos_arg(2, first, sizeof(first)) > 0) {
+        ok = swap_bench(first);
     } else if (argc == 3 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "fill") &&
                uos_arg(2, first, sizeof(first)) > 0) {
         ok = fill_bench(first);

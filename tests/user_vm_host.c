@@ -53,6 +53,7 @@ bool page_alloc(uint64_t *physical)
     }
     return false;
 }
+bool page_alloc_user(uint64_t *physical) { return page_alloc(physical); }
 unsigned page_zero(uint64_t physical)
 {
     memset((void *)(uintptr_t)physical, 0, PAGE_SIZE);

@@ -4807,7 +4807,7 @@ foreach ($case in @(@('cortex-a53','off'),@('cortex-a76','on'))) {
         'appterm 10 /boot/TTYCHK.ELF','terminal-ok','appterm 10 /boot/TTYCHK.ELF',@{Text=[string][char]3;Raw=$true;Delay=600},
         'appterm 10 /boot/SPIN.ELF',@{Text=[string][char]3;Raw=$true;Delay=600},
         @{Text='appterm 1 /boot/TTYCHK.ELF';Delay=1800},'appterm 10 /boot/SHELL.ELF',@{Text=[string][char]4;Raw=$true;Delay=600},
-        'appterm 10 /boot/SPIN.ELF',('x'*129),'appterm 301 /boot/SHELL.ELF','appterm 10 /boot/CONFIG.TXT',
+        'appterm 10 /boot/SPIN.ELF',('x'*129),'appterm 3601 /boot/SHELL.ELF','appterm 10 /boot/CONFIG.TXT',
         'appterm 1 /boot/SHELL.ELF',@{Text='run /boot/SPIN.ELF';Delay=1800},
         'fileinfo','heaptest','pagetest','heapinfo','datainfo','sync','timerinfo','timerstop','echo shell-monitor-ok','halt')
     Session $disk "$name-create" $case[0] $case[1] $actions @(
@@ -4818,7 +4818,7 @@ foreach ($case in @(@('cortex-a53','off'),@('cortex-a76','on'))) {
         'PASS: terminal pointer/capacity checks and blocking line delivery.',
         'path=/boot/TTYCHK.ELF state=cancelled code=130','path=/boot/SPIN.ELF state=cancelled code=130',
         'path=/boot/TTYCHK.ELF state=timeout code=124','path=/boot/SPIN.ELF state=cancelled code=75',
-        'Usage: appterm <1..300 seconds>','ELF rejected: unsupported ELF header','Open files: 0/16',
+        'Usage: appterm <1..3600 seconds>','ELF rejected: unsupported ELF header','Open files: 0/16',
         'pages=2 objects=3 capacity_bytes=544','generation=3','shell-monitor-ok',($contentHash+'  /data/shell.txt'),
         'PASS: binary copy, zero/4096-byte bounds, no overwrite, SHA256 vectors, leases and pointer checks.',
         'PASS: spawn/wait args, inherited private cwd, handle isolation, stale IDs, slot reuse, fault/timeout and child cleanup.',

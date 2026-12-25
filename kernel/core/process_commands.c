@@ -548,17 +548,17 @@ bool process_command(const char *line)
         return true;
     }
     if (same(verb, "appterm")) {
-        char number[4];
+        char number[5];
         unsigned seconds = 0;
         struct app_args args;
-        if (word(&p, number, sizeof(number)) != 1 || !app_args_uint(number, 300, &seconds) || !seconds ||
+        if (word(&p, number, sizeof(number)) != 1 || !app_args_uint(number, 3600, &seconds) || !seconds ||
             !app_args_parse(p, &args)) {
             goto term_usage;
         }
         (void)process_terminal(&args, seconds);
         return true;
     term_usage:
-        console_write("Usage: appterm <1..300 seconds> <ELF> [arguments]\n");
+        console_write("Usage: appterm <1..3600 seconds> <ELF> [arguments]\n");
         return true;
     }
     if (same(verb, "appexec")) {

@@ -423,21 +423,31 @@ backing when the RAM map has room.
 
 Under pressure, the VM broker uses a rotating second-chance scan of
 private anonymous general mappings. Access flags separate active pages
-from inactive candidates. The broker first tries up to 64 LZ4-compressed
-RAM slots, then up to eight disk slots when disk swap is enabled.
+from inactive candidates. The broker first tries LZ4-compressed RAM
+slots (one per 256 managed pages and at least 64, in whole PMM pages), then disk slots
+when disk swap is enabled; with disk swap it evicts up to 16 cold pages
+per pass into consecutive slots written in one call (task 535). A user
+page allocation leaves the general zone's last min-watermark pages to the
+kernel, so writing pages to swap never runs out of memory itself.
 General mappings remain charged against their quotas while evicted.
 Faults restore the contents before publishing a valid leaf again.
 ELF segments, legacy heap and stack mappings, shared/COW and file-backed
 pages, and huge blocks are outside this reclaim pool.
 
-`swapon /data/<new-file>` exclusively creates and reserves a 32 KiB
-swap file on writable storage. It needs platform entropy for boot-local
-keys. The kernel encrypts compressed RAM slots with a separate key once
-disk swap is enabled, syncs encrypted disk slots before releasing their RAM
-pages, and verifies restored disk bytes against a RAM-held digest. `swapoff` restores
-live disk-backed pages before removing the file. It stays enabled if
-restoration fails. Swap is transient across reboot. `swapinfo` reports
-slot use, successful page-outs and page-ins for each backend, and errors.
+`swapon /data/<new-file> [MIB]` exclusively creates and reserves a swap
+file (default 8 slots, 32 KiB; at most 128 MiB and the volume's file size limit);
+up to eight files add their slots to one swap space. It needs platform
+entropy for boot-local keys. Every disk page is sealed with AES-128-GCM
+under a per-boot key, a fresh nonce and its slot number; the nonce and
+tag stay in RAM, so a read checks the whole page, and a file left by an
+earlier boot holds only ciphertext under a key that no longer exists.
+Compressed RAM slots are sealed under a second key once disk swap is on.
+Swap files are not synced and are read past the page cache
+(`KFILE_DIRECT`). `swapoff` restores live disk-backed pages before
+removing every file and stays enabled if restoration fails. `swapinfo`
+reports slot use, page-outs, page-ins, batched writes (`runs`), errors
+and the last write error. `scripts/test-swap-qemu.py` runs a 768 MiB
+working set in a 256 MiB guest.
 
 If page reclaim leaves a general mapping fault short of physical pages,
 the kernel can reap a foreground leaf child and retry.

@@ -333,6 +333,22 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   entries had exhausted the small kernel heap that user faults need, so
   they now live in PMM pages; and one 48 MiB `munmap` blocks about 30 ms.
   Still open: anonymous pages (needs swap, task 535) and that `munmap`.
+- **535 (2026-12-25): done on QEMU.** `page_swap.c` no longer has fixed
+  slot arrays. The compressed RAM tier is sized from RAM (at least the old
+  64 slots, taken at `swapon`), and up to eight
+  `/data` swap files (`swapon PATH MIB`, at most 128 MiB each, the v7 file
+  limit) form one swap space, with slot records in PMM pages. Every disk
+  page is sealed with AES-128-GCM under a per-boot key, a fresh nonce and
+  its slot number, using the crypto extensions; the tag stays in RAM, so
+  every read checks the page. Reclaim evicts up to 16 cold pages into
+  consecutive slots with one write, swap files are neither synced nor
+  read through the page cache, and user page allocations leave the min
+  watermark to the kernel so a swap write never runs out of memory.
+  `scripts/test-swap-qemu.py` runs a 768 MiB working set in a 256 MiB
+  guest with every page verified. A 512 MiB run took 543 s; its swap-ins
+  are single 4 KiB reads (swap read-ahead is open). A file left by an
+  earlier boot holds only ciphertext under a key that no longer exists;
+  `swapon` refuses an existing file rather than deleting it.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

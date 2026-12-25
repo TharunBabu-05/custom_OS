@@ -349,7 +349,7 @@ bool proc_settle_copy_fault(struct exception_frame *f, bool handled)
 static bool allocate_backing(struct process *p, uint64_t *physical)
 {
     struct memory_range pool = page_pool_range(PAGE_POOL_USER);
-    if (!(pool.size ? page_pool_alloc(PAGE_POOL_USER, 1, pool, physical) : page_alloc(physical))) { return false; }
+    if (!(pool.size ? page_pool_alloc(PAGE_POOL_USER, 1, pool, physical) : page_alloc_user(physical))) { return false; }
     if (!mmu_user_page(*physical)) {
         if (!page_free(*physical)) {
             p->heap.failed = true;
