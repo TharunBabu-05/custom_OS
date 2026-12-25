@@ -197,9 +197,29 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 1 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 2 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **565 (2026-12-25): done; QEMU verified locally, CI pending.** QEMU
+  `-DebugMemory` kernels shadow all of the first RAM bank at a fixed offset
+  (`0x42200000` holds the shadow of `0x40000000`), so GCC's stack redzones
+  and fake frames, registered globals and freed pages are checked as well
+  as the heap. Pages and heap objects record allocation and free
+  backtraces. Twelve seeded bugs (`kasantest`) are each reported with the
+  kind, the access and the backtraces, and contained:
+  `scripts/test-kasan-qemu.py` resolves them with the ELF to their probes.
+  The normal `handoff-test` and `rpi5` kernels are byte-identical before and
+  after (same commit stamp). The existing `-DebugMemory` suites pass with it
+  (hardening, vmaudit, worker-io, lockdep, fd-race, broker-share). Two
+  sanitizer bugs found on the way, both mine, were fixed: a reused fake
+  frame kept the 0xf5 shadow of its previous owner, because the prologue
+  writes only nonzero shadow words, and the compiled epilogue clears a
+  flag through the frame's last word, which the allocator must set. The
+  worker I/O suite then showed that EL1 task stacks need 32 KiB with the
+  redzones, and that lockdep refuses lock words in fake frames unless the
+  reserved region is mapped write-back; both are done. Open:
+  per-thread kernel stacks are off in these builds, because their heap-arena
+  addresses are outside the shadow.
 - **567 (2026-12-25): done; QEMU verified locally, CI pending.** Transparent
   2 MiB blocks are on by default (`thp off` still turns them off). When an
   address space has no 4 KiB page that reclaim can swap, reclaim splits one

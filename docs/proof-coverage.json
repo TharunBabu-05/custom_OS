@@ -319,7 +319,7 @@
     },
     "Diagnostics and build verification": {
       "maturity": "works",
-      "source_sha256": "df54082dc522274343a94643a144a2c1fbf23dc3b3a36e73131bc6102bac168b",
+      "source_sha256": "f5e89260a5700980e5936609063472c0b08acb399b6e5a3e5fb4cdd770412644",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

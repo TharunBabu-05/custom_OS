@@ -483,6 +483,8 @@ jobs:
           python scripts/test-broker-share-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/build.ps1 -Target handoff-test -KeepBuildFiles -DebugMemory
+          python scripts/test-kasan-qemu.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-vmaudit-qemu.py $image --kernel build/debug-memory/handoff-test/kernel.bin --debug-kernel
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-worker-io.py $image --kernel build/debug-memory/handoff-test/kernel.bin --check-locks

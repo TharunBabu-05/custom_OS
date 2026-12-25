@@ -200,3 +200,45 @@ print a `LOCKDEP:` line and are counted:
 `lockdep` prints the counts and the number of classes. `lockdepcheck`,
 `lockdepcheck sleep` and `lockdepcheck irq` seed one fault each and must
 report it. KASAN-lite reports now include the PC of the faulting access.
+
+## Whole-kernel address sanitizer
+
+QEMU `-DebugMemory` kernels (`virt` and `handoff-test`) check the whole
+kernel, not only the heap (task 565). One shadow byte describes 8 bytes of
+the first RAM bank. The shadow of RAM at `0x40000000` starts at `0x42200000`,
+above the image and the DTB, and the boot reserves RAM/8 there plus
+tracking tables (about 36 MiB for a 256 MiB guest). GCC is given
+`-fasan-shadow-offset=0x3a200000` with stack, global and use-after-return
+instrumentation. What is checked:
+
+- **Stack:** compiled redzones around arrays and address-taken locals.
+  Functions with such locals run on fake frames from a per-CPU pool, and
+  a frame stays poisoned after it returns until its slot is reused.
+- **Globals:** each module's constructor registers its globals and the
+  redzone after each one is poisoned. `.init_array` is kept in the linker
+  scripts and run at boot. Other builds have no constructors, so nothing
+  moves.
+- **Pages:** the page allocator poisons a page when its last reference goes
+  and records the allocation and free backtrace of every page.
+- **Heap:** the existing page-granular heap shadow and guard pages. Each
+  object also records allocation and free backtraces.
+
+A report names the bug kind, the access (read or write, size, address and
+PC) and a backtrace of the access. Heap and page bugs add the object and its
+allocation and free backtraces. Globals add the name and module, and stack
+bugs add the frame's function and its variables. An access bug stops the
+kernel. A double or invalid free is reported, and the allocator refuses it.
+
+`kasaninfo` prints the shadow, the registered globals and modules, and
+whether use-after-return detection is on. `kasantest` runs twelve seeded
+bugs from `kernel/memory/kasan_probes.c` and contains each one: heap
+overflow (write and read), heap underflow, heap use after free (read and
+write), heap double free, page use after free, page double free, global
+overflow (write and read), stack overflow and stack use after return.
+`scripts/test-kasan-qemu.py` resolves every backtrace with the kernel ELF
+and checks that it points at the probe. Those kernels use per-CPU kernel
+stacks, as Pi images do: the per-thread stacks live in the heap arena,
+outside the shadowed RAM. The redzones need more room, so secondary CPUs
+get 16 KiB stacks and EL1 tasks 32 KiB. The reserved region is mapped
+write-back, because fake frames hold lock words and atomics. Normal and Pi
+builds are byte-identical with and without this code.

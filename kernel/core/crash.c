@@ -1,5 +1,6 @@
 #include "crash.h"
 #include "console.h"
+#include "hardening.h"
 #include "crypto.h"
 #include "flight.h"
 #include "memory.h"
@@ -182,7 +183,12 @@ static bool kernel_read(void *context, uint64_t address, void *out, size_t bytes
         bytes > (uintptr_t)__stack_top - address) {
         return false;
     }
+    /* A stack dump reads redzones and dead frames on purpose. */
+#ifdef OUROS_KASAN_FULL
+    hardening_copy_raw(out, (const void *)(uintptr_t)address, bytes);
+#else
     memcpy(out, (const void *)(uintptr_t)address, bytes);
+#endif
     return true;
 }
 
