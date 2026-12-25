@@ -494,6 +494,21 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   when a child stops. `POSIXCHK.ELF signals` checks all of these plus stop
   and continue of a child (`scripts/test-signals-qemu.py`). Still open:
   x86-64 and RV64 after 557–558, and a `siginfo_t` (`SA_SIGINFO`) view.
+- **549 (2026-12-25): implemented; verification pending in CI.** Processes
+  carry real, effective and saved UIDs and GIDs and up to eight
+  supplementary groups (`UOS_CREDENTIAL_SETRES`/`GETRES`/`SETGROUPS`/
+  `GETGROUPS`; POSIX `setresuid`, `setuid`, `seteuid`, `setgroups` and the
+  getters). Without EUID 0 an ID may only take a current real, effective or
+  saved value, so a full drop is final. The RAM filesystem and data extents
+  check supplementary groups. Spawn now needs the execute bit, as exec did.
+  Capabilities were already an explicit mask that can only narrow.
+  `POSIXCHK.ELF creds` (`scripts/test-credentials-qemu.py`) passes 27
+  owner/group/other × read/write/execute checks, the supplementary group,
+  a temporary drop undone through the saved UID, and a final drop that
+  setresuid, setuid and setgroups cannot undo. Still open: auditing every
+  VFS rename and unlink path, worker-CPU file calls that see only the
+  primary group, and OurFS v7 ownership checks beyond the data extent
+  layer.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

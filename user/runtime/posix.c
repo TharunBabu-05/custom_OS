@@ -608,6 +608,74 @@ int chmod(const char *path, mode_t mode)
     }
     return (int)result(uos_vfs_control(UOS_VFS_CHMOD, path, mode & 0777, 0));
 }
+static struct uos_resid current_resid(void)
+{
+    struct uos_resid ids = {0};
+    (void)uos_call2(UOS_SYS_CREDENTIALS, UOS_CREDENTIAL_GETRES, (uintptr_t)&ids);
+    return ids;
+}
+uid_t getuid(void) { return current_resid().ruid; }
+uid_t geteuid(void) { return current_resid().euid; }
+gid_t getgid(void) { return current_resid().rgid; }
+gid_t getegid(void) { return current_resid().egid; }
+static int set_resid(struct uos_resid ids)
+{ return (int)result(uos_call2(UOS_SYS_CREDENTIALS, UOS_CREDENTIAL_SETRES, (uintptr_t)&ids)); }
+int setresuid(uid_t real, uid_t effective, uid_t saved)
+{ return set_resid((struct uos_resid){real, effective, saved, UOS_ID_KEEP, UOS_ID_KEEP, UOS_ID_KEEP}); }
+int setresgid(gid_t real, gid_t effective, gid_t saved)
+{ return set_resid((struct uos_resid){UOS_ID_KEEP, UOS_ID_KEEP, UOS_ID_KEEP, real, effective, saved}); }
+int getresuid(uid_t *real, uid_t *effective, uid_t *saved)
+{
+    struct uos_resid ids;
+    int64_t status = uos_call2(UOS_SYS_CREDENTIALS, UOS_CREDENTIAL_GETRES, (uintptr_t)&ids);
+    if (status >= 0) {
+        if (real) { *real = ids.ruid; }
+        if (effective) { *effective = ids.euid; }
+        if (saved) { *saved = ids.suid; }
+    }
+    return (int)result(status);
+}
+int getresgid(gid_t *real, gid_t *effective, gid_t *saved)
+{
+    struct uos_resid ids;
+    int64_t status = uos_call2(UOS_SYS_CREDENTIALS, UOS_CREDENTIAL_GETRES, (uintptr_t)&ids);
+    if (status >= 0) {
+        if (real) { *real = ids.rgid; }
+        if (effective) { *effective = ids.egid; }
+        if (saved) { *saved = ids.sgid; }
+    }
+    return (int)result(status);
+}
+/* POSIX setuid: with EUID 0 all three IDs change, otherwise only the
+ * effective one, to the real or saved ID. */
+int setuid(uid_t id) { return geteuid() ? setresuid(UOS_ID_KEEP, id, UOS_ID_KEEP) : setresuid(id, id, id); }
+int setgid(gid_t id) { return geteuid() ? setresgid(UOS_ID_KEEP, id, UOS_ID_KEEP) : setresgid(id, id, id); }
+int seteuid(uid_t id) { return setresuid(UOS_ID_KEEP, id, UOS_ID_KEEP); }
+int setegid(gid_t id) { return setresgid(UOS_ID_KEEP, id, UOS_ID_KEEP); }
+int setgroups(size_t count, const gid_t *groups)
+{
+    if (count > UOS_GROUPS_MAX || (count && !groups)) {
+        errno = EINVAL;
+        return -1;
+    }
+    struct uos_groups request = {.count = (uint32_t)count};
+    for (size_t i = 0; i < count; ++i) { request.gids[i] = groups[i]; }
+    return (int)result(uos_call2(UOS_SYS_CREDENTIALS, UOS_CREDENTIAL_SETGROUPS, (uintptr_t)&request));
+}
+int getgroups(int size, gid_t *groups)
+{
+    struct uos_groups current;
+    int64_t status = uos_call2(UOS_SYS_CREDENTIALS, UOS_CREDENTIAL_GETGROUPS, (uintptr_t)&current);
+    if (status < 0) { return (int)result(status); }
+    if (!size) { return (int)current.count; }
+    if (size < 0 || (unsigned)size < current.count || !groups) {
+        errno = EINVAL;
+        return -1;
+    }
+    for (unsigned i = 0; i < current.count; ++i) { groups[i] = current.gids[i]; }
+    return (int)current.count;
+}
+
 int chown(const char *path, uid_t owner, gid_t group)
 {
     if (!path) {

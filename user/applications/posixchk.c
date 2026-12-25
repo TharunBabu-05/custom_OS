@@ -444,6 +444,90 @@ static int signal_checks(void)
     return 0;
 }
 
+/* POSIXCHK creds (task 549): a permission matrix for owner, group and other
+ * with read, write and execute, a supplementary group, a temporary drop to
+ * an unprivileged effective ID that the saved ID can undo, and a full drop
+ * that cannot be undone. Run as root. */
+static bool may_open(const char *path, int flags)
+{
+    int fd = open(path, flags);
+    if (fd >= 0) { (void)close(fd); }
+    return fd >= 0;
+}
+static bool may_exec(const char *path)
+{
+    struct app_args args = {0};
+    if (!app_args_parse(path, &args)) { return false; }
+    int64_t child = uos_spawn(&args, 5);
+    if (child > 0) { (void)uos_wait((uint64_t)child); }
+    return child != UOS_EACCES; /* allowed: fails later, as the file is no ELF */
+}
+
+static int credential_checks(void)
+{
+    static const struct {
+        const char *name;
+        uid_t uid;
+        gid_t gid;
+        unsigned shift;
+    } classes[3] = {{"owner", 1000, 2000, 6}, {"group", 1001, 2000, 3}, {"other", 1001, 2001, 0}};
+    static const char bits[3] = {'r', 'w', 'x'};
+    char path[48];
+    uid_t r, e, s;
+    if (getresuid(&r, &e, &s) || r || e || s) { return 90; }
+    int64_t made = uos_mkdir("/permtest");
+    if ((made && made != UOS_EEXIST) || uos_vfs_control(UOS_VFS_CHMOD, "/permtest", 0777, 0)) { return 91; }
+    for (unsigned c = 0; c < 3; ++c) {
+        for (unsigned b = 0; b < 3; ++b) {
+            snprintf(path, sizeof(path), "/permtest/%s-%c", classes[c].name, bits[b]);
+            int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (fd < 0 || write(fd, "x", 1) != 1 || close(fd) || chmod(path, (4u >> b) << classes[c].shift) ||
+                chown(path, classes[c].uid, classes[c].gid)) {
+                return 92;
+            }
+        }
+    }
+    int fd = open("/permtest/supplementary", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0 || close(fd) || chmod("/permtest/supplementary", 0040) || chown("/permtest/supplementary", 1001, 3000)) {
+        return 93;
+    }
+    const gid_t extra[1] = {3000};
+    if (setgroups(1, extra) || setresgid(UOS_ID_KEEP, 2000, UOS_ID_KEEP) || setresuid(UOS_ID_KEEP, 1000, UOS_ID_KEEP) ||
+        geteuid() != 1000 || getuid() != 0 || getegid() != 2000) {
+        return 94;
+    }
+    unsigned checked = 0;
+    for (unsigned c = 0; c < 3; ++c) {
+        for (unsigned b = 0; b < 3; ++b) {
+            snprintf(path, sizeof(path), "/permtest/%s-%c", classes[c].name, bits[b]);
+            bool read_ok = may_open(path, O_RDONLY), write_ok = may_open(path, O_WRONLY), exec_ok = may_exec(path);
+            if (read_ok != (b == 0) || write_ok != (b == 1) || exec_ok != (b == 2)) {
+                printf("FAIL: permission %s r=%d w=%d x=%d\n", path, read_ok, write_ok, exec_ok);
+                return 95;
+            }
+            checked += 3;
+        }
+    }
+    if (!may_open("/permtest/supplementary", O_RDONLY) || may_open("/permtest/supplementary", O_WRONLY)) { return 96; }
+    if (setresuid(UOS_ID_KEEP, 0, UOS_ID_KEEP) || geteuid() || setresgid(UOS_ID_KEEP, 0, UOS_ID_KEEP) ||
+        setgroups(0, NULL)) {
+        return 97;
+    }
+    /* Root again; OurOS checks root against the owner bits, without a bypass. */
+    if (!may_open("/permtest/owner-r", O_RDONLY)) { return 98; }
+    if (setresgid(2000, 2000, 2000) || setresuid(1000, 1000, 1000)) { return 99; }
+    gid_t root_group[1] = {0};
+    if (setresuid(UOS_ID_KEEP, 0, UOS_ID_KEEP) != -1 || setuid(0) != -1 || setgroups(1, root_group) != -1 ||
+        getresuid(&r, &e, &s) || r != 1000 || e != 1000 || s != 1000 || may_open("/permtest/owner-w", O_RDONLY)) {
+        return 100;
+    }
+    printf(
+        "PASS: credentials: %u permission checks across owner, group and other; supplementary group; temporary "
+        "drop undone through the saved ID; full drop final.\n",
+        checked);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 4 && !strcmp(argv[1], "cloexec")) {
@@ -456,6 +540,7 @@ int main(int argc, char **argv)
     if (argc == 2) {
         if (!strcmp(argv[1], "threads")) { return thread_libc(); }
         if (!strcmp(argv[1], "signals")) { return signal_checks(); }
+        if (!strcmp(argv[1], "creds")) { return credential_checks(); }
         if (!strcmp(argv[1], "tty")) { return tty_checks(); }
         if (!strcmp(argv[1], "suspend")) { return suspend_checks(); }
         if (!strcmp(argv[1], "owner")) { return extent_owner(true); }

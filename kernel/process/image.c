@@ -262,6 +262,12 @@ static bool proc_load_at(
     bool directory;
     enum fs_result r = vfs_resolve_in(process_root(p), cwd, path, absolute, &directory, true);
     if (r == FS_OK && directory) { r = FS_IS_DIR; }
+    /* Spawn needs the execute bit for the caller's class, as exec does
+     * (task 549). Root keeps its existing access. */
+    unsigned uid, gid;
+    struct fs_metadata mode;
+    fs_get_identity(&uid, &gid);
+    if (r == FS_OK && uid && vfs_metadata(absolute, &mode) == FS_OK && !fs_mode_allows(&mode, 0100)) { r = FS_ACCESS; }
     if (r == FS_OK) { r = kfile_open(UINT64_MAX - 1, "/", absolute, KFILE_READ, &h); }
     if (r == FS_OK) { r = vfs_file_size(absolute, &bytes); }
     if (r == FS_OK && bytes > APP_ELF_MAX_BYTES + APP_ELF_SIGNATURE_BYTES) { r = FS_FILE_TOO_LARGE; }
@@ -605,6 +611,16 @@ int64_t proc_spawn(struct process *p, const struct exception_frame *f)
     struct app_args args;
     proc_user_copy(p, address, &args, sizeof(args), false);
     if (!app_args_valid(&args)) { return UOS_ERROR; }
+    if (proc_address_space(p)->uid) {
+        /* Report a missing execute bit as EACCES, as exec does (task 549). */
+        char canonical[RAMFS_PATH_MAX];
+        bool directory;
+        struct fs_metadata mode;
+        if (vfs_resolve_in(process_root(p), p->cwd, args.bytes, canonical, &directory, true) == FS_OK && !directory &&
+            vfs_metadata(canonical, &mode) == FS_OK && !fs_mode_allows(&mode, 0100)) {
+            return UOS_EACCES;
+        }
+    }
     struct uos_stdio io = {0};
     char output[RAMFS_PATH_MAX];
     if (redirected) {
