@@ -120,6 +120,10 @@ def main():
         disk = build_image(options.image.resolve(), directory, options.host_compiler.resolve())
         passes, cache = measure(options.kernel.resolve(), disk, options.memory)
     print(json.dumps(passes), *cache, sep="\n")
+    metric = DIAG["record_metric"]  # task 621
+    metric("page_cache.read_cold_kib_s", passes["read-cold"]["kib_s"], "KiB/s", "higher")
+    metric("page_cache.read_warm_kib_s", passes["read-warm"]["kib_s"], "KiB/s", "higher")
+    metric("page_cache.warm_over_cold", passes["read-cold"]["us"] / passes["read-warm"]["us"], "x", "higher")
     if options.record:
         output = ROOT / "build/page-cache"
         output.mkdir(parents=True, exist_ok=True)

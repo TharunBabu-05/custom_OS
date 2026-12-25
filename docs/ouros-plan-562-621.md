@@ -197,9 +197,21 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 5 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 6 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **621 (2026-12-25): done; verified locally, CI pending.** Tests record
+  results with `record_metric()` into `OUROS_METRICS_FILE`. The CI
+  `performance-history` job compares them with the median of the last 10
+  commits, kept in the Actions cache and written by `main` only, and prints
+  the before and after numbers. A gated result more than 5 % worse fails
+  the run. Raw QEMU times on shared runners vary more than that: the THP
+  speedup alone ranged from 8× to 12× here. So the gate uses
+  `perf-benchmarks-qemu.py` under `-icount`, where two runs agree within
+  0.1 %: boot to monitor-ready, the PERF suite, and a 64 MiB fill with THP on
+  and off. Real-time results from five suites are tracked and reported.
+  `perf-history.py` was checked on a synthetic 13.5 % regression, which it
+  failed with the numbers.
 - **619 (2026-12-25): done; the soak scripts verified locally, the weekly
   workflow pending its first run.** `soak-smp-qemu.py` gains `--cpus 4|8`,
   a least-squares free-page trend (at most -32 pages/hour) beside the

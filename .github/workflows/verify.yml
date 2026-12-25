@@ -279,6 +279,8 @@ jobs:
           $components = Get-Content -Raw $manifest | ConvertFrom-Json
           "OUROS_FIXTURE_SHA256=$($components.sha256.'build/ci-fixture/disk.img')" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           "OUROS_QEMU_EVIDENCE=$(Join-Path $PWD 'build/ci-qemu-evidence')" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          # Performance results for scripts/perf-history.py (task 621).
+          "OUROS_METRICS_FILE=$(Join-Path $PWD 'build/ci-metrics/${{ matrix.group }}.jsonl')" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           Copy-Item -LiteralPath build/ci-fixture/disk.img -Destination build/ci-fixture/work.img
       - name: Inject one independent group failure
         if: inputs.fail_group == matrix.group
@@ -349,6 +351,9 @@ jobs:
           python scripts/test-limits-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-init-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Deterministic -icount results for the regression gate (task 621).
+          python scripts/perf-benchmarks-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/soak-smp-qemu.py $image --minutes 10
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -680,6 +685,7 @@ jobs:
           name: windows-qemu-${{ matrix.group }}
           path: |
             build/ci-checks/*.log
+            build/ci-metrics/*.jsonl
             build/ci-qemu-evidence/
             build/ci-timing/**/*.json
             build/ci-timing/**/*.log
@@ -984,6 +990,44 @@ jobs:
             build/sdk-contract/matrix.json
           if-no-files-found: ignore
           overwrite: true
+
+  performance-history:
+    # Task 621: compare this commit's QEMU results with the median of the last
+    # 10 commits. The history lives in the Actions cache; only main writes it.
+    needs: windows-qemu
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: windows-qemu-*
+          path: build/qemu-groups
+      - name: Restore the performance history
+        uses: actions/cache/restore@v4
+        with:
+          path: build/perf-history
+          key: perf-history-${{ github.run_id }}
+          restore-keys: perf-history-
+      - name: Compare with the last 10 commits
+        run: |
+          set +e
+          mkdir -p build/perf-history
+          python scripts/perf-history.py check --metrics build/qemu-groups \
+            --history build/perf-history/history.jsonl --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID" |
+            tee build/perf-history/report.txt
+          status=${PIPESTATUS[0]}
+          { echo '```'; cat build/perf-history/report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+      - name: Save the performance history
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: build/perf-history
+          key: perf-history-${{ github.run_id }}
 
   release-summary:
     needs: [documentation-evidence, linux-native, windows-fixtures, windows-qemu, traces-performance-reproducibility, clang-sanitizers, release-target]

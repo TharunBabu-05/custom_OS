@@ -100,6 +100,7 @@ def main():
                          f"({fields['max_source']}). See {BUDGET.relative_to(ROOT)}.")
     if over > budget["max_over_10ms"]:
         raise SystemExit(f"{over} warm exceptions blocked for 10 ms or more; the budget allows {budget['max_over_10ms']}.")
+    DIAG["record_metric"]("kernel.latency_max_us", max_us, "us", "lower")  # task 621
     print(f"PASS: warm kernel blocks at most {max_us} us across {samples} exceptions "
           f"(budget {budget['max_us']} us, {over} at or over 10 ms).")
 

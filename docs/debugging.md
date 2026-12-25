@@ -243,6 +243,28 @@ get 16 KiB stacks and EL1 tasks 32 KiB. The reserved region is mapped
 write-back, because fake frames hold lock words and atomics. Normal and Pi
 builds are byte-identical with and without this code.
 
+## Performance history
+
+CI keeps a history of performance results per commit (task 621). Tests call
+`record_metric(name, value, unit, better, gate)` from
+`scripts/test-qemu-diagnostics.py`; with `OUROS_METRICS_FILE` set (each
+`windows-qemu` group sets it), each call appends one JSON line. The
+`performance-history` job collects them from every group, restores the
+history from the Actions cache, and runs `scripts/perf-history.py check`.
+That compares each result with its median over the last 10 commits,
+prints the before and after numbers, appends this commit, and saves the
+history (pushes to `main` only).
+
+A gated metric that is more than 5 % worse fails the run. Raw QEMU times
+on a shared runner vary by more than that, so gated results come from
+`scripts/perf-benchmarks-qemu.py`, which runs under `-icount` (guest time
+counts instructions). Two runs agree within 0.1 %: boot to
+monitor-ready from the kernel's own timeline, the default `PERF.ELF`
+suite (page faults, memcpy, pipe, fork) and a 64 MiB fill with THP on and
+off. The THP, page-cache, swap, timer-wakeup and kernel-latency suites
+record their real-time results as tracked metrics, which are reported but
+never fail a run.
+
 ## Data race detector
 
 `scripts/build.ps1 -Target handoff-test -DataRaces` builds a `-DebugMemory`

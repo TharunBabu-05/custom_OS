@@ -50,10 +50,12 @@ def run(kernel, image):
                 "-m", "512", "-display", "none", "-monitor", "none", "-net", "none", "-serial", "stdio", "-kernel",
                 str(kernel), "-append", "ouros.startup=monitor", "-drive", f"file={disk},if=none,format=raw,id=m",
                 "-device", "qemu-xhci,id=xhci,p3=0", "-device", "usb-storage,bus=xhci.0,drive=m"]
+        booted = time.monotonic()
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
             guest = Console(process)
             try:
                 guest.wait("Kernel monitor ready")
+                boot_ms = (time.monotonic() - booted) * 1000
                 time.sleep(0.3)
                 guest.check("storageinit", "/boot: FAT32")
                 guest.check("irqinit", "GICv2 initialization")
@@ -81,6 +83,11 @@ def run(kernel, image):
     collapses = collapsed["collapses"] - on["collapses"]
     assert collapses >= COLLAPSE_MIB // 2 - 1, (on, collapsed)
     assert large_us * SPEEDUP_FLOOR <= small_us, (large_us, small_us)
+    metric = DIAG["record_metric"]  # task 621
+    metric("thp.fill_blocks_us", large_us, "us", "lower")
+    metric("thp.fill_pages_us", small_us, "us", "lower")
+    metric("thp.fill_speedup", small_us / large_us, "x", "higher")
+    metric("boot.monitor_ready_ms", boot_ms, "ms", "lower")
     assert "PASS: page owners checked=" in audit and " mismatched=0" in audit, audit
     print(f"PASS: {FILL_MIB} MiB fill used {blocks} transparent 2 MiB blocks and split each one on a 1 MiB munmap; "
           f"fill took {large_us} us with blocks against {small_us} us with 4 KiB pages; the idle pass collapsed "

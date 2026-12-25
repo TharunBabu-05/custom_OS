@@ -17,6 +17,21 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 QEMU = ROOT / ".dist/qemu/qemu-system-aarch64.exe"
+
+
+def record_metric(name, value, unit, better, gate=False):
+    """Append one result to $OUROS_METRICS_FILE for scripts/perf-history.py (task 621).
+
+    better is "lower" or "higher". gate marks a metric whose value does not
+    depend on runner speed (a ratio measured in one run): only those fail a
+    run that regresses; raw times are tracked and reported."""
+    path = os.environ.get("OUROS_METRICS_FILE")
+    if not path or better not in ("lower", "higher"):
+        return
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as out:
+        out.write(json.dumps({"name": name, "value": float(value), "unit": unit, "better": better,
+                              "gate": bool(gate)}) + "\n")
 GDB = next((ROOT / ".dist").glob("arm-gnu-toolchain-*/bin/aarch64-none-elf-gdb.exe"))
 
 

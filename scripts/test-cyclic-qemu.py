@@ -55,6 +55,8 @@ def run(kernel, image, measure_only):
     budget = json.loads(BUDGET.read_text(encoding="utf-8"))
     assert measured["p99"] <= budget["p99_us"], (measured, budget)
     assert measured["max"] <= budget["max_us"], (measured, budget)
+    for key in ("p50", "p99", "max"):  # task 621
+        DIAG["record_metric"](f"timer.wakeup_{key}_us", measured[key], "us", "lower")
     print(f"PASS: under CPU and memory load, 1 ms sleeps woke p50={measured['p50']} us p99={measured['p99']} us "
           f"max={measured['max']} us late (budget p99 {budget['p99_us']} us, max {budget['max_us']} us).", flush=True)
 

@@ -78,6 +78,7 @@ def run(kernel, image, mib):
     assert "FAIL" not in ended, ended
     assert swap["errors"] == 0 and swap["disk_out"] >= (mib - 256) * 256 and swap["disk_in"] > 0, swap
     assert swap["runs"] > 0 and after["disk_used"] == 0 and after["disk_areas"] == 0, (swap, after)
+    DIAG["record_metric"]("swap.working_set_s", elapsed, "s", "lower")  # task 621
     print(f"PASS: a 256 MiB guest ran a {mib} MiB anonymous working set in {elapsed:.0f} s with every page "
           f"verified: {swap['disk_out']} pages swapped out ({swap['runs']} batched writes) and {swap['disk_in']} "
           "read back through AES-GCM checks, no swap error; swapoff returned every page and removed the files.",
