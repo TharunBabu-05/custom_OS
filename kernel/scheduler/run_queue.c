@@ -48,6 +48,23 @@ void run_queue_push_policy(
         }
         if (cpu != preferred) { ++q->balanced; }
     }
+    /* Wakeup placement (task 544): a task whose CPU already has queued work
+     * goes to the nearest allowed CPU with an empty queue, if there is one. */
+    if (q->wake_to_idle && !deadline && q->cpu[cpu].count) {
+        unsigned nearest = RUN_QUEUE_CPUS;
+        for (unsigned distance = 1; distance < RUN_QUEUE_CPUS && nearest == RUN_QUEUE_CPUS; ++distance) {
+            unsigned below = cpu >= distance ? cpu - distance : RUN_QUEUE_CPUS, above = cpu + distance;
+            if (below < RUN_QUEUE_CPUS && (available & (1u << below)) && !q->cpu[below].count) {
+                nearest = below;
+            } else if (above < RUN_QUEUE_CPUS && (available & (1u << above)) && !q->cpu[above].count) {
+                nearest = above;
+            }
+        }
+        if (nearest != RUN_QUEUE_CPUS) {
+            cpu = nearest;
+            ++q->wake_idle;
+        }
+    }
     *link = (struct run_link){
         .slot = slot,
         .cpu = cpu,

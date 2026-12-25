@@ -1516,7 +1516,7 @@ static void refresh_with_worker_park(unsigned worker_mask)
 void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
 {
     const unsigned online = (worker_mask << 1) | 1;
-    proc_runnable = (struct run_queue){.online = online};
+    proc_runnable = (struct run_queue){.online = online, .wake_to_idle = true};
     for (unsigned i = 0, limit = proc_scheduled_slots(); i < limit; ++i) {
         struct process *p = proc_task_at(proc_scheduled_slot(i));
         if (proc_live(p) && p->status == READY && !p->suspended_at) { proc_enqueue_ready(p); }
@@ -1782,7 +1782,7 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
             run_queue_remove(&proc_runnable, link);
         }
     }
-    unsigned balances = proc_runnable.balanced;
+    unsigned balances = proc_runnable.balanced, wake_idle = proc_runnable.wake_idle;
     proc_runnable = (struct run_queue){0};
     proc_clear_proc_inventory();
     console_write("Multicore EL0 workers=");
@@ -1830,6 +1830,8 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
     console_u64(worker_only);
     console_write(" weighted_moves=");
     console_u64(balances);
+    console_write(" wake_idle=");
+    console_u64(wake_idle);
     console_write(" dispatches=");
     for (unsigned cpu = 0; cpu < RUN_QUEUE_CPUS; ++cpu) {
         console_u64(lane_dispatches[cpu]);

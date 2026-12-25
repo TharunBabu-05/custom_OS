@@ -439,6 +439,18 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   5,262 us. Still open: stopping the tick with a single runnable thread,
   and idling shells and network sessions (they still poll devices from the
   tick).
+- **544 (2026-12-25): placement and FP migration implemented; verification
+  pending in CI.** Run queues were already balanced by sampled load
+  (`run_queue_sample`, pressure, stealing). A waking task whose CPU already
+  has queued work now goes to the nearest allowed CPU with an empty queue
+  (`wake_idle` in the multicore summary). Pinned and deadline tasks stay put.
+  The open FP migration check now runs: with three or more CPUs online,
+  FPCHK switches its own affinity between two other CPUs before each of its
+  48 yields while V0-V31 and FPCR hold its pattern. It must end on another
+  CPU with the pattern intact. `scripts/test-balance-qemu.py`: eight FPCHK
+  processes on four CPUs all passed and all migrated. Still open: the
+  90 %-busy and 2 ms interactive p99 measurement with eight CPU-bound and
+  eight interactive processes.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

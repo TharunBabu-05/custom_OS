@@ -143,6 +143,21 @@ static void exhaustive_affinity(void)
     puts("PASS: all 65536 four-task affinity combinations match maximum dispatch cardinality.");
 }
 
+/* Task 544: with wake_to_idle, a task whose preferred CPU has queued work
+ * goes to the nearest allowed CPU with an empty queue. */
+static void wake_to_idle(void)
+{
+    struct run_queue q = {.online = 0xf, .wake_to_idle = true};
+    struct run_link links[6] = {0};
+    for (unsigned i = 0; i < 4; ++i) { run_queue_push(&q, &links[i], i, 1); }
+    assert(links[0].cpu == 1 && links[1].cpu == 0 && links[2].cpu == 2 && links[3].cpu == 3 && q.wake_idle == 3);
+    run_queue_push_policy(&q, &links[4], 4, 1, 0x2, 0, false, 0);
+    assert(links[4].cpu == 1 && q.wake_idle == 3);
+    run_queue_push_policy(&q, &links[5], 5, 2, 0xf, 0, false, 500);
+    assert(links[5].cpu == 2 && q.wake_idle == 3);
+    puts("PASS: a waking task goes to the nearest empty allowed CPU; pinned and deadline tasks stay put.");
+}
+
 /* Task 542: a lane runs its deadline task first, then the highest real-time
  * priority, then the lowest virtual runtime (first pushed among equals). */
 static void fair_and_realtime(void)
@@ -176,6 +191,7 @@ int main(void)
     }
     assert(!q.ready && !run_queue_select(&q, picks, &stolen) && !stolen);
     fair_and_realtime();
+    wake_to_idle();
 
     q = (struct run_queue){.online = 0xd};
     run_queue_push(&q, &links[31], 31, 3);

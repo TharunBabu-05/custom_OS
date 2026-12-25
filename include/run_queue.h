@@ -11,8 +11,8 @@ struct run_link {
     bool queued, inherited;
 };
 struct run_queue {
-    unsigned online, ready, inherited, balanced;
-    bool weighted;
+    unsigned online, ready, inherited, balanced, wake_idle;
+    bool weighted, wake_to_idle;
     struct {
         struct run_link *head, *tail;
         unsigned count, weight, load;
