@@ -6,6 +6,12 @@
 #define AF (1ULL << 10)
 #define PXN (1ULL << 53)
 #define UXN (1ULL << 54)
+#define GP (1ULL << 50)
+/* BTI (task 564): with FEAT_BTI, indirect branches into a guarded page must
+ * land on a landing pad. The boot guards kernel text when the CPU has BTI
+ * and the kernel was built with them. */
+static bool guarded_text;
+void mmu_guard_text(bool guarded) { guarded_text = guarded; }
 static bool aligned(uint64_t n) { return !(n & (PAGE_SIZE - 1)); }
 static bool span(uint64_t base, uint64_t bytes) { return bytes && base < MMU_VA_LIMIT && bytes <= MMU_VA_LIMIT - base; }
 static uint64_t up(uint64_t n) { return (n + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1); }
@@ -13,8 +19,10 @@ static uint64_t attributes(enum mmu_kind k)
 {
     if (k == MMU_DEVICE) { return AF | PXN | UXN | (2ULL << 8); }
     if (k == MMU_WB) { return AF | PXN | UXN | (3ULL << 8) | (2ULL << 2); }
-    if (k == MMU_RX_WB) { return AF | UXN | (3ULL << 8) | (2ULL << 2) | (1ULL << 7); }
-    return AF | UXN | (3ULL << 8) | (1ULL << 2) | (k == MMU_RW ? PXN : 1ULL << 7) | (k == MMU_RO ? PXN : 0);
+    uint64_t gp = guarded_text ? GP : 0;
+    if (k == MMU_RX_WB) { return AF | UXN | (3ULL << 8) | (2ULL << 2) | (1ULL << 7) | gp; }
+    return AF | UXN | (3ULL << 8) | (1ULL << 2) | (k == MMU_RW ? PXN : 1ULL << 7) | (k == MMU_RO ? PXN : 0) |
+        (k == MMU_RX ? gp : 0);
 }
 static bool normal(enum mmu_kind k)
 { return k == MMU_RW || k == MMU_RO || k == MMU_RX || k == MMU_WB || k == MMU_RX_WB; }
@@ -296,6 +304,13 @@ bool mmu_cpu_config(uint64_t mmfr0, uint64_t end, uint64_t *tcr)
 }
 bool mmu_fault_matches(const struct mmu_fault_expect *e, uint64_t esr, uintptr_t pc, uintptr_t far)
 {
+    /* Branch-target (0x0d) and PAC-failure (0x1c) probes match the class and
+     * pc; any_pc accepts an instruction abort at a forged address. */
+    if (e && e->armed && e->ec && e->resume && !(e->resume & 3)) {
+        unsigned ec = (unsigned)(esr >> 26) & 63;
+        if (e->any_pc) { return ec == e->ec && pc == far; }
+        return ec == e->ec && pc == e->pc;
+    }
     if (!e || !e->armed || !e->resume || e->pc != pc || e->address != far || (e->resume & 3) || (esr & (1ULL << 10))) {
         return false;
     }

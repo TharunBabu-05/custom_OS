@@ -51,7 +51,11 @@ struct mmu_translation {
 struct mmu_fault_expect {
     bool armed, write, execute, translation;
     uintptr_t pc, address, resume;
+    unsigned ec; /* Nonzero: match this exception class instead (task 564). */
+    bool any_pc;
 };
+/* Set the GP bit on executable kernel pages built after this (task 564). */
+void mmu_guard_text(bool guarded);
 /* Pure bounded identity-map policy and descriptor construction, host-testable.
  * A failed plan preserves output; failed table builds are marked not ready.
  * Tables are built before activation and remain immutable afterward. */

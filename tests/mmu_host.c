@@ -344,6 +344,31 @@ static void cache_pools(void)
     puts("PASS: write-back kernel text stays EL1 RO/X with non-cacheable constants, tables and DMA.");
     puts("PASS: EL0 backing has a WB, inner-shareable, EL1 RW/XN alias isolated from DMA and scanout.");
 }
+/* Task 564: guarded text carries GP (bit 50) on executable kinds only, and
+ * branch-target and PAC probes match on the exception class. */
+static void branch_protection(void)
+{
+    assert(!(mmu_page_descriptor(0x48000, MMU_RX) & (1ULL << 50)));
+    mmu_guard_text(true);
+    assert(mmu_page_descriptor(0x48000, MMU_RX) & (1ULL << 50));
+    assert(mmu_page_descriptor(0x48000, MMU_RX_WB) & (1ULL << 50));
+    assert(!(mmu_page_descriptor(0x48000, MMU_RW) & (1ULL << 50)));
+    assert(!(mmu_page_descriptor(0x48000, MMU_RO) & (1ULL << 50)));
+    assert(!(mmu_page_descriptor(0x48000, MMU_DEVICE) & (1ULL << 50)));
+    mmu_guard_text(false);
+    assert(!(mmu_page_descriptor(0x48000, MMU_RX) & (1ULL << 50)));
+    struct mmu_fault_expect bti = {.armed = true, .pc = 0x40001000, .resume = 0x40002000, .ec = 0x0d};
+    assert(mmu_fault_matches(&bti, 0x0dULL << 26 | 0x22, 0x40001000, 0));
+    assert(!mmu_fault_matches(&bti, 0x0dULL << 26, 0x40001004, 0));
+    assert(!mmu_fault_matches(&bti, 0x1cULL << 26, 0x40001000, 0));
+    struct mmu_fault_expect forged = {.armed = true, .resume = 0x40002000, .ec = 0x21, .any_pc = true};
+    assert(mmu_fault_matches(&forged, 0x21ULL << 26 | 0x4, 0x0020000040001234ULL, 0x0020000040001234ULL));
+    assert(!mmu_fault_matches(&forged, 0x21ULL << 26 | 0x4, 0x40001234, 0x40001238));
+    bti.armed = false;
+    assert(!mmu_fault_matches(&bti, 0x0dULL << 26, 0x40001000, 0));
+    puts("PASS: guarded kernel text and branch-target and PAC probe matching.");
+}
+
 int main(void)
 {
     /* The SMP alias uses the same EL1-only Normal-NC RO/XN leaf as the boot plan. */
@@ -364,6 +389,7 @@ int main(void)
     task_guards();
     dma_scratch();
     cache_pools();
+    branch_protection();
     assert(VirtualFree(allocation, 0, MEM_RELEASE));
     return 0;
 }

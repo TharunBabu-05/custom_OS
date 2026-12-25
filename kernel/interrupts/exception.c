@@ -96,6 +96,7 @@ static void dispatch(struct exception_frame *f)
         uintptr_t resume = mmu_handle_probe_abort(f->esr, f->elr, f->far);
         if (resume) {
             f->elr = resume;
+            f->spsr &= ~(3ULL << 10); /* A contained branch-target fault leaves PSTATE.BTYPE set. */
             dispatching = false;
             return;
         }

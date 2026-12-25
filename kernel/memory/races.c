@@ -21,6 +21,7 @@
 #include "hardening.h"
 #ifdef OUROS_KCSAN
 #include "console.h"
+#include "pac.h"
 #include <stdint.h>
 #include <string.h>
 
@@ -166,9 +167,10 @@ static void report(const struct watchpoint *w, uintptr_t address, size_t size, u
     uintptr_t fp = (uintptr_t)__builtin_frame_address(0);
     for (unsigned depth = 0; depth < 12 && fp && !(fp & 15); ++depth) {
         const uintptr_t *record = (const uintptr_t *)fp;
-        if (depth >= 2 && record[1] > (uintptr_t)__text_start) {
+        uintptr_t lr = pac_strip(record[1]);
+        if (depth >= 2 && lr > (uintptr_t)__text_start) {
             console_write(" pc=");
-            console_hex(record[1] - 4);
+            console_hex(lr - 4);
         }
         if (record[0] <= fp || record[0] - fp > 0x10000) { break; }
         fp = record[0];

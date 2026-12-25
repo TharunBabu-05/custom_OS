@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "599683326c804312752a586cd05b24cc4842d4960c48478bff2ea1167d569b9a",
+      "source_sha256": "44a047a6a12aa3ac875ee71368e1e0ee7d2b888a9c837fc39f59a4b3073b6b62",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -297,7 +297,7 @@
     },
     "OurHV, isolation and virtual devices": {
       "maturity": "partial",
-      "source_sha256": "fe05f7976d7b6c3b9fceb85220a6400b8181d2e494677782ca668f71701ee3a6",
+      "source_sha256": "a530bf3a0821fa1b8d86a6990e66e629c79c503de0d75afce164a1c1747b271d",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

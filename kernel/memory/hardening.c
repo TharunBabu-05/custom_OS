@@ -8,6 +8,7 @@
 #include "rng200.h"
 #include "smp.h"
 #include "smp_lock.h"
+#include "pac.h"
 #include <string.h>
 
 uint64_t __stack_chk_guard;
@@ -313,7 +314,7 @@ static void capture(uint32_t *out, unsigned skip)
     unsigned n = 0;
     for (unsigned depth = 0; depth < 24 && n < TRACE && fp && !(fp & 15) && covered(fp); ++depth) {
         const uintptr_t *record = (const uintptr_t *)fp;
-        uintptr_t next = record[0], lr = record[1];
+        uintptr_t next = record[0], lr = pac_strip(record[1]);
         if (depth >= skip && lr > (uintptr_t)__text_start) { out[n++] = (uint32_t)(lr - (uintptr_t)__text_start) + 1; }
         if (next <= fp) { break; }
         fp = next;
