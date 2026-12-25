@@ -745,6 +745,33 @@ static bool timer_bench(const char *text)
     return true;
 }
 
+/* perf churn: map, touch and unmap 4 MiB of anonymous memory until
+ * cancelled; the memory load for "perf timer COUNT load" (task 546). */
+static bool churn(void)
+{
+    enum { CHURN_BYTES = 4u << 20 };
+    for (unsigned round = 0;; ++round) {
+        int64_t base = uos_mmap(NULL, CHURN_BYTES, UOS_READ | UOS_WRITE, UOS_MAP_PRIVATE | UOS_MAP_ANON, 0, 0);
+        if (base < 0) { return false; }
+        volatile unsigned char *data = (void *)(uintptr_t)base;
+        for (size_t at = 0; at < CHURN_BYTES; at += PAGE) { data[at] = (unsigned char)round; }
+        if (uos_munmap((void *)(uintptr_t)base, CHURN_BYTES)) { return false; }
+    }
+}
+
+/* Cyclictest-style run (task 546): the timer measurement while a CPU
+ * spinner and a memory churner run beside it. */
+static bool timer_under_load(const char *count)
+{
+    struct app_args spin, memory;
+    if (!app_args_parse("/boot/SPIN.ELF", &spin) || !app_args_parse("/boot/PERF.ELF churn", &memory)) { return false; }
+    int64_t cpu = uos_spawn_ex(&spin, 120, 0, 0), mem = uos_spawn_ex(&memory, 120, 0, 0);
+    bool ok = cpu > 0 && mem > 0 && !uos_sleep_ms(200) && timer_bench(count);
+    if (cpu > 0) { ok = !uos_child_cancel((uint64_t)cpu) && uos_wait((uint64_t)cpu) == 130 && ok; }
+    if (mem > 0) { ok = !uos_child_cancel((uint64_t)mem) && uos_wait((uint64_t)mem) == 130 && ok; }
+    return ok;
+}
+
 static bool mixed_load(const char *address, const char *port)
 {
     int ready[2], stop[2];
@@ -997,6 +1024,11 @@ int app_main(void)
     } else if (argc == 3 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "timer") &&
                uos_arg(2, first, sizeof(first)) > 0) {
         ok = timer_bench(first);
+    } else if (argc == 4 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "timer") &&
+               uos_arg(2, first, sizeof(first)) > 0 && uos_arg(3, third, sizeof(third)) > 0 && !strcmp(third, "load")) {
+        ok = timer_under_load(first);
+    } else if (argc == 2 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "churn")) {
+        ok = churn();
     } else if (argc == 2 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "io-drain")) {
         ok = io_drain();
     } else if (argc == 2 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "io-pin-quota")) {

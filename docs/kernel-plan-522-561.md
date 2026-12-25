@@ -463,6 +463,18 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   IPI replies, no page stranded; six FPCHK processes passed on the two
   remaining workers. Still open: offlining a CPU in the middle of a
   multicore EL0 session.
+- **546 (2026-12-25): implemented; verification pending in CI.** `PERF.ELF
+  timer COUNT load` is a cyclictest-style run. It starts a CPU spinner and a
+  memory churner, then measures how late 1 ms sleeps wake.
+  `scripts/test-cyclic-qemu.py` checks p99 and maximum against
+  [`timer-latency-budget.json`](timer-latency-budget.json): measured p99 2.96
+  ms and max 12.1 ms on TCG; budgets 10 and 40 ms, which may only go down.
+  PI mutexes now pass real-time priority to the owner transitively, and
+  handoff prefers the highest real-time waiter. In the seeded `SCHEDCHK.ELF
+  pi` test, an RT 20 waiter blocked behind a fair holder waited 21.8 ms (the
+  holder's 20 ms of work) while an RT 10 thread spun for 300 ms. Still open:
+  file and network load in the latency run, and inheritance through
+  in-kernel locks other than PI mutexes.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,

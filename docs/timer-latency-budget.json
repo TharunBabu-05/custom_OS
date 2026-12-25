@@ -1,0 +1,6 @@
+{
+  "description": "Wakeup latency of 1 ms sleeps under CPU and memory load (PERF.ELF timer 1000 load, scripts/test-cyclic-qemu.py, task 546). Microseconds past the requested wakeup on QEMU TCG with one Cortex-A76. Budgets may only go down.",
+  "measured_2026_12_25": {"p50_us": 1063, "p99_us": 2961, "max_us": 12110},
+  "p99_us": 10000,
+  "max_us": 40000
+}
