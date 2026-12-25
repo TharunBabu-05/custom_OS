@@ -593,8 +593,9 @@ static void watermarks(void)
     reclaim.lowest_free = general_free;
 }
 
-/* Reclaim tracepoints (task 560). Host tests link no flight recorder. */
-#if !__STDC_HOSTED__
+/* Reclaim tracepoints (task 560). Host tests and the RV64 and x86-64
+ * runtimes link no flight recorder. */
+#if defined(__aarch64__) && !__STDC_HOSTED__
 static uint64_t trace_now(void) { return timer_ticks(); }
 static void trace_reclaim(unsigned kind, uint64_t begin, uint64_t pages)
 {

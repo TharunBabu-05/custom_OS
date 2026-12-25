@@ -1761,6 +1761,8 @@ static void cpu_cycle(unsigned slot, unsigned count)
     console_u64(online_count);
     console_write(" peer_ipi_replies=");
     console_u64(pings);
+    console_write(" cycles_since_boot=");
+    console_u64(cpu_cycles);
     console_write(" free_pages_before=");
     console_u64(free_before);
     console_write(" after=");
