@@ -4,8 +4,8 @@
 #include <stdint.h>
 static inline unsigned long cpu_el(void)
 {
-#if defined(__riscv)
-    return 1; /* This kernel runs in supervisor mode. */
+#if defined(__riscv) || defined(OUROS_ARCH_X86_64)
+    return 1; /* supervisor mode (RV64) or ring 0 (x86-64): the kernel level */
 #elif defined(OUROS_ARCH_STUB)
     return 1;
 #else
@@ -18,6 +18,8 @@ static inline void cpu_halt(void)
 {
 #if defined(OUROS_ARCH_STUB)
     for (;;) {}
+#elif defined(OUROS_ARCH_X86_64)
+    for (;;) { __asm__ volatile("hlt"); }
 #else
     for (;;) { __asm__ volatile("wfi"); } /* AArch64 and RV64 */
 #endif

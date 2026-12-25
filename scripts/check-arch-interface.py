@@ -10,7 +10,11 @@ kernel/scheduler and the in-kernel tests in kernel/ktest. This check
    the AArch64 layer defines is still unresolved, so every architecture call
    is one that arch.h lists;
 3. checks that the stub defines exactly the operations arch.h lists and
-   that the AArch64 layer defines all of them.
+   that the AArch64 layer defines all of them;
+4. compiles the core for RV64 and x86-64 with their real inline interfaces
+   (include/arch_riscv64.h and include/arch_x86_64.h, tasks 557 and 558)
+   and links each with the out-of-line stub, so the shared core builds for
+   all three ISAs behind OUROS_ARCH_RISCV64 and OUROS_ARCH_X86_64.
 
 The AArch64 layer is every kernel source under arch/aarch64 that
 scripts/kernel-sources.psd1 lists, the boot entries, the board files and
@@ -34,6 +38,12 @@ ARCH_ENTRIES = ["arch/aarch64/boot/start.S", "arch/aarch64/boot/firmware.S"]
 ARCH_DRIVERS = ["drivers/timer/arch_timer.c", "drivers/uart/pl011.c", "drivers/irq/gic.c", "drivers/irq/gic_dt.c",
                 "drivers/irq/bcm2836_irq.c"]
 CONFIGS = {"qemu": [], "pi5": ["-DOUROS_PI5=1"]}
+PORTS = {
+    "rv64": (["--target=riscv64-unknown-elf", "-march=rv64imac", "-mabi=lp64", "-mcmodel=medany",
+              "-DOUROS_ARCH_RISCV64"], "elf64lriscv"),
+    "x86_64": (["--target=x86_64-unknown-none-elf", "-mcmodel=large", "-mno-sse", "-mno-red-zone",
+                "-DOUROS_ARCH_X86_64"], "elf_x86_64"),
+}
 COMMON = ["-std=c11", "-O1", "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-stack-protector", "-w",
           "-DOUROS_SELFTESTS", "-DOUROS_KERNEL_EXEC_VERIFY", "-Iinclude"]
 
@@ -162,10 +172,31 @@ def main():
         leaks = sorted(symbols(nm, [str(linked)], True) & arch_defined)
         if leaks:
             sys.exit(f"FAIL: the core ({config}) calls AArch64 code that arch.h does not list: {' '.join(leaks)}")
+    # The same core with the RV64 and x86-64 inline interfaces.
+    for port, (flags, emulation) in PORTS.items():
+        port_flags = [*flags, "-isystem", include, f"-I{work}"]
+        objects = []
+        for source in core:
+            out = work / f"{port}-{source.replace('/', '_')}.o"
+            result = subprocess.run([clang, *port_flags, *COMMON, "-c", source, "-o", str(out)], cwd=ROOT,
+                                    capture_output=True, text=True)
+            if result.returncode:
+                errors = [line for line in result.stderr.split("\n") if "error" in line][:8]
+                sys.exit(f"FAIL: {source} does not build for {port} through include/arch_{port.replace('rv64', 'riscv64')}.h:\n"
+                         + "\n".join(errors))
+            objects.append(str(out))
+        stub_port = work / f"{port}-arch_stub.o"
+        run([clang, *port_flags, *COMMON, "-c", "tests/arch_stub.c", "-o", str(stub_port)], f"{port} stub build")
+        linked = work / f"{port}-core.o"
+        run([lld, "-m", emulation, "-r", "-o", str(linked), *objects, str(stub_port)], f"{port} link of the core")
+        leaks = sorted(symbols(nm, [str(linked)], True) & arch_defined)
+        if leaks:
+            sys.exit(f"FAIL: the {port} core calls AArch64 code that arch.h does not list: {' '.join(leaks)}")
     if not args.keep:
         shutil.rmtree(work, ignore_errors=True)
-    print(f"PASS: {len(core)} core sources build and link against the stub architecture for QEMU and Pi 5; "
-          f"they use {len(names)} listed architecture operations and nothing else from arch/aarch64.")
+    print(f"PASS: {len(core)} core sources build and link against the stub architecture for QEMU and Pi 5, and "
+          f"for RV64 and x86-64 through their arch headers; they use {len(names)} listed architecture operations "
+          "and nothing else from arch/aarch64.")
 
 
 if __name__ == "__main__":

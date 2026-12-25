@@ -95,6 +95,10 @@ struct arch_fault {
  * OUROS_ARCH_STUB selects the stub for the interface check. */
 #if defined(OUROS_ARCH_STUB)
 #include "arch_stub.h"
+#elif defined(OUROS_ARCH_RISCV64)
+#include "arch_riscv64.h" /* shared core on RV64 (task 557) */
+#elif defined(OUROS_ARCH_X86_64)
+#include "arch_x86_64.h" /* shared core on x86-64 (task 558) */
 #else
 #include "arch_aarch64.h"
 #endif

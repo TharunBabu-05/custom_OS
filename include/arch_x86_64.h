@@ -1,0 +1,136 @@
+/* x86-64 implementation of the inline architecture interface (arch.h), for
+ * the shared core on x86-64 (kernel plan task 558, ADR 0007 stage 4). The
+ * frame holds the general registers, vector and error code, the CPU's iret
+ * frame, the fault address (CR2) and the return address a user entry gets:
+ * x86-64 calls take it from the user stack, so the entry path pushes
+ * ret_address before iret. System calls use
+ * the number in rax, arguments in rdi, rsi, rdx, r10, r8, r9 and the result
+ * in rax. Only arch.h includes this header. */
+#ifndef OUROS_ARCH_X86_64_H
+#define OUROS_ARCH_X86_64_H
+
+enum { X86_RFLAGS_IF = 1u << 9, X86_RFLAGS_TF = 1u << 8, X86_USER_CS = 0x23, X86_KERNEL_CS = 0x08 };
+enum { X86_PAGE_FAULT = 14, X86_DEBUG = 1, X86_BREAKPOINT = 3, X86_DEVICE_NOT_AVAILABLE = 7, X86_SYSCALL = 0x80 };
+enum { X86_PF_PRESENT = 1, X86_PF_WRITE = 2, X86_PF_USER = 4, X86_PF_FETCH = 16 };
+
+/* The shared-core frame: the entry stub saves the system call argument
+ * registers first, in argument order, then the rest, then the CPU's iret
+ * frame. */
+struct exception_frame {
+    uint64_t rdi, rsi, rdx, r10, r8, r9;
+    uint64_t rax, rcx, rbx, rbp, r11, r12, r13, r14, r15;
+    uint64_t vector, error;
+    uint64_t rip, cs, rflags, rsp, ss;
+    uint64_t cr2, ret_address;
+};
+
+struct task_context {
+    uint64_t rbx, rbp, r12, r13, r14, r15, sp; /* the core reads sp and entry */
+    uint64_t entry;
+#ifdef OUROS_DEBUG_MEMORY
+    uint64_t guard_address, guard;
+#endif
+};
+
+enum { ARCH_SYSCALL_ARGS = 6, ARCH_FRAME_REGISTERS = 15, ARCH_CORE_ID = 0 };
+#define ARCH_USER_ADDRESS_LIMIT (1ULL << 47) /* canonical lower half */
+#define ARCH_IRQ_MASKED(flags) (((flags) & X86_RFLAGS_IF) == 0)
+
+#define ARCH_SYSCALL_NUMBER(f) ((f)->rax)
+#define ARCH_SYSCALL_ARG(f, n) ((&(f)->rdi)[(n)])
+#define ARCH_SYSCALL_RESULT(f) ((f)->rax)
+/* Function calls pass the fourth argument in rcx, system calls in r10. */
+#define ARCH_CALL_ARG(f, n) (*((n) == 3 ? &(f)->rcx : &(&(f)->rdi)[(n)]))
+
+static inline const uint64_t *arch_syscall_args(const struct exception_frame *f) { return &f->rdi; }
+static inline const uint64_t *arch_frame_registers(const struct exception_frame *f) { return &f->rdi; }
+static inline uint64_t arch_frame_pc(const struct exception_frame *f) { return f->rip; }
+static inline void arch_frame_set_pc(struct exception_frame *f, uint64_t pc) { f->rip = pc; }
+static inline void arch_frame_set_return_address(struct exception_frame *f, uint64_t pc) { f->ret_address = pc; }
+static inline uint64_t arch_frame_status(const struct exception_frame *f) { return f->rflags; }
+static inline void arch_frame_init_user(struct exception_frame *f, uint64_t pc)
+{ *f = (struct exception_frame){.rip = pc, .cs = X86_USER_CS, .ss = X86_USER_CS - 8, .rflags = X86_RFLAGS_IF}; }
+static inline void arch_frame_keep_user_status(struct exception_frame *f, const struct exception_frame *from)
+{
+    f->rflags = (from->rflags & 0xcd5) | X86_RFLAGS_IF; /* arithmetic flags, interrupts on */
+    f->cs = X86_USER_CS;
+    f->ss = X86_USER_CS - 8;
+}
+static inline void arch_frame_restart_syscall(struct exception_frame *f) { f->rip -= 2; } /* int 0x80 / syscall */
+static inline bool arch_frame_to_user(const struct exception_frame *f) { return (f->cs & 3) == 3; }
+static inline void arch_frame_return_to_kernel(struct exception_frame *f, uint64_t pc)
+{
+    f->rip = pc;
+    f->cs = X86_KERNEL_CS;
+    f->ss = X86_KERNEL_CS + 8;
+}
+static inline enum arch_trap arch_frame_trap(const struct exception_frame *f)
+{
+    if (f->vector >= 32 && f->vector != X86_SYSCALL) { return ARCH_TRAP_IRQ; }
+    switch (f->vector) {
+        case X86_SYSCALL: return ARCH_TRAP_SYSCALL;
+        case X86_PAGE_FAULT: return f->error & X86_PF_FETCH ? ARCH_TRAP_INSTRUCTION_ABORT : ARCH_TRAP_DATA_ABORT;
+        case X86_DEVICE_NOT_AVAILABLE: return ARCH_TRAP_FP;
+        case X86_DEBUG: return ARCH_TRAP_STEP;
+        case X86_BREAKPOINT: return ARCH_TRAP_BREAKPOINT;
+        default: return ARCH_TRAP_FAULT;
+    }
+}
+static inline struct arch_fault arch_frame_fault(const struct exception_frame *f)
+{
+    return (struct arch_fault){
+        .address = f->cr2,
+        .kind = f->error & X86_PF_PRESENT ? ARCH_FAULT_PERMISSION : ARCH_FAULT_TRANSLATION,
+        .level = 3,
+        .write = (f->error & X86_PF_WRITE) != 0,
+        .address_valid = f->vector == X86_PAGE_FAULT};
+}
+static inline uint64_t arch_frame_syndrome(const struct exception_frame *f) { return f->vector << 32 | f->error; }
+static inline uint64_t arch_frame_fault_address(const struct exception_frame *f) { return f->cr2; }
+static inline bool arch_syndrome_has_address(uint64_t syndrome) { return syndrome >> 32 == X86_PAGE_FAULT; }
+static inline bool arch_syndrome_permission_fault(uint64_t syndrome, bool instruction)
+{
+    return syndrome >> 32 == X86_PAGE_FAULT && (syndrome & X86_PF_PRESENT) &&
+        (instruction ? (syndrome & X86_PF_FETCH) != 0 : (syndrome & X86_PF_WRITE) != 0);
+}
+static inline void arch_frame_set_debug(struct exception_frame *f, bool enabled, bool step)
+{ f->rflags = enabled && step ? f->rflags | X86_RFLAGS_TF : f->rflags & ~(uint64_t)X86_RFLAGS_TF; }
+static inline bool arch_frame_stepping(const struct exception_frame *f) { return (f->rflags & X86_RFLAGS_TF) != 0; }
+
+static inline void arch_user_registers_save(uint64_t *sp, uint64_t *thread_pointer)
+{
+    *sp = 0; /* the trap frame holds rsp; FS base moves with the thread record */
+    *thread_pointer = 0;
+}
+static inline void arch_user_registers_restore(uint64_t sp, uint64_t thread_pointer)
+{
+    (void)sp;
+    (void)thread_pointer;
+}
+
+static inline bool arch_user_page_accessible(uint64_t page, bool write)
+{
+    (void)page;
+    (void)write;
+    return false; /* the x86-64 layer translates through the page tables */
+}
+static inline uint64_t arch_user_load64(uint64_t address) { return *(const volatile uint64_t *)(uintptr_t)address; }
+static inline void arch_user_store64(uint64_t address, uint64_t word)
+{ *(volatile uint64_t *)(uintptr_t)address = word; }
+static inline unsigned char arch_user_load8(uint64_t address)
+{ return *(const volatile unsigned char *)(uintptr_t)address; }
+static inline void arch_user_store8(uint64_t address, unsigned char value)
+{ *(volatile unsigned char *)(uintptr_t)address = value; }
+
+static inline uint64_t arch_address_space_current(void) { return 0; }
+static inline void arch_task_context_entry(struct task_context *context, uint64_t pc) { context->entry = pc; }
+
+static inline void arch_cpu_relax(void) {}
+static inline uint32_t arch_load_acquire32(const uint32_t *word) { return __atomic_load_n(word, __ATOMIC_ACQUIRE); }
+static inline bool arch_random64(uint64_t *value)
+{
+    (void)value;
+    return false; /* RDRAND is optional; the layer probes CPUID */
+}
+static inline void *arch_cpu_local(void) { return (void *)0; }
+#endif

@@ -578,6 +578,19 @@ instead of the broker it replaces. Tasks 559–561 can run alongside any batch.
   format), delayed allocation with extent preallocation, the 4 GiB
   write-and-hash test in QEMU, and measuring a scrub against the latency
   budget during a workload.
+- **557, 558 (2026-12-25): first part.** `include/arch_riscv64.h` and
+  `include/arch_x86_64.h` implement the inline half of `include/arch.h` with
+  each ISA's real registers. RV64: a0–a7 with the number in a7, `sepc`,
+  `sstatus.SPP`, `scause`/`stval` decoding. x86-64: rdi, rsi, rdx, r10, r8,
+  r9 with the number in rax, iret frame, CR2 and page-fault error bits.
+  `scripts/check-arch-interface.py` now compiles all 48 shared-core sources
+  for RV64 and x86-64 behind `OUROS_ARCH_RISCV64` and `OUROS_ARCH_X86_64`,
+  links them with the out-of-line stub and fails on any AArch64 symbol.
+  `include/exception.h` and `include/cpu.h` no longer assume AArch64 there.
+  Still open: the RV64 and x86-64 layers implementing the 51 out-of-line
+  operations and entry code that saves these frames, booting the shared
+  core on both, `scripts/test-cross-arch.py` on both implementations, and
+  deleting the old RV64 and x86-64 runtimes.
 - **556 (2026-12-24): done for the filesystem library.**
   `tests/ourfs_v7_crash_host.c` records every sector write and flush of a
   39-operation workload (create, append, rename, truncate, overwrite, move,
