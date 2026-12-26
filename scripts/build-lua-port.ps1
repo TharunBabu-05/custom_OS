@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param()
 . "$PSScriptRoot/windows-tools.ps1"
+. "$PSScriptRoot/download.ps1"
 Push-Location $ProjectRoot
 try {
     $out='build/lua-port'
@@ -11,9 +12,7 @@ try {
     New-Item -ItemType Directory -Force $out | Out-Null
     if (!(Test-Path -LiteralPath $archive)) {
         if ($env:OUROS_OFFLINE -eq '1') { throw "Offline Lua dependency missing: $archive" }
-        Invoke-WebRequest -UseBasicParsing "https://www.lua.org/ftp/lua-$version.tar.gz" -OutFile "$archive.download"
-        if ((Get-FileHash -LiteralPath "$archive.download").Hash -ne $digest) { throw 'Lua download checksum mismatch' }
-        Move-Item -LiteralPath "$archive.download" -Destination $archive
+        Invoke-ResilientDownload "https://www.lua.org/ftp/lua-$version.tar.gz" $archive $digest
     }
     if ((Get-FileHash -LiteralPath $archive).Hash -ne $digest) { throw 'Lua archive checksum mismatch' }
     & tar.exe -xf $archive -C $out
@@ -24,9 +23,7 @@ try {
     if (!(Test-Path -LiteralPath $newlibLicense)) {
         if ($env:OUROS_OFFLINE -eq '1') { throw "Offline Newlib license missing: $newlibLicense" }
         $newlibRevision='1ed15161362b2eb5649b049b7ab0aaf8097bd43a'
-        Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/mirror/newlib-cygwin/$newlibRevision/COPYING.NEWLIB" -OutFile "$newlibLicense.download"
-        if ((Get-FileHash -LiteralPath "$newlibLicense.download").Hash -ne $newlibHash) { throw 'Newlib license checksum mismatch' }
-        Move-Item -LiteralPath "$newlibLicense.download" -Destination $newlibLicense
+        Invoke-ResilientDownload "https://raw.githubusercontent.com/mirror/newlib-cygwin/$newlibRevision/COPYING.NEWLIB" $newlibLicense $newlibHash
     }
     if ((Get-FileHash -LiteralPath $newlibLicense).Hash -ne $newlibHash) { throw 'Newlib license checksum mismatch' }
     New-Item -ItemType Directory -Force "$out/headers" | Out-Null

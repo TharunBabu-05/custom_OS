@@ -5,14 +5,12 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $dist = Join-Path $root '.dist'
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
-$curl = Join-Path $env:SystemRoot 'System32/curl.exe'
+. "$PSScriptRoot/download.ps1"
 function Fetch([string]$Url, [string]$Name) {
     $destination = Join-Path $dist $Name
     if (!(Test-Path -LiteralPath $destination)) {
         if ($Offline -or $env:OUROS_OFFLINE -eq '1') { throw "Offline dependency missing: $destination" }
-        & $curl --fail --location --silent --show-error --retry 2 --output "$destination.part" $Url
-        if ($LASTEXITCODE -ne 0) { throw "Download failed: $Url" }
-        Move-Item -LiteralPath "$destination.part" -Destination $destination
+        Invoke-ResilientDownload $Url $destination
     }
 }
 function Check-Hash([string]$Name, [string]$Checksum, [string]$Algorithm, [int]$Digits) {

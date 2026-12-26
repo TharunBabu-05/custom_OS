@@ -145,6 +145,25 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      # Pinned third-party downloads (toolchain, QEMU, Pi and Wi-Fi firmware,
+      # Lua) come from the cache when it has them; a busy upstream server
+      # (HTTP 503) then cannot fail the run. setup-windows.ps1 and the asset
+      # scripts still verify every pinned checksum.
+      - name: Restore pinned downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            .dist/arm-gnu.zip
+            .dist/arm-gnu.sha256asc
+            .dist/qemu-setup.exe
+            .dist/qemu.sha512
+            .dist/7zr.exe
+            .dist/7zip-setup.exe
+            .dist/rpi5-firmware
+            .dist/wifi-firmware
+            build/lua-port/lua-5.4.9.tar.gz
+            build/lua-port/NEWLIB.TXT
+          key: pinned-downloads-v1-${{ hashFiles('scripts/setup-windows.ps1', 'boot/rpi5/assets.json', 'boot/wifi/assets.json', 'scripts/build-lua-port.ps1') }}
       - name: Install native fixture compiler
         uses: msys2/setup-msys2@v2
         with:
@@ -233,6 +252,25 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      # Pinned third-party downloads (toolchain, QEMU, Pi and Wi-Fi firmware,
+      # Lua) come from the cache when it has them; a busy upstream server
+      # (HTTP 503) then cannot fail the run. setup-windows.ps1 and the asset
+      # scripts still verify every pinned checksum.
+      - name: Restore pinned downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            .dist/arm-gnu.zip
+            .dist/arm-gnu.sha256asc
+            .dist/qemu-setup.exe
+            .dist/qemu.sha512
+            .dist/7zr.exe
+            .dist/7zip-setup.exe
+            .dist/rpi5-firmware
+            .dist/wifi-firmware
+            build/lua-port/lua-5.4.9.tar.gz
+            build/lua-port/NEWLIB.TXT
+          key: pinned-downloads-v1-${{ hashFiles('scripts/setup-windows.ps1', 'boot/rpi5/assets.json', 'boot/wifi/assets.json', 'scripts/build-lua-port.ps1') }}
       - name: Install native test compiler and x86_64 cross-toolchain
         uses: msys2/setup-msys2@v2
         with:
@@ -761,6 +799,25 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      # Pinned third-party downloads (toolchain, QEMU, Pi and Wi-Fi firmware,
+      # Lua) come from the cache when it has them; a busy upstream server
+      # (HTTP 503) then cannot fail the run. setup-windows.ps1 and the asset
+      # scripts still verify every pinned checksum.
+      - name: Restore pinned downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            .dist/arm-gnu.zip
+            .dist/arm-gnu.sha256asc
+            .dist/qemu-setup.exe
+            .dist/qemu.sha512
+            .dist/7zr.exe
+            .dist/7zip-setup.exe
+            .dist/rpi5-firmware
+            .dist/wifi-firmware
+            build/lua-port/lua-5.4.9.tar.gz
+            build/lua-port/NEWLIB.TXT
+          key: pinned-downloads-v1-${{ hashFiles('scripts/setup-windows.ps1', 'boot/rpi5/assets.json', 'boot/wifi/assets.json', 'scripts/build-lua-port.ps1') }}
       - name: Bootstrap target tools
         run: |
           Set-ExecutionPolicy -Scope Process Bypass -Force
@@ -804,6 +861,25 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      # Pinned third-party downloads (toolchain, QEMU, Pi and Wi-Fi firmware,
+      # Lua) come from the cache when it has them; a busy upstream server
+      # (HTTP 503) then cannot fail the run. setup-windows.ps1 and the asset
+      # scripts still verify every pinned checksum.
+      - name: Restore pinned downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            .dist/arm-gnu.zip
+            .dist/arm-gnu.sha256asc
+            .dist/qemu-setup.exe
+            .dist/qemu.sha512
+            .dist/7zr.exe
+            .dist/7zip-setup.exe
+            .dist/rpi5-firmware
+            .dist/wifi-firmware
+            build/lua-port/lua-5.4.9.tar.gz
+            build/lua-port/NEWLIB.TXT
+          key: pinned-downloads-v1-${{ hashFiles('scripts/setup-windows.ps1', 'boot/rpi5/assets.json', 'boot/wifi/assets.json', 'scripts/build-lua-port.ps1') }}
       - name: Install Clang, LLD and sanitizer runtimes
         uses: msys2/setup-msys2@v2
         with:
@@ -885,6 +961,25 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      # Pinned third-party downloads (toolchain, QEMU, Pi and Wi-Fi firmware,
+      # Lua) come from the cache when it has them; a busy upstream server
+      # (HTTP 503) then cannot fail the run. setup-windows.ps1 and the asset
+      # scripts still verify every pinned checksum.
+      - name: Restore pinned downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            .dist/arm-gnu.zip
+            .dist/arm-gnu.sha256asc
+            .dist/qemu-setup.exe
+            .dist/qemu.sha512
+            .dist/7zr.exe
+            .dist/7zip-setup.exe
+            .dist/rpi5-firmware
+            .dist/wifi-firmware
+            build/lua-port/lua-5.4.9.tar.gz
+            build/lua-port/NEWLIB.TXT
+          key: pinned-downloads-v1-${{ hashFiles('scripts/setup-windows.ps1', 'boot/rpi5/assets.json', 'boot/wifi/assets.json', 'scripts/build-lua-port.ps1') }}
       - name: Install native compiler and LLVM tools
         uses: msys2/setup-msys2@v2
         with:
@@ -1049,6 +1144,25 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      # Pinned third-party downloads (toolchain, QEMU, Pi and Wi-Fi firmware,
+      # Lua) come from the cache when it has them; a busy upstream server
+      # (HTTP 503) then cannot fail the run. setup-windows.ps1 and the asset
+      # scripts still verify every pinned checksum.
+      - name: Restore pinned downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            .dist/arm-gnu.zip
+            .dist/arm-gnu.sha256asc
+            .dist/qemu-setup.exe
+            .dist/qemu.sha512
+            .dist/7zr.exe
+            .dist/7zip-setup.exe
+            .dist/rpi5-firmware
+            .dist/wifi-firmware
+            build/lua-port/lua-5.4.9.tar.gz
+            build/lua-port/NEWLIB.TXT
+          key: pinned-downloads-v1-${{ hashFiles('scripts/setup-windows.ps1', 'boot/rpi5/assets.json', 'boot/wifi/assets.json', 'scripts/build-lua-port.ps1') }}
       - uses: actions/download-artifact@v4
         with:
           path: build/release-download

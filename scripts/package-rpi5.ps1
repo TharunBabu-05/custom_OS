@@ -4,6 +4,7 @@ param([ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBui
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/rpi5-profile.ps1"
 . "$PSScriptRoot/reproducible.ps1"
+. "$PSScriptRoot/download.ps1"
 $piProfile=Get-Rpi5Profile $Console
 $assets=Get-Content -Raw (Join-Path $ProjectRoot 'boot/rpi5/assets.json') | ConvertFrom-Json
 $cache=Join-Path $ProjectRoot '.dist/rpi5-firmware'
@@ -13,12 +14,7 @@ foreach ($asset in $assets.files) {
     if (!(Test-Path -LiteralPath $path)) {
         if ($env:OUROS_OFFLINE -eq '1') { throw "Offline firmware dependency missing: $($asset.name)" }
         $url="https://raw.githubusercontent.com/raspberrypi/firmware/$($assets.revision)/boot/$($asset.name)"
-        & "$env:SystemRoot/System32/curl.exe" --fail --location --silent --show-error --retry 2 --output "$path.part" $url
-        if ($LASTEXITCODE -ne 0) { throw "Download failed: $url" }
-        if ((Get-FileHash -LiteralPath "$path.part" -Algorithm SHA256).Hash -ne $asset.sha256) {
-            throw "Download checksum mismatch: $($asset.name)"
-        }
-        Move-Item -LiteralPath "$path.part" -Destination $path
+        Invoke-ResilientDownload $url $path $asset.sha256
     }
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $asset.sha256) {
         throw "Cached asset checksum mismatch: $($asset.name)"
