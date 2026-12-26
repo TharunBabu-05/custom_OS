@@ -814,6 +814,7 @@ const struct legacy_elf *proc_legacy_elf_at(const struct process *p, uint64_t pa
 bool proc_image_executable(const struct process *p, uint64_t address);
 
 enum user_vm_fault_result proc_general_fault(struct process *p, uint64_t va, bool write, bool reclaim);
+enum user_vm_fault_result proc_general_fault_whole(struct process *p, uint64_t va, bool write);
 
 bool proc_stack_pending(const struct process *p, uint64_t address, unsigned allowance);
 

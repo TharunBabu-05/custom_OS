@@ -610,15 +610,42 @@ static void attach_block(struct user_vm_space *vm, struct user_vm_block *block, 
     vm->resident += LEAF_PAGES;
 }
 
+/* A new 2 MiB block is zeroed ZERO_STEP bytes per fault: the faulting access
+ * restarts (USER_VM_FAULT_PARTIAL) until the block is whole, so no single
+ * exception spends the whole 2 MiB (the warm kernel latency budget). The
+ * pending block is charged to the space but not mapped. */
+enum { ZERO_STEP = 128 * 1024 };
+_Static_assert(UOS_HUGE_PAGE_SIZE % ZERO_STEP == 0, "a block zeroes in whole steps");
+
+static uint64_t block_base(const struct user_vm_block *block);
+
+/* Give back a block that was never mapped: nothing was written to it but
+ * zeros, so it needs no wipe. */
+static bool discard_pending(struct user_vm_space *vm)
+{
+    struct user_vm_block *block = vm->pending;
+    if (!block) { return true; }
+    vm->pending = NULL;
+    vm->pending_bytes = 0;
+    vm->resident -= LEAF_PAGES;
+    bool clean = page_free_run(block->physical, LEAF_PAGES);
+    return kfree(block) && clean;
+}
+
 static enum user_vm_fault_result fault_block(
-    struct user_vm_space *vm, uint64_t *root, uint16_t asid, unsigned index, unsigned protection, unsigned available)
+    struct user_vm_space *vm, uint64_t *root, uint16_t asid, unsigned index, unsigned protection, unsigned available,
+    bool transparent)
 {
     struct user_vm_block *block = block_at(vm, index);
     if (block) {
         vm->middle[index] = 0;
         if (asid) { mmu_invalidate_asid(asid); }
         vm->middle[index] = block_descriptor(block->physical, protection);
-    } else {
+        if (asid) { mmu_invalidate_asid(asid); }
+        return USER_VM_FAULT_OK;
+    }
+    block = vm->pending;
+    if (!block) {
         if (available < LEAF_PAGES + !vm->middle) { return USER_VM_FAULT_QUOTA; }
         uint64_t *middle = vm->middle ? vm->middle : table_page();
         if (!middle) { return USER_VM_FAULT_NO_PAGES; }
@@ -627,16 +654,29 @@ static enum user_vm_fault_result fault_block(
             if (!vm->middle) { (void)release_table(middle); }
             return USER_VM_FAULT_NO_PAGES;
         }
-        memset((void *)(uintptr_t)block->physical, 0, UOS_HUGE_PAGE_SIZE);
         if (!vm->middle) {
             vm->middle = middle;
             root[ROOT_SLOT] = (uintptr_t)middle | 3;
             ++vm->table_pages;
         }
-        attach_block(vm, block, protection);
+        block->transparent = transparent;
+        vm->pending = block;
+        vm->pending_bytes = 0;
+        vm->resident += LEAF_PAGES;
     }
+    /* A fault for another slot advances the pending block: each fault makes
+     * progress, and the other slot is served once it is mapped. */
+    memset((unsigned char *)(uintptr_t)block->physical + vm->pending_bytes, 0, ZERO_STEP);
+    vm->pending_bytes += ZERO_STEP;
+    if (vm->pending_bytes < UOS_HUGE_PAGE_SIZE) { return USER_VM_FAULT_PARTIAL; }
+    const struct user_vma *owner = area_at(vm, block_base(block));
+    vm->pending = NULL;
+    vm->pending_bytes = 0;
+    vm->resident -= LEAF_PAGES; /* attach_block charges it again */
+    attach_block(vm, block, owner ? owner->protection : protection);
+    if (block->transparent) { ++thp_blocks; }
     if (asid) { mmu_invalidate_asid(asid); }
-    return USER_VM_FAULT_OK;
+    return block->index == index ? USER_VM_FAULT_OK : USER_VM_FAULT_PARTIAL;
 }
 
 static uint64_t slot_base(unsigned index) { return USER_MMAP_BASE + (uint64_t)index * UOS_HUGE_PAGE_SIZE; }
@@ -690,14 +730,13 @@ enum user_vm_fault_result user_vm_fault_accounted(
     const struct user_vma *area = area_at(vm, address);
     if (!area || !(area->protection & (write ? UOS_WRITE : UOS_READ))) { return USER_VM_FAULT_DENIED; }
     unsigned index = leaf_slot(address), slot = page_slot(address);
-    if (area->huge) { return fault_block(vm, root, asid, index, area->protection, available); }
-    if (thp_candidate(vm, area, index)) {
-        enum user_vm_fault_result made = fault_block(vm, root, asid, index, area->protection, available);
-        if (made == USER_VM_FAULT_OK) {
-            block_at(vm, index)->transparent = true;
-            ++thp_blocks;
-            return made;
-        }
+    if (area->huge) { return fault_block(vm, root, asid, index, area->protection, available, false); }
+    /* A transparent block being zeroed continues; while one is pending for
+     * another slot, this slot takes pages instead of waiting. */
+    bool continuing = vm->pending && vm->pending->index == index;
+    if (continuing || (!vm->pending && thp_candidate(vm, area, index))) {
+        enum user_vm_fault_result made = fault_block(vm, root, asid, index, area->protection, available, true);
+        if (made == USER_VM_FAULT_OK || made == USER_VM_FAULT_PARTIAL) { return made; }
         ++thp_fallbacks;
     }
     if (area->file && area->offset + (address & ~(PAGE_SIZE - 1)) - area->first >= current_file_bytes(area->file)) {
@@ -790,7 +829,10 @@ fail:
 enum user_vm_fault_result
 user_vm_fault(struct user_vm_space *vm, uint64_t *root, uint16_t asid, uint64_t address, bool write, unsigned available)
 {
-    enum user_vm_fault_result result = user_vm_fault_accounted(vm, root, asid, address, write, available);
+    enum user_vm_fault_result result;
+    do {
+        result = user_vm_fault_accounted(vm, root, asid, address, write, available);
+    } while (result == USER_VM_FAULT_PARTIAL);
     return result == USER_VM_FAULT_QUOTA ? USER_VM_FAULT_DENIED : result;
 }
 
@@ -1415,6 +1457,9 @@ int64_t user_vm_unmap(struct user_vm_space *vm, uint64_t *root, uint16_t asid, u
     if (result) { return result; }
     if (!split_partial_blocks(vm, asid, first, end) || !split_range(vm, first, end)) { return UOS_ENOMEM; }
     bool changed = false, clean = true;
+    if (vm->pending && block_base(vm->pending) >= first && block_base(vm->pending) < end) {
+        clean = discard_pending(vm);
+    }
     struct user_vm_block *retired = NULL, **block_link = &vm->blocks;
     while (*block_link) {
         struct user_vm_block *block = *block_link;
@@ -1508,6 +1553,7 @@ bool user_vm_destroy(struct user_vm_space *vm, bool sync)
         vm->blocks = block->next;
         clean = release_block(block) && clean;
     }
+    clean = discard_pending(vm) && clean;
     clean = release_table(vm->middle) && clean;
     while (vm->areas) {
         struct user_vma *area = vm->areas;
@@ -1606,7 +1652,7 @@ void user_vm_cow_parent(struct user_vm_space *vm, uint16_t asid)
 
 unsigned user_vm_mark_owned(const struct user_vm_space *space, bool mark)
 {
-    unsigned pages = mark ? space->table_pages : 0;
+    unsigned pages = mark ? space->table_pages + (space->pending ? LEAF_PAGES : 0) : 0;
     for (const struct user_vm_block *block = space->blocks; mark && block; block = block->next) { pages += LEAF_PAGES; }
     for (const struct user_vm_leaf *leaf = space->leaves; leaf; leaf = leaf->next) {
         for (unsigned i = 0; i < LEAF_PAGES; ++i) {

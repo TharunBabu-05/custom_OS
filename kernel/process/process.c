@@ -1075,7 +1075,7 @@ static bool debug_text(struct process *p, uint64_t address, struct user_translat
 {
     if (address & 3) { return false; }
     if (!process_translation(p, address, row)) {
-        if (!user_vm_executable(&p->vm, address) || proc_general_fault(p, address, false, false) != USER_VM_FAULT_OK ||
+        if (!user_vm_executable(&p->vm, address) || proc_general_fault_whole(p, address, false) != USER_VM_FAULT_OK ||
             !process_translation(p, address, row)) {
             return false;
         }
@@ -1257,7 +1257,8 @@ static bool dispatch_user_exception(struct exception_frame *f, unsigned events, 
          (missing || (fault.kind == ARCH_FAULT_ACCESS_FLAG && fault.level == 3) ||
           (store && fault.kind == ARCH_FAULT_PERMISSION && fault.level >= 2)))) {
         enum user_vm_fault_result result = proc_general_fault(p, page, data_abort && fault.write, true);
-        if (result == USER_VM_FAULT_OK) { return true; }
+        /* PARTIAL: a 2 MiB block is still being zeroed; the access retries. */
+        if (result == USER_VM_FAULT_OK || result == USER_VM_FAULT_PARTIAL) { return true; }
         if (result == USER_VM_FAULT_NO_PAGES) {
             if (p->thread_stack) {
                 proc_stop_process(p, OOM_KILLED, 137, 0);

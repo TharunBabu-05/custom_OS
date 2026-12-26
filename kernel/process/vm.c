@@ -247,6 +247,16 @@ bool proc_image_executable(const struct process *p, uint64_t address)
     return (s && (s->segment.flags & APP_PF_X)) || user_vm_executable(&p->vm, address);
 }
 
+/* For kernel accesses: finish a 2 MiB block that faults zero in parts. */
+enum user_vm_fault_result proc_general_fault_whole(struct process *p, uint64_t va, bool write)
+{
+    enum user_vm_fault_result result;
+    do {
+        result = proc_general_fault(p, va, write, false);
+    } while (result == USER_VM_FAULT_PARTIAL);
+    return result;
+}
+
 enum user_vm_fault_result proc_general_fault(struct process *p, uint64_t va, bool write, bool reclaim)
 {
     struct process *space = proc_address_space(p);
@@ -352,7 +362,7 @@ bool proc_user_range(struct process *p, uint64_t address, size_t bytes, bool wri
         if (!user_mmap_address(va)) { continue; }
         struct user_translation t;
         if ((!user_vm_lookup(&space->vm, va, &t) || (write && t.kind != USER_PAGE_RW)) &&
-            proc_general_fault(p, va, write, false) != USER_VM_FAULT_OK) {
+            proc_general_fault_whole(p, va, write) != USER_VM_FAULT_OK) {
             return false;
         }
         user_vm_touch(&space->vm, space->asid, va);

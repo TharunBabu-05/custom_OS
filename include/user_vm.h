@@ -22,10 +22,12 @@ struct user_vm_space {
     struct user_vma *index; /* AVL tree of the same areas by start (task 539) */
     struct user_vm_leaf *leaves;
     struct user_vm_block *blocks;
+    struct user_vm_block *pending; /* a 2 MiB block still being zeroed */
     struct user_vm_io_pins *io_pins;
     uint64_t *middle;
     unsigned resident, swapped, table_pages;
     unsigned reclaim_leaf, reclaim_offset;
+    unsigned pending_bytes;
 };
 void user_vm_usage(const struct user_vm_space *, struct user_vm_usage *);
 /* Bytes of address space the regions cover (RLIMIT_AS, task 551). */
@@ -59,7 +61,16 @@ int64_t user_vm_map(
 bool user_vm_load_segment(
     struct user_vm_space *, uint64_t *root, const struct app_segment *, const unsigned char *file, bool share);
 unsigned user_vm_image_shared(unsigned *references);
-enum user_vm_fault_result { USER_VM_FAULT_DENIED, USER_VM_FAULT_OK, USER_VM_FAULT_NO_PAGES, USER_VM_FAULT_QUOTA };
+/* PARTIAL: part of a new 2 MiB block was zeroed and nothing was mapped yet;
+ * the access must be retried (a user access simply faults again).
+ * user_vm_fault() retries until the page is mapped. */
+enum user_vm_fault_result {
+    USER_VM_FAULT_DENIED,
+    USER_VM_FAULT_OK,
+    USER_VM_FAULT_NO_PAGES,
+    USER_VM_FAULT_QUOTA,
+    USER_VM_FAULT_PARTIAL
+};
 enum user_vm_fault_result user_vm_fault_accounted(
     struct user_vm_space *, uint64_t *root, uint16_t asid, uint64_t address, bool write, unsigned available);
 enum user_vm_fault_result user_vm_fault(

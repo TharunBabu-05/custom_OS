@@ -462,6 +462,77 @@ static void transparent_blocks(void)
         "mprotect with data kept, low-memory fallback to 4 KiB pages.");
 }
 
+/* A new 2 MiB block is zeroed 128 KiB per fault: the access is retried
+ * (PARTIAL) until the block is whole and mapped, so no single fault zeroes
+ * 2 MiB. A transparent fault elsewhere takes a page meanwhile, an explicit
+ * huge area waits its turn, and unmap and teardown free a pending block. */
+static void transparent_zeroing_steps(void)
+{
+    unsigned rw = UOS_READ | UOS_WRITE, anon = UOS_MAP_ANON | UOS_MAP_PRIVATE;
+    const unsigned steps = UOS_HUGE_PAGE_SIZE / (128 * 1024);
+    struct user_vm_space vm = {0};
+    struct user_translation t;
+    user_vm_set_thp(true);
+    for (unsigned i = 0; i < PAGES; ++i) {
+        if (!claimed[i]) { memset(ram[i], 0xa5, PAGE_SIZE); }
+    }
+    struct user_vm_thp_stats before = user_vm_thp_stats();
+    int64_t mapped = user_vm_map(&vm, root, 0, 3 * UOS_HUGE_PAGE_SIZE, rw, anon, 1, 0, 0, false);
+    assert(mapped > 0 && !(mapped % UOS_HUGE_PAGE_SIZE));
+    uint64_t base = (uint64_t)mapped;
+    enum user_vm_fault_result result;
+    unsigned partial = 0;
+    while ((result = user_vm_fault_accounted(&vm, root, 1, base + 5 * PAGE_SIZE, true, 1024)) ==
+           USER_VM_FAULT_PARTIAL) {
+        ++partial;
+        assert(!user_vm_lookup(&vm, base, &t) && vm.pending && vm.resident == 512);
+    }
+    assert(result == USER_VM_FAULT_OK && partial == steps - 1 && !vm.pending && vm.resident == 512);
+    assert(user_vm_lookup(&vm, base, &t) && (t.descriptor & 3) == 1);
+    for (uint64_t offset = 0; offset < UOS_HUGE_PAGE_SIZE; offset += sizeof(uint64_t)) {
+        assert(!*(const uint64_t *)(uintptr_t)(t.physical + offset));
+    }
+    assert(user_vm_thp_stats().blocks == before.blocks + 1);
+    /* Slot 1 starts a block; a fault in slot 2 meanwhile maps one page. */
+    assert(user_vm_fault_accounted(&vm, root, 1, base + UOS_HUGE_PAGE_SIZE, true, 1024) == USER_VM_FAULT_PARTIAL);
+    assert(user_vm_fault_accounted(&vm, root, 1, base + 2 * UOS_HUGE_PAGE_SIZE, true, 1024) == USER_VM_FAULT_OK);
+    assert(user_vm_lookup(&vm, base + 2 * UOS_HUGE_PAGE_SIZE, &t) && (t.descriptor & 3) == 3);
+    assert(user_vm_thp_stats().fallbacks == before.fallbacks && vm.pending && vm.resident == 1025);
+    /* Unmapping the slot frees its pending block. */
+    assert(!user_vm_unmap(&vm, root, 1, base + UOS_HUGE_PAGE_SIZE, UOS_HUGE_PAGE_SIZE));
+    assert(!vm.pending && vm.resident == 513);
+    /* An explicit huge area waits for a transparent block pending elsewhere,
+     * then zeroes its own; user_vm_fault() retries to the end. */
+    int64_t huge = user_vm_map(&vm, root, 0, UOS_HUGE_PAGE_SIZE, rw, anon | UOS_MAP_HUGETLB, 1, 0, 0, false);
+    assert(huge > 0 && !(huge % UOS_HUGE_PAGE_SIZE));
+    /* The arena holds three aligned blocks: give the first region back. */
+    assert(!user_vm_unmap(&vm, root, 1, base, UOS_HUGE_PAGE_SIZE));
+    assert(!user_vm_unmap(&vm, root, 1, base + 2 * UOS_HUGE_PAGE_SIZE, UOS_HUGE_PAGE_SIZE) && !vm.resident);
+    int64_t other = user_vm_map(&vm, root, 0, UOS_HUGE_PAGE_SIZE, rw, anon, 1, 0, 0, false);
+    assert(other > 0);
+    assert(user_vm_fault_accounted(&vm, root, 1, (uint64_t)other, true, 2048) == USER_VM_FAULT_PARTIAL);
+    partial = 0;
+    while ((result = user_vm_fault_accounted(&vm, root, 1, (uint64_t)huge, true, 2048)) == USER_VM_FAULT_PARTIAL) {
+        ++partial;
+    }
+    assert(result == USER_VM_FAULT_OK && partial == 2 * steps - 2 && !vm.pending);
+    assert(user_vm_lookup(&vm, (uint64_t)other, &t) && (t.descriptor & 3) == 1);
+    assert(user_vm_lookup(&vm, (uint64_t)huge, &t) && (t.descriptor & 3) == 1);
+    assert(!user_vm_unmap(&vm, root, 1, (uint64_t)other, UOS_HUGE_PAGE_SIZE));
+    assert(!user_vm_unmap(&vm, root, 1, (uint64_t)huge, UOS_HUGE_PAGE_SIZE) && !vm.resident);
+    /* Teardown frees a block that is still being zeroed. */
+    int64_t last = user_vm_map(&vm, root, 0, UOS_HUGE_PAGE_SIZE, rw, anon, 1, 0, 0, false);
+    assert(last > 0);
+    assert(user_vm_fault_accounted(&vm, root, 1, (uint64_t)last, true, 2048) == USER_VM_FAULT_PARTIAL && vm.pending);
+    assert(user_vm_destroy(&vm, false));
+    root[ROOT_INDEX] = 0; /* the process root table goes with the process */
+    user_vm_set_thp(false);
+    assert(!live && !objects);
+    puts(
+        "PASS: transparent 2 MiB blocks zero 128 KiB per fault and map when whole; another slot takes a page "
+        "meanwhile, a huge area waits its turn, and unmap and teardown free a pending block.");
+}
+
 /* THP on by default (task 567): an idle collapse turns 512 private pages
  * into one block with the data kept; a hole, a shared page or a partial
  * area refuses; fork and reclaim split a transparent block back into pages. */
@@ -648,6 +719,7 @@ int main(void)
     immutable_image_pages();
     blocks_and_reclaim();
     transparent_blocks();
+    transparent_zeroing_steps();
     many_regions();
     return 0;
 }
