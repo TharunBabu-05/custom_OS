@@ -582,6 +582,9 @@ jobs:
           # Sampling profiler on a known hot loop (task 606).
           python scripts/test-uprof-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Local time across DST changes (task 591).
+          python scripts/test-date-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-io-pressure.py $image --hosted-tcg --output build/handoff-test/io-pressure-baseline
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-io-pressure.py $image --hosted-tcg --only mixed --baseline build/handoff-test/io-pressure-baseline/mixed-load.json --output build/handoff-test/io-pressure-repeat

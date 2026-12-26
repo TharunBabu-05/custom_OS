@@ -200,6 +200,19 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 9 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **591 (2026-12-26): time zones done; NTP rate discipline open.** Libc
+  follows `TZ` (`user/runtime/tz.c`): a compact table of about 60 named
+  zones with their current rules, POSIX rule strings with the `Jn`, `n`
+  and `Mm.w.d` forms, `tzset`, `localtime`, `localtime_r`, a `TZ`-aware
+  `mktime`, `timegm`, and `%Z`, `%z` and `%s` in `strftime`. The host test
+  (`tests/tz_host.c`) covers the US, EU and Sydney changes, half and
+  quarter hours, the skipped and repeated hours, and every hour of two
+  years round-tripping. `date` (app 172) prints local time. In QEMU, with
+  UTC set 30 s before the 2026 US change, `date` read 01:59:31 EST and
+  then 03:00:03 EDT, and 13 fixed instants and local times matched
+  (`test-date-qemu.py`, userland CI group). Open: the table has no
+  historical rules; the NTP client that slews the clock rate, and its 30
+  minute offset test, are the second half of this task.
 - **606 (2026-12-26): done; QEMU verified locally, CI pending.** `uprof`
   (app 171) profiles a program run as a debug child. Two ptrace operations
   were appended: `UOS_PTRACE_PROFILE` starts sampling and

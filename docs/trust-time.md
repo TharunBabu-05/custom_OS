@@ -32,6 +32,36 @@ time returns `UOS_ENOTIME` and preserves the output buffer. The kernel
 checks user pointers before writing. `uos_time_ms()` remains the elapsed
 counter interface used by existing app deadlines.
 
+## Time zones
+
+The kernel keeps UTC only. Local time is a libc matter: `tzset`,
+`localtime`, `localtime_r`, `mktime` and the `%Z`, `%z` and `%s`
+conversions of `strftime` follow the process's `TZ` variable
+([user/runtime/tz.c](../user/runtime/tz.c)). `timegm` converts in UTC.
+
+`TZ` takes a zone name from a compact table of about 60 zones, such as
+`Europe/Berlin` or `America/New_York`, or a POSIX rule such as
+`EST5EDT,M3.2.0,M11.1.0` with the `Jn`, `n` and `Mm.w.d` date forms. An
+unset, empty or unknown `TZ` is UTC. The table holds each zone's current
+rule, not its history, so times before a zone last changed its rules use
+today's rule. In a repeated hour `tm_isdst` chooses; a local time in a
+skipped hour moves forward by the DST offset.
+
+```text
+user:/$ setenv TZ America/New_York
+user:/$ /boot/DATE.ELF
+Sun Mar  8 01:59:31 EST 2026
+user:/$ /boot/DATE.ELF -d 1793514600 +%FT%T%z%Z
+2026-11-01T01:30:00-0500EST
+```
+
+`date [-u] [-d UNIX_SECONDS | -l YYYY-MM-DDTHH:MM:SS] [+FORMAT]` formats
+the current time, a given instant, or a local time read through `mktime`.
+`tests/tz_host.c` checks the rules across the US, EU and Sydney changes;
+`scripts/test-date-qemu.py` sets UTC 30 s before the 2026 US change and
+checks that `date` moves from EST to EDT, plus fixed instants in several
+zones.
+
 ## Pi verification
 
 From `C:\Users\tharu\custom_OS`, apply the Phase 10 boot-file package when

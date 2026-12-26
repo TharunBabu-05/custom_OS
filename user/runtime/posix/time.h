@@ -20,5 +20,12 @@ time_t time(time_t *);
 struct tm *gmtime(const time_t *);
 struct tm *gmtime_r(const time_t *, struct tm *);
 time_t mktime(struct tm *);
+time_t timegm(struct tm *);
+struct tm *localtime(const time_t *);
+struct tm *localtime_r(const time_t *, struct tm *);
+void tzset(void);
+extern char *tzname[2];
+extern long timezone;
+extern int daylight;
 size_t strftime(char *, size_t, const char *, const struct tm *);
 #endif
