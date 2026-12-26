@@ -1768,6 +1768,7 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
                 if (arch_frame_trap(&frames[i]) == ARCH_TRAP_IRQ) {
                     ++proc_preemptions;
                     flight_preempt(false);
+                    proc_profile_sample(p, &frames[i]);
                 }
                 proc_restore_user_registers(slices[i].stack, slices[i].thread_pointer);
                 if (slices[i].io_wait_stream) {

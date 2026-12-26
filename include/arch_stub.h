@@ -32,6 +32,9 @@ enum { ARCH_SYSCALL_ARGS = 8, ARCH_FRAME_REGISTERS = 31, ARCH_CORE_ID = 0, ARCH_
 static inline const uint64_t *arch_syscall_args(const struct exception_frame *f) { return f->gpr; }
 static inline const uint64_t *arch_frame_registers(const struct exception_frame *f) { return f->gpr; }
 static inline uint64_t arch_frame_pc(const struct exception_frame *f) { return f->pc; }
+static inline uint64_t arch_frame_fp(const struct exception_frame *f) { return f->gpr[29]; }
+static inline uint64_t arch_frame_link(const struct exception_frame *f) { return f->gpr[30]; }
+enum { ARCH_FRAME_RECORD_NEXT = 0, ARCH_FRAME_RECORD_RETURN = 8 };
 static inline void arch_frame_set_pc(struct exception_frame *f, uint64_t pc) { f->pc = pc; }
 static inline void arch_frame_set_return_address(struct exception_frame *f, uint64_t pc) { f->gpr[31] = pc; }
 static inline uint64_t arch_frame_status(const struct exception_frame *f) { return f->status; }

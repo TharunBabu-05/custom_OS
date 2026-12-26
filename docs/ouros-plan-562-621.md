@@ -197,9 +197,28 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 8 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 9 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **606 (2026-12-26): done; QEMU verified locally, CI pending.** `uprof`
+  (app 171) profiles a program run as a debug child. Two ptrace operations
+  were appended: `UOS_PTRACE_PROFILE` starts sampling and
+  `UOS_PTRACE_SAMPLES` reads the samples, also after the child exited and
+  before it is reaped. At every timer interrupt that preempts the child in
+  user mode, `kernel/process/profile.c` records the pc, the link register
+  and up to six return addresses from the frame records, reading only
+  mapped pages; both the single-CPU tick and the multicore round sample.
+  The shared core gained `arch_frame_fp`, `arch_frame_link` and the
+  frame-record offsets on all four architecture headers. `uprof` resolves
+  user symbols from the program's `.SYM` file, prints the top functions,
+  and writes collapsed stacks (flame graphs) and a Chrome/Perfetto trace.
+  On a 3 s hot loop it took 680 samples, 100 % in `uprof_hot_loop`, with
+  the call path `_start;app_main;uprof_hot_loop`
+  (`test-uprof-qemu.py`, userland CI group). Open: samples come from the
+  scheduler timer, not the PMU (that needs PMU interrupt routing on every
+  CPU); kernel symbols are not resolved; like the other debug tools it
+  runs in the single-CPU shell, because debug children are refused during
+  multicore rounds.
 - **584 (2026-12-26): done; QEMU verified locally, CI pending.** Idle CPUs
   choose between WFI and PSCI `CPU_SUSPEND` standby (power state 0) with a
   governor (`kernel/scheduler/idle_governor.c`, host tested): the expected

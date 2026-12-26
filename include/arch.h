@@ -28,6 +28,10 @@
  *     arch_frame_registers(f)    ARCH_FRAME_REGISTERS general registers, in
  *                                the order core dumps and ptrace report them.
  *     arch_frame_pc / arch_frame_set_pc / arch_frame_set_return_address
+ *     arch_frame_fp(f), arch_frame_link(f), ARCH_FRAME_RECORD_NEXT, ARCH_FRAME_RECORD_RETURN
+ *                                the frame pointer and the offsets of the
+ *                                caller's frame pointer and return address
+ *                                in a frame record (profiler, task 606).
  *     arch_frame_status(f)       processor status as core dumps report it.
  *     arch_frame_init_user(f, pc)          a fresh user frame entering pc.
  *     arch_frame_keep_user_status(f, from) user mode, condition flags of from.

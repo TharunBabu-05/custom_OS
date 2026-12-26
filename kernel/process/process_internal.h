@@ -291,6 +291,7 @@ struct process {
     bool tty_stream;
     uint64_t suspended_at;
     bool debug_child, debug_step, debug_pending;
+    struct proc_profile *profile; /* task 606: samples while profiled */
     uint64_t debug_watch;
     unsigned debug_stop, syscall_trace;
     uint64_t trace_begin;
@@ -815,6 +816,11 @@ bool proc_image_executable(const struct process *p, uint64_t address);
 
 enum user_vm_fault_result proc_general_fault(struct process *p, uint64_t va, bool write, bool reclaim);
 enum user_vm_fault_result proc_general_fault_whole(struct process *p, uint64_t va, bool write);
+/* Sampling profiler (task 606, kernel/process/profile.c). */
+bool proc_profile_start(struct process *child);
+void proc_profile_sample(struct process *p, const struct exception_frame *f);
+int64_t proc_profile_copy(struct process *parent, struct process *child, uint64_t address, uint64_t records);
+void proc_profile_free(struct process *p);
 
 bool proc_stack_pending(const struct process *p, uint64_t address, unsigned allowance);
 

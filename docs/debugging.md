@@ -331,3 +331,25 @@ scheduling, or with interrupts masked. `scripts/test-lockup-qemu.py` checks
 that four CPUs stay quiet while they start, idle and run a multicore app,
 that each seeded hang is reported once with the probe in its backtrace,
 and that each recovers. `soak-smp-qemu.py` fails on any lockup report.
+
+## Sampling profiler
+
+`uprof [-o PREFIX] PROGRAM [ARGS...]` (task 606) runs a program as a
+debug child and asks the kernel to sample it (`UOS_PTRACE_PROFILE`). At
+every timer interrupt that preempts the program in user mode the kernel
+records its pc, its link register (a leaf function's caller) and up to six
+return addresses from its frame records; the walk reads only mapped pages
+and stops at the first bad record (`kernel/process/profile.c`, at most
+2,048 samples). After the program exits, `uprof` reads the samples
+(`UOS_PTRACE_SAMPLES`), resolves them with the program's `.SYM` file
+(images built with `-CrashSymbols`), and prints the functions that held
+the most samples. It writes `PREFIX.folded`, collapsed stacks with counts
+for flame graph tools, and `PREFIX.json`, a Chrome trace that Perfetto
+opens (one slice per function). Files on `/tmp` are limited to 4 KiB, so
+write larger profiles under `/data`. `uprof burn MILLISECONDS` is a known
+hot loop; `scripts/test-uprof-qemu.py` checks that it holds at least 80 %
+of the samples with the full call path. Like `udbg` and `ustrace`, `uprof`
+works in the single-CPU shell (`appshell`): debug children are refused
+during multicore rounds. Samples come from the scheduler timer; PMU
+overflow sampling and kernel symbols are not used yet.
+

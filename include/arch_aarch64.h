@@ -56,6 +56,12 @@ enum {
 static inline const uint64_t *arch_syscall_args(const struct exception_frame *f) { return f->x; }
 static inline const uint64_t *arch_frame_registers(const struct exception_frame *f) { return f->x; }
 static inline uint64_t arch_frame_pc(const struct exception_frame *f) { return f->elr; }
+/* The frame pointer, and where a frame record keeps the caller's frame
+ * pointer and return address relative to it. */
+static inline uint64_t arch_frame_fp(const struct exception_frame *f) { return f->x[29]; }
+/* The link register: a leaf function's return address (0 if none). */
+static inline uint64_t arch_frame_link(const struct exception_frame *f) { return f->x[30]; }
+enum { ARCH_FRAME_RECORD_NEXT = 0, ARCH_FRAME_RECORD_RETURN = 8 };
 static inline void arch_frame_set_pc(struct exception_frame *f, uint64_t pc) { f->elr = pc; }
 static inline void arch_frame_set_return_address(struct exception_frame *f, uint64_t pc) { f->x[30] = pc; }
 static inline uint64_t arch_frame_status(const struct exception_frame *f) { return f->spsr; }

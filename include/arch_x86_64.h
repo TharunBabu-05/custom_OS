@@ -45,6 +45,14 @@ enum { ARCH_SYSCALL_ARGS = 6, ARCH_FRAME_REGISTERS = 15, ARCH_CORE_ID = 0 };
 static inline const uint64_t *arch_syscall_args(const struct exception_frame *f) { return &f->rdi; }
 static inline const uint64_t *arch_frame_registers(const struct exception_frame *f) { return &f->rdi; }
 static inline uint64_t arch_frame_pc(const struct exception_frame *f) { return f->rip; }
+static inline uint64_t arch_frame_fp(const struct exception_frame *f) { return f->rbp; }
+/* Return addresses live on the stack: there is no link register. */
+static inline uint64_t arch_frame_link(const struct exception_frame *f)
+{
+    (void)f;
+    return 0;
+}
+enum { ARCH_FRAME_RECORD_NEXT = 0, ARCH_FRAME_RECORD_RETURN = 8 };
 static inline void arch_frame_set_pc(struct exception_frame *f, uint64_t pc) { f->rip = pc; }
 static inline void arch_frame_set_return_address(struct exception_frame *f, uint64_t pc) { f->ret_address = pc; }
 static inline uint64_t arch_frame_status(const struct exception_frame *f) { return f->rflags; }

@@ -22,6 +22,7 @@ bool proc_release(struct process *p)
     proc_poll_close(p);
     (void)kfree(p->signals);
     p->signals = NULL;
+    proc_profile_free(p);
     if (p->thread_stack) {
         struct process *space = proc_address_space(p);
         bool good = true;

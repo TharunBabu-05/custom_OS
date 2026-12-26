@@ -191,8 +191,18 @@ enum {
     UOS_PTRACE_SYSCALL,
     UOS_PTRACE_EVENT,
     UOS_PTRACE_WATCH,
-    UOS_PTRACE_PEEKDATA
+    UOS_PTRACE_PEEKDATA,
+    /* Sampling profiler (task 606). PROFILE starts recording a stopped debug
+     * child: at each timer interrupt in user mode, its pc, its link register
+     * (0 where the architecture has none; a leaf function's caller) and up
+     * to UOS_PROFILE_DEPTH - 2 return addresses from its frame records.
+     * SAMPLES copies up to value records of UOS_PROFILE_DEPTH words (unused
+     * entries 0) to arg, also after the child exited and before it is
+     * reaped, and returns how many it copied. */
+    UOS_PTRACE_PROFILE,
+    UOS_PTRACE_SAMPLES
 };
+enum { UOS_PROFILE_DEPTH = 8, UOS_PROFILE_SAMPLES = 2048 };
 enum {
     UOS_DEBUG_ENTRY = 1,
     UOS_DEBUG_STEP,

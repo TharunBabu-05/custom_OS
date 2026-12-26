@@ -1087,13 +1087,15 @@ int64_t proc_ptrace_call(struct process *p, const struct exception_frame *frame)
 {
     unsigned op = (unsigned)ARCH_SYSCALL_ARG(frame, 0);
     uint64_t arg = ARCH_SYSCALL_ARG(frame, 2), value = ARCH_SYSCALL_ARG(frame, 3);
-    if (ARCH_SYSCALL_ARG(frame, 0) > UOS_PTRACE_PEEKDATA || proc_remote_dispatch || proc_service_slice ||
+    if (ARCH_SYSCALL_ARG(frame, 0) > UOS_PTRACE_SAMPLES || proc_remote_dispatch || proc_service_slice ||
         p->thread_stack || p->permissions != UOS_POLICY_ALL) {
         return UOS_EACCES;
     }
     struct process *child = proc_child_of(p, ARCH_SYSCALL_ARG(frame, 1));
     if (!child || !child->debug_child || child->uid != p->uid) { return UOS_ECHILD; }
     if (op == UOS_PTRACE_STATUS) { return proc_live(child) ? child->debug_stop : UOS_EOF; }
+    /* Samples stay readable after the child exits, until it is reaped. */
+    if (op == UOS_PTRACE_SAMPLES) { return proc_profile_copy(p, child, arg, value); }
     if (!proc_live(child) || !child->debug_stop || !child->suspended_at) { return UOS_EBUSY; }
     if (op == UOS_PTRACE_GETREGS) {
         if (!proc_user_range(p, arg, sizeof(struct uos_debug_regs), true)) { return UOS_EFAULT; }
@@ -1124,6 +1126,10 @@ int64_t proc_ptrace_call(struct process *p, const struct exception_frame *frame)
         proc_copy(&word, (const void *)(uintptr_t)row.physical, sizeof(word));
         proc_user_copy(p, value, &word, sizeof(word), true);
         return 0;
+    }
+    if (op == UOS_PTRACE_PROFILE) {
+        if (arg || value) { return UOS_ERROR; }
+        return proc_profile_start(child) ? 0 : UOS_ENOMEM;
     }
     if (op == UOS_PTRACE_EVENT) {
         if (child->debug_stop != UOS_DEBUG_SYSCALL_IN && child->debug_stop != UOS_DEBUG_SYSCALL_OUT) {
@@ -1188,6 +1194,11 @@ static bool dispatch_user_exception(struct exception_frame *f, unsigned events, 
                 if (proc_live(peer)) { proc_stop_process(peer, FAULTED, 126, 0); }
             }
             return proc_schedule(f, false);
+        }
+        /* A profiled process is sampled when a timer interrupt preempts it
+         * (task 606); during a user round the round samples every lane. */
+        if (p->profile && !proc_boot_slice && (events & (IRQ_PERIODIC_TICK | IRQ_PROCESS_DEADLINE))) {
+            proc_profile_sample(p, f);
         }
         if (!events) { return true; }
         if (events & IRQ_PERIODIC_TICK) { proc_account_tick(p); }
