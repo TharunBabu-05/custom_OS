@@ -84,6 +84,9 @@ def baseline(guest):
             "asids_in_use": asids["in_use"], "open_files": int(files)}
 
 
+STORM_PASS = "PASS: fork storm reaped 100 children with their exit codes."
+
+
 def storms(guest, log, count, scale=1):
     # Only type into an idle shell: keys sent while a foreground program
     # owns the terminal can be lost. The -DataRaces kernel calls its detector
@@ -94,13 +97,23 @@ def storms(guest, log, count, scale=1):
         time.sleep(0.3)
     guest.send("waitall")
     end = time.monotonic() + 240 * scale
-    # Background jobs and the shell share the console, so a job's
-    # "job pid=N exit=C" can be split by a storm's PASS line ("job pid=PASS:
-    # ..." then "N exit=C"): count "N exit=C" wherever it lands.
-    while sum(len(re.findall(r"\b\d+ exit=-?\d+", line)) for line in log.lines) < count:
-        guest.wait(" exit=", max(1, end - time.monotonic()))
+    # Background jobs and the shell share the console, so a storm's PASS
+    # line can land anywhere inside a job's "job pid=N exit=C" ("job
+    # pid=PASS: ..." then "N exit=C", or "job pid=N exit=PASS: ..." then
+    # "C"). Take those sentences out of the stream and count whole lines.
+    def finished():
+        text = "\n".join(log.lines).replace(STORM_PASS + "\n", "")
+        return len(re.findall(r"job pid=\d+ exit=-?\d+", text))
+
+    while finished() < count:
+        if time.monotonic() > end:
+            raise RuntimeError(f"{finished()} of {count} storms finished:\n" + "\n".join(log.lines[-20:]))
+        try:
+            guest.wait("", min(5, max(1, end - time.monotonic())))
+        except RuntimeError:
+            pass
     time.sleep(0.5)
-    passed = sum(line.count("PASS: fork storm reaped 100 children") for line in log.lines)
+    passed = sum(line.count(STORM_PASS) for line in log.lines)
     failed = [line for line in log.lines if "FAIL" in line]
     assert passed >= count and not failed, (passed, failed, log.lines[-20:])
     log.lines.clear()
