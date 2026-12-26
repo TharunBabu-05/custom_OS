@@ -12,6 +12,7 @@ param([ValidateSet('check','virt','rpi5','rpi_zero2w','handoff-test')][string]$T
       [ValidateSet('auto','on','off')][string]$Tickless='auto',
       [ValidateSet('auto','on','off')][string]$Lockup='auto',
       [ValidateSet('auto','on','off')][string]$IdleStates='auto',
+      [ValidateSet('auto','on','off')][string]$FaultInject='auto',
       [ValidateSet('auto','on','off')][string]$ConsoleTxRing='auto')
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/compact-symbols.ps1"
@@ -183,6 +184,10 @@ try {
         # WFI until a Pi 5 capture exists.
         if ($IdleStates -eq 'on' -or ($IdleStates -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
             $common+='-DOUROS_IDLE_STATES'
+        }
+        # Seeded fault injection (task 620): QEMU test kernels only.
+        if ($FaultInject -eq 'on' -or ($FaultInject -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
+            $common+='-DOUROS_FAULT_INJECT'
         }
         # Console transmit ring (task 525). Pi images keep the polled PL011 path
         # until a capture shows the ring draining from the tick on the Pi 5.

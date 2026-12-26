@@ -194,6 +194,8 @@
         'network/ip_route.c'
         'kernel/core/sntp_command.c'
         'kernel/core/ntp_client.c'
+        'kernel/core/fault_inject.c'
+        'lib/fault_policy.c'
         'kernel/core/firewall_config.c'
         'kernel/core/crash.c'
         'kernel/core/lockup.c'

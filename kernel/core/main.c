@@ -60,6 +60,7 @@ unsigned hardening_canary_probe(void)
 #include "trust_time.h"
 #include "sntp.h"
 #include "ntp_client.h"
+#include "fault_inject.h"
 #include "accounts.h"
 #include "framebuffer.h"
 #include "xhci_test.h"
@@ -1102,7 +1103,8 @@ static void command(const char *line)
         return;
     }
     if (process_command(line) || task_command(line) || file_command(line) || trust_time_command(line) ||
-        trust_bundle_command(line) || sntp_command(line) || ntp_command(line) || accounts_command(line)) {
+        trust_bundle_command(line) || sntp_command(line) || ntp_command(line) || fault_inject_command(line) ||
+        accounts_command(line)) {
         return;
     }
     if (exception_command(line) || irq_command(line)) { return; }
