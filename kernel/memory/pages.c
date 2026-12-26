@@ -1,4 +1,5 @@
 #include "memory.h"
+#include "fault_inject.h"
 #include "flight.h"
 #include "hardening.h"
 #if (defined(__riscv) || defined(__x86_64__)) && !__STDC_HOSTED__
@@ -692,7 +693,7 @@ static bool reclaim_after_failure(unsigned *round)
 
 bool page_alloc_user(uint64_t *physical)
 {
-    if (!physical || !stats.ready) { return false; }
+    if (!physical || !stats.ready || fault_inject(FAULT_USER_PAGE)) { return false; }
     direct_reclaim(1);
     if (reclaim.min && general_free <= reclaim.min) {
         ++reclaim.user_refusals;

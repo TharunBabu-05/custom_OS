@@ -1,5 +1,6 @@
 #include "process_internal.h"
 #include "page_cache.h"
+#include "fault_inject.h"
 
 static bool reclaim_page(struct process *requester, uint64_t address, bool global);
 
@@ -431,6 +432,7 @@ bool proc_settle_copy_fault(struct exception_frame *f, bool handled)
 static bool allocate_backing(struct process *p, uint64_t *physical)
 {
     struct memory_range pool = page_pool_range(PAGE_POOL_USER);
+    if (fault_inject(FAULT_USER_PAGE)) { return false; }
     if (!(pool.size ? page_pool_alloc(PAGE_POOL_USER, 1, pool, physical) : page_alloc_user(physical))) { return false; }
     if (!mmu_user_page(*physical)) {
         if (!page_free(*physical)) {

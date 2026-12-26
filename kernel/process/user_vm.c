@@ -1,4 +1,5 @@
 #include "user_vm.h"
+#include "fault_inject.h"
 #include "user_abi.h"
 #include "heap.h"
 #include "kfile.h"
@@ -586,7 +587,7 @@ static struct user_vm_block *allocate_block(unsigned index)
 {
     struct user_vm_block *block = kmalloc(sizeof(*block));
     if (!block) { return NULL; }
-    if (!page_alloc_aligned(LEAF_PAGES, LEAF_PAGES, &block->physical)) {
+    if (fault_inject(FAULT_USER_PAGE) || !page_alloc_aligned(LEAF_PAGES, LEAF_PAGES, &block->physical)) {
         (void)kfree(block);
         return NULL;
     }
