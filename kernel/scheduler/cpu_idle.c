@@ -3,11 +3,28 @@
 #include "cpu.h"
 #include "run_queue.h"
 
+/* mode: 0 not idle, else enum idle_state + 1. suspend and suspends are the
+ * PSCI CPU_SUSPEND standby state (task 584). */
 struct idle_sample {
-    uint64_t online_since, online, wfi, wfe, began, entries, events;
+    uint64_t online_since, online, wfi, wfe, began, entries, events, suspend, suspends;
     unsigned mode, version;
+    struct idle_governor governor;
 };
 static struct idle_sample cpu_samples[RUN_QUEUE_CPUS];
+static bool suspend_available;
+
+void cpu_idle_set_suspend(bool available) { __atomic_store_n(&suspend_available, available, __ATOMIC_RELEASE); }
+bool cpu_idle_suspend_available(void) { return __atomic_load_n(&suspend_available, __ATOMIC_ACQUIRE); }
+
+static uint64_t microseconds(uint64_t ticks, uint64_t hz);
+
+enum idle_state cpu_idle_choose(unsigned cpu, uint64_t until_ticks)
+{
+    if (cpu >= RUN_QUEUE_CPUS) { return IDLE_WFI; }
+    return idle_governor_choose(
+        &cpu_samples[cpu].governor, microseconds(until_ticks, timer_frequency()), IDLE_SUSPEND_RESIDENCY_US,
+        cpu_idle_suspend_available());
+}
 
 static uint64_t load(const uint64_t *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 static void store(uint64_t *p, uint64_t v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
@@ -43,12 +60,12 @@ void cpu_idle_stop(unsigned cpu)
     store(&s->online_since, 0);
     update_end(s);
 }
-void cpu_idle_enter(unsigned cpu, bool wfi)
+void cpu_idle_enter(unsigned cpu, enum idle_state state)
 {
     struct idle_sample *s = &cpu_samples[cpu];
     update_begin(s);
     store(&s->began, timer_ticks());
-    __atomic_store_n(&s->mode, wfi ? 1 : 2, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->mode, (unsigned)state + 1, __ATOMIC_RELEASE);
     update_end(s);
 }
 void cpu_idle_leave(unsigned cpu)
@@ -57,13 +74,19 @@ void cpu_idle_leave(unsigned cpu)
     update_begin(s);
     unsigned mode = __atomic_load_n(&s->mode, __ATOMIC_ACQUIRE);
     uint64_t elapsed = timer_ticks() - load(&s->began);
-    if (mode == 1) {
+    if (mode == IDLE_SUSPEND + 1) {
+        store(&s->suspend, load(&s->suspend) + elapsed);
+        store(&s->suspends, load(&s->suspends) + 1);
+    } else if (mode == IDLE_WFI + 1) {
         store(&s->wfi, load(&s->wfi) + elapsed);
         store(&s->entries, load(&s->entries) + 1);
     } else {
         store(&s->wfe, load(&s->wfe) + elapsed);
         store(&s->events, load(&s->events) + 1);
     }
+    /* Only waits that could sleep train the governor: a WFE wakes on any
+     * event and says nothing about how long the CPU stays idle. */
+    if (mode != IDLE_WFE + 1) { idle_governor_update(&s->governor, microseconds(elapsed, timer_frequency())); }
     __atomic_store_n(&s->mode, 0, __ATOMIC_RELEASE);
     update_end(s);
 }
@@ -81,7 +104,7 @@ bool cpu_idle_command(const char *line)
     for (unsigned i = 0; i < RUN_QUEUE_CPUS; ++i) {
         const struct idle_sample *s = &cpu_samples[i];
         unsigned mode, version;
-        uint64_t active, since, now, wfi, wfe, online, wfi_entries, wfe_entries;
+        uint64_t active, since, now, wfi, wfe, online, wfi_entries, wfe_entries, suspend, suspends;
         do {
             version = __atomic_load_n(&s->version, __ATOMIC_ACQUIRE);
             active = load(&s->online_since);
@@ -93,12 +116,15 @@ bool cpu_idle_command(const char *line)
             online = load(&s->online);
             wfi_entries = load(&s->entries);
             wfe_entries = load(&s->events);
+            suspend = load(&s->suspend);
+            suspends = load(&s->suspends);
             __atomic_thread_fence(__ATOMIC_ACQUIRE);
         } while ((version & 1) || version != __atomic_load_n(&s->version, __ATOMIC_RELAXED));
-        if (mode == 1 && since <= now) { wfi += now - since; }
-        if (mode == 2 && since <= now) { wfe += now - since; }
+        if (mode == IDLE_WFI + 1 && since <= now) { wfi += now - since; }
+        if (mode == IDLE_WFE + 1 && since <= now) { wfe += now - since; }
+        if (mode == IDLE_SUSPEND + 1 && since <= now) { suspend += now - since; }
         if (active && active <= now) { online += now - active; }
-        uint64_t nonidle = online > wfi + wfe ? online - wfi - wfe : 0;
+        uint64_t idle = wfi + wfe + suspend, nonidle = online > idle ? online - idle : 0;
         console_write("CPU ");
         console_u64(i);
         console_write(active ? " online" : " offline");
@@ -112,6 +138,10 @@ bool cpu_idle_command(const char *line)
         console_u64(wfi_entries);
         console_write(" wfe_entries=");
         console_u64(wfe_entries);
+        console_write(" suspend_us=");
+        console_u64(microseconds(suspend, hz));
+        console_write(" suspend_entries=");
+        console_u64(suspends);
         console_write("\n");
     }
     return true;

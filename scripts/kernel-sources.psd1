@@ -38,6 +38,7 @@
         'kernel/ktest/vfs.c'
         'kernel/scheduler/cpu_idle.c'
         'kernel/scheduler/lockup_policy.c'
+        'kernel/scheduler/idle_governor.c'
         'kernel/scheduler/edf.c'
         'kernel/scheduler/futex_queue.c'
         'kernel/core/console.c'

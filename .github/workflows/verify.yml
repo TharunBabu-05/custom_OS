@@ -355,6 +355,9 @@ jobs:
           # Seeded soft and hard lockups on the boot CPU and a worker (task 585).
           python scripts/test-lockup-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Idle states: WFI or PSCI CPU_SUSPEND by predicted idle length (task 584).
+          python scripts/test-idle-states-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Deterministic -icount results for the regression gate (task 621).
           python scripts/perf-benchmarks-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

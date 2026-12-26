@@ -73,8 +73,16 @@ unsigned smp_current_slot(void)
 }
 
 static unsigned worker_count;
-static unsigned spi_next_worker;
 static enum psci_conduit conduit;
+
+bool smp_idle_suspend(void)
+{
+    __asm__ volatile("dsb sy" ::: "memory");
+    if (conduit != PSCI_NONE && psci_call(conduit, PSCI_CPU_SUSPEND, 0) == 0) { return true; }
+    cpu_idle_set_suspend(false); /* refused: use WFI from now on */
+    return false;
+}
+static unsigned spi_next_worker;
 static uint64_t sequence;
 static unsigned batch_mask;
 static bool batch_queue, queue_unverified;
@@ -439,8 +447,12 @@ _Noreturn CPU_LIFECYCLE_CODE void smp_worker_main(struct smp_worker *w, uint64_t
                 __asm__ volatile("dmb sy" ::: "memory");
             }
             if (acquire(&w->request) == seen) {
-                cpu_idle_enter(slot + 1, deep);
-                if (deep) {
+                /* The governor picks WFI or CPU_SUSPEND from recent idle
+                 * lengths (task 584); WFE when no IRQ can wake this CPU. */
+                enum idle_state state = deep ? cpu_idle_choose(slot + 1, 0) : IDLE_WFE;
+                cpu_idle_enter(slot + 1, state);
+                if (state == IDLE_SUSPEND && smp_idle_suspend()) {
+                } else if (deep) {
                     __asm__ volatile("dsb sy; wfi" ::: "memory");
                 } else {
                     __asm__ volatile("wfe" ::: "memory");
@@ -529,6 +541,10 @@ static CPU_LIFECYCLE_CODE bool discover(const void *dtb)
     }
     worker_count = count;
     conduit = method;
+#ifdef OUROS_IDLE_STATES
+    /* PSCI 1.0 reports CPU_SUSPEND through PSCI_FEATURES; 0.2 always has it. */
+    cpu_idle_set_suspend(version < 0x10000 || psci_call(method, PSCI_FEATURES, PSCI_CPU_SUSPEND) >= 0);
+#endif
     return true;
 }
 

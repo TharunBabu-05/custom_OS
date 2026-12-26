@@ -21,6 +21,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Lockup policy test compilation failed' }
     & ./build/app-tests/test-lockup.exe
     if ($LASTEXITCODE -ne 0) { throw 'Lockup policy tests failed' }
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/idle_governor_host.c kernel/scheduler/idle_governor.c -o build/app-tests/test-idle-governor.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Idle governor test compilation failed' }
+    & ./build/app-tests/test-idle-governor.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Idle governor tests failed' }
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/futex_queue_host.c kernel/scheduler/futex_queue.c -o build/app-tests/test-futex-queue.exe
     if ($LASTEXITCODE -ne 0) { throw 'Futex queue test compilation failed' }
     & ./build/app-tests/test-futex-queue.exe

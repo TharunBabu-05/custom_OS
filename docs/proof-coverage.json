@@ -67,7 +67,7 @@
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "421c5db30f4a3970f71ea4c37c29815a781e5e3b74e95161f34e508cba321bd0",
+      "source_sha256": "c27d8ccafb2ab8fd671be71fc546981bd1779810809a5aab61593c5389cfc7a9",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
@@ -319,7 +319,7 @@
     },
     "Diagnostics and build verification": {
       "maturity": "works",
-      "source_sha256": "f9793b22a237d9dd2ac6c822f06d8b3523f86efb68edccd72c8a1267ee69919e",
+      "source_sha256": "636185bb5a75ded964fb3483e9559894349b4afed40c6fccaa3f1d4d9fbc9446",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

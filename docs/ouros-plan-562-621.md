@@ -197,9 +197,24 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 7 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 8 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **584 (2026-12-26): done; QEMU verified locally, CI pending.** Idle CPUs
+  choose between WFI and PSCI `CPU_SUSPEND` standby (power state 0) with a
+  governor (`kernel/scheduler/idle_governor.c`, host tested): the expected
+  idle length is the next known timer event, capped by a running average of
+  the CPU's recent idle periods, against a 1 ms target residency.
+  `smpstart` enables the state when PSCI reports `CPU_SUSPEND`, and a
+  refused call turns it off. `cpuidle` reports time and entries for WFE,
+  WFI and `CPU_SUSPEND` on every CPU. Over a 10 s window an idle four-CPU
+  guest spent 100.0 % of its online time in `CPU_SUSPEND` (99.9 % on the
+  boot CPU), and a multicore FPCHK run still passes
+  (`test-idle-states-qemu.py`). Timer latency stays within budget
+  (`test-cyclic-qemu.py`: p99 2639 us, max 10464 us). Open: QEMU implements
+  the standby state as WFI, so the test checks the governor's choices, not
+  power; powerdown states, which need a resume entry and saved context, are
+  not used; Pi images keep WFI until a capture exists.
 - **585 (2026-12-26): done; QEMU verified locally, CI pending.** Every CPU
   counts its progress (scheduling-loop turns, exceptions from user mode,
   idle waits, guest exits) and its timer interrupts

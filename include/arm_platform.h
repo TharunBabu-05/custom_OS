@@ -32,6 +32,7 @@ static inline uint64_t arm_cpu_affinity(void)
 
 enum psci_conduit { PSCI_NONE, PSCI_HVC, PSCI_SMC };
 #define PSCI_VERSION 0x84000000u
+#define PSCI_CPU_SUSPEND 0xc4000001u
 #define PSCI_CPU_OFF 0x84000002u
 #define PSCI_CPU_ON 0xc4000003u
 #define PSCI_AFFINITY_INFO 0xc4000004u

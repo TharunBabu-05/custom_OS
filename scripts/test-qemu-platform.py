@@ -165,7 +165,8 @@ def pci(isolate):
             for cpu in range(4):
                 line = guest.wait(f"CPU {cpu} online")
                 if cpu:
-                    assert re.search(r"wfi_us=[1-9][0-9]* ", line), line
+                    # A routed worker sleeps in WFI or, chosen by the idle governor, CPU_SUSPEND (task 584).
+                    assert re.search(r"wfi_us=[1-9][0-9]* |suspend_us=[1-9][0-9]* ", line), line
             for cpu in range(1, 4):
                 guest.send("nvmetest msix auto")
                 line = guest.wait("MSI-X SPI=")
