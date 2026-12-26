@@ -515,12 +515,27 @@ static bool assign_sequence(
     slot->una = slot->next = slot->high = isn;
     return true;
 }
+/* With no free slot, give a new connection the TIME-WAIT slot closest to
+ * expiry, as small stacks such as lwIP do. TIME-WAIT only protects its own
+ * 4-tuple from late duplicates; a side that closes first (an SSH or HTTP
+ * server) otherwise holds every slot for 60 s after a burst of sessions. */
+static struct connection *reuse_time_wait(void)
+{
+    struct connection *oldest = NULL;
+    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
+        struct connection *s = &sockets[i];
+        if (s->phase == TIME_WAIT && !s->owner && (!oldest || s->close_by < oldest->close_by)) { oldest = s; }
+    }
+    if (oldest) { memset(oldest, 0, sizeof(*oldest)); }
+    return oldest;
+}
 static struct connection *open_slot(enum net_link_id interface, uint64_t owner, uint64_t now)
 {
     struct connection *slot = NULL;
     for (unsigned i = 0; i < SLOT_COUNT && !slot; ++i) {
         if (sockets[i].phase == FREE) { slot = &sockets[i]; }
     }
+    if (!slot && owned(owner) < OWNER_LIMIT) { slot = reuse_time_wait(); }
     if (!slot || owned(owner) >= OWNER_LIMIT || generation == INT64_MAX) { return NULL; }
     do {
         local_port = local_port == 65535 ? 49152 : local_port + 1;
@@ -1265,6 +1280,7 @@ static void receive_syn(
     }
     struct syn_options options;
     bool reject = !l || (l->connections && admitted >= l->connections);
+    if (!slot && !reject && pending < PENDING_LIMIT) { slot = reuse_time_wait(); }
     uint32_t isn = 0;
     if (!slot || (!reject && pending >= PENDING_LIMIT) || !read_syn(t, header, &options) ||
         (!reject && !initial_sequence(net, to, from, v6 ? 16 : 4, port, peer_port, net->service_time, &isn))) {

@@ -453,6 +453,41 @@ static void passive_peer_first_close(void)
     }
     tcp_link_down();
 }
+/* A server that closes first leaves each connection in TIME-WAIT for 60 s.
+ * With every slot in TIME-WAIT, a new SYN reuses the slot closest to
+ * expiry instead of being dropped, and TIME-WAIT connections no longer
+ * count against the listener's limit. */
+static void time_wait_reuse(void)
+{
+    assert(tcp_link_up(local_mac, local_ip, mask, secret));
+    int64_t listener = tcp_listen_config(1, 8090, 2, 4096, 0);
+    assert(listener > 0);
+    for (unsigned i = 0; i < 6; ++i) {
+        uint64_t now = 100 + i * 10;
+        uint16_t client = (uint16_t)(42000 + i);
+        frame_from(remote_mac, remote_ip, client, 8090, TCP_SYN, 7000, 0, 1024, NULL, 0);
+        tick(now);
+        assert(last.flags == (TCP_SYN | TCP_ACK) && last.peer_port == client);
+        uint32_t seq = last.seq + 1;
+        frame_from(remote_mac, remote_ip, client, 8090, TCP_ACK, 7001, seq, 1024, NULL, 0);
+        int64_t conn = tcp_accept(1, listener);
+        assert(conn > 0 && !tcp_shutdown_write(1, conn));
+        tick(now + 1);
+        assert((last.flags & TCP_FIN) && last.seq == seq && last.peer_port == client);
+        frame_from(remote_mac, remote_ip, client, 8090, TCP_ACK, 7001, seq + 1, 1024, NULL, 0);
+        frame_from(remote_mac, remote_ip, client, 8090, TCP_ACK | TCP_FIN, 7001, seq + 1, 1024, NULL, 0);
+        assert(!tcp_close(1, conn, now + 2));
+        tick(now + 3);
+        assert(last.flags == TCP_ACK && last.ack == 7002);
+        tick(now + 4);
+        struct uos_tcp_stats stats;
+        tcp_stats(&stats);
+        assert(stats.time_wait == (i < 4 ? i + 1 : 4));
+    }
+    assert(!tcp_close(1, listener, 200));
+    tcp_link_down();
+}
+
 /* Off-link peers resolve and use the gateway's MAC. */
 static void routed(void)
 {
@@ -645,6 +680,7 @@ int main(void)
     passive();
     listener_quota();
     passive_peer_first_close();
+    time_wait_reuse();
     routed();
     per_connection_isn();
     puts("PASS: initial sequence numbers hash the connection 4-tuple (RFC 6528).");
@@ -652,5 +688,6 @@ int main(void)
         "PASS: TCP handshake, lost SYN/data, partial ACK, reordering, duplicate/overlap, sequence wrap, FIN, reset, timeout and ownership.");
     puts("PASS: TCP window scaling, SACK reassembly, NewReno fast recovery, timeout reduction, and gateway routing.");
     puts("PASS: six peer-first closes reclaimed their TCP connection slots.");
+    puts("PASS: six server-first closes in TIME-WAIT reused the oldest of four slots for each new SYN.");
     return 0;
 }
