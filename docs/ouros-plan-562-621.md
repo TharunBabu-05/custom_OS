@@ -197,9 +197,24 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 12 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 13 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **576 (2026-12-26): done; QEMU verified locally, CI pending.**
+  `SA_SIGINFO` handlers get a `siginfo_t` with the sender's PID and UID,
+  the code (`SI_USER`, `SI_QUEUE`, `SI_TIMER`, `SEGV_MAPERR`,
+  `CLD_STOPPED`), the SIGSEGV fault address and the queued value.
+  `SIGRTMIN`..`SIGRTMAX` (21–27) queue up to 32 instances, lowest number
+  first and in sending order within one, through `sigqueue` (a magic word
+  on `UOS_SYS_SIGNAL_SEND`, so no new syscall ID); their default ends the
+  process. `uos_signal_take` reads a pending signal of a mask with its
+  siginfo, and an event-set `UOS_EVENT_SIGNAL` entry whose object is that
+  mask becomes readable while one is pending. `SIGCHK.ELF` (app 174) passes
+  40 cases, and POSIXCHK's signal and event-set cases still pass
+  (`test-sigchk-qemu.py`). Open: real-time numbers are 21–27, not Linux's
+  32 and above, because signal masks are 32 bits; no `ucontext_t` (the
+  third argument is null); `sigtimedwait` is the take call plus an event
+  set, not one call.
 - **616 (2026-12-26): done; QEMU verified locally, CI pending.** An EL1
   panic now keeps, in the retained crash record and without allocators or
   VFS: registers, the backtrace, a 16 KiB stack window, the page around

@@ -801,8 +801,38 @@ enum {
     UOS_SIGCONT = 18,
     UOS_SIGTSTP = 20,
     UOS_SIGWINCH = 28,
-    UOS_SIGSYS = 31
+    UOS_SIGSYS = 31,
+    /* Task 576: queued real-time signals, delivered lowest number first and
+     * in order of sending within one number. Their default ends the process. */
+    UOS_SIGRTMIN = 21,
+    UOS_SIGRTMAX = 27
 };
+/* Task 576. A handler installed with UOS_SA_SIGINFO gets (signal, siginfo,
+ * 0); the siginfo lives on the signal frame until the handler returns.
+ * sigqueue: UOS_SYS_SIGNAL_SEND (pid, signal, value, UOS_SIGNAL_QUEUE).
+ * Take one pending signal of a mask, blocked or not, without a handler:
+ * UOS_SYS_SIGNAL_WAIT (mask, UOS_SIGNAL_TAKE, siginfo out or 0) -> signal or
+ * UOS_EAGAIN; wait for it with a UOS_EVENT_SIGNAL entry whose object is the
+ * mask. A full queue makes sigqueue return UOS_EAGAIN. */
+enum {
+    UOS_SIGNAL_QUEUE = 0x53494751,
+    UOS_SIGNAL_TAKE = 2,
+    UOS_SIGQUEUE_MAX = 32,
+    UOS_SI_USER = 0,
+    UOS_SI_QUEUE = -1,
+    UOS_SI_TIMER = -2,
+    UOS_SI_KERNEL = 0x80,
+    UOS_SEGV_MAPERR = 1,
+    UOS_SEGV_ACCERR = 2,
+    UOS_CLD_STOPPED = 5
+};
+struct uos_siginfo {
+    int32_t signo, code;
+    uint64_t pid;
+    uint32_t uid, reserved;
+    uint64_t addr, value;
+};
+_Static_assert(sizeof(struct uos_siginfo) == 40, "siginfo ABI size");
 struct uos_sigaction {
     uint64_t handler, restorer;
 };
@@ -813,6 +843,7 @@ enum {
     UOS_SA_ONSTACK = 1,
     UOS_SA_NODEFER = 2,
     UOS_SA_RESTART = 4, /* restart an interrupted wait instead of returning EINTR (task 548) */
+    UOS_SA_SIGINFO = 8, /* the handler gets a struct uos_siginfo (task 576) */
     UOS_SS_DISABLE = 1,
     UOS_SS_ONSTACK = 2,
     UOS_SIG_BLOCK = 0,

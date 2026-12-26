@@ -184,6 +184,11 @@ struct signal_context {
 };
 struct signal_delivery {
     struct uos_sigaction_ex actions[UOS_SIGWINCH + 1];
+    /* Task 576: who sent each pending standard signal, and the queue of
+     * real-time signals in order of sending. */
+    struct uos_siginfo info[UOS_SIGWINCH + 1];
+    struct uos_siginfo queue[UOS_SIGQUEUE_MAX];
+    unsigned queued;
     struct signal_context contexts[SIGNAL_NEST_LIMIT];
     struct uos_sigstack stack;
     uint64_t cookie;

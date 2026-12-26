@@ -293,6 +293,11 @@ static inline int64_t uos_timer_notify(uint64_t timer, bool enabled)
 static inline int64_t uos_signal_send(uint64_t child, unsigned signal)
 { return uos_call2(UOS_SYS_SIGNAL_SEND, child, signal); }
 static inline int64_t uos_signal_wait(unsigned wait_ms) { return uos_call2(UOS_SYS_SIGNAL_WAIT, wait_ms, 0); }
+/* Task 576: queue a signal with a value; take a pending signal of a mask. */
+static inline int64_t uos_sigqueue(uint64_t pid, unsigned signal, uint64_t value)
+{ return uos_call4(UOS_SYS_SIGNAL_SEND, pid, signal, value, UOS_SIGNAL_QUEUE); }
+static inline int64_t uos_signal_take(uint64_t mask, struct uos_siginfo *info)
+{ return uos_call4(UOS_SYS_SIGNAL_WAIT, mask, UOS_SIGNAL_TAKE, (uintptr_t)info, 0); }
 /* Wait on an aligned 32-bit shared word, or wake up to count of its waiters. */
 static inline int64_t uos_futex_wait(const volatile uint32_t *word, uint32_t expected, unsigned timeout_ms)
 { return uos_call4(UOS_SYS_FUTEX_WAIT, (uintptr_t)word, expected, timeout_ms, 0); }

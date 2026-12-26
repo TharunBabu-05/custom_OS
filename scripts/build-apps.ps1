@@ -101,7 +101,7 @@ try {
         Invoke-Tool gcc @('-mcpu=cortex-a53','-c','user/runtime/ld-ouros.S','-o',"$out/ld-ouros.o")
         Invoke-Tool ld ($shared+@('-o',"$out/LD-OUROS.SO","$out/ld-ouros.o"))
     }
-    if (!$Only -or $Only -eq 'posixchk') {
+    if (!$Only -or $Only -in 'posixchk','sigchk') {
         Invoke-Tool gcc ($flags+@('-c','user/runtime/posix.c','-o',"$out/posix.o"))
         Invoke-Tool gcc ($flags+@('-c','user/runtime/posix_main.c','-o',"$out/posix_main.o"))
         Invoke-Tool gcc ($flags+@('-c','user/runtime/pthread.c','-o',"$out/pthread.o"))
@@ -115,7 +115,7 @@ try {
     $fpApps=@('fpchk','forkchk','libcchk','thrchk','uwasm')
     # Segmented RX/RO/RW applications with writable globals.
     $segmentedApps=@('edit','elfchk','forkchk','libcchk','thrchk','uasm','ucc','umake','ugit','diff','patch','ukv','pkgbuild','perf','ourvm','uld','uar','udbg','uwasm','utun','uraft','uhttpd','ubrowse','ujq','uchat','ulua','ufm','guicomp','uterm','software')
-    foreach ($app in @('hello','counter','fault','badptr','files','leak','spin','busy','kern','text','xstack','echo','pwd','cat','ls','sleep','sleeper','dozer','toolchk','shell','ttychk','ttydeny','mutate','copychk','spawnchk','childchk','orphan','capchk','ttypar','iochk','ioraw','stream','hash','pipechk','datacap','datagen','mvchk','dirchk','replchk','exec','execchk','env','envchk','envrace','profchk','memchk','memdemo','heapchk','heapdemo','ps','v4chk','bigapp','df','udpchk','tcpchk','utccheck','certchk','tlschk','tlsecho','pkgget','grep','wc','head','find','du','cmp','hexdump','wavinfo','wavtone','wavedit','tail','cut','sort','uniq','tr','tar','fdchk','fddup','fdnum','corechk','pkg32','treechk','schedchk','mapcat','vmchk','mmapchk','oomchk','wordchk','thrchk','localchk','largechk','piechk','dynchk','posixchk','pagechk','ports','ipcecho','chanchk','eventchk','limchk','sysstat','procevt','tmrchk','netstat','elfchk','stackchk','fpchk','forkchk','libcchk','tcpsrv','tty','more','edit','compress','fschk','top','login','httpget','forth','svcfuzz','rtchk','fw','doh','webstat','ssh','imgview','software','audiod','ptychk','contain','nschk','govchk','uasm','ucc','umake','ugit','diff','patch','ukv','pkgbuild','perf','ourvm','cube3d','guicomp','uterm','clipd','uld','uar','udbg','uwasm','utun','uraft','uhttpd','ubrowse','ujq','uchat','ulua','ufm','usynth','ufuse','ubackup','auditd','secchk','umux','ucrash','ustrace','upcap','osctl','portdiag','init','uprof','date','faultchk')) {
+    foreach ($app in @('hello','counter','fault','badptr','files','leak','spin','busy','kern','text','xstack','echo','pwd','cat','ls','sleep','sleeper','dozer','toolchk','shell','ttychk','ttydeny','mutate','copychk','spawnchk','childchk','orphan','capchk','ttypar','iochk','ioraw','stream','hash','pipechk','datacap','datagen','mvchk','dirchk','replchk','exec','execchk','env','envchk','envrace','profchk','memchk','memdemo','heapchk','heapdemo','ps','v4chk','bigapp','df','udpchk','tcpchk','utccheck','certchk','tlschk','tlsecho','pkgget','grep','wc','head','find','du','cmp','hexdump','wavinfo','wavtone','wavedit','tail','cut','sort','uniq','tr','tar','fdchk','fddup','fdnum','corechk','pkg32','treechk','schedchk','mapcat','vmchk','mmapchk','oomchk','wordchk','thrchk','localchk','largechk','piechk','dynchk','posixchk','pagechk','ports','ipcecho','chanchk','eventchk','limchk','sysstat','procevt','tmrchk','netstat','elfchk','stackchk','fpchk','forkchk','libcchk','tcpsrv','tty','more','edit','compress','fschk','top','login','httpget','forth','svcfuzz','rtchk','fw','doh','webstat','ssh','imgview','software','audiod','ptychk','contain','nschk','govchk','uasm','ucc','umake','ugit','diff','patch','ukv','pkgbuild','perf','ourvm','cube3d','guicomp','uterm','clipd','uld','uar','udbg','uwasm','utun','uraft','uhttpd','ubrowse','ujq','uchat','ulua','ufm','usynth','ufuse','ubackup','auditd','secchk','umux','ucrash','ustrace','upcap','osctl','portdiag','init','uprof','date','faultchk','sigchk')) {
         if ($Only -and $app -ne $Only) { continue }
         $name=$app.ToUpperInvariant()
         $appFlags=if ($app -eq 'shell') { $flags+@('-Oz','-fomit-frame-pointer','-flto') } else { $flags }
@@ -176,7 +176,7 @@ try {
         }
         Invoke-Tool gcc ($appFlags+@('-c',"user/applications/$app.c",'-o',"$out/$app.o"))
         $extra=@()
-        if ($app -eq 'posixchk') { $extra+=@("$out/libposix.a") }
+        if ($app -in 'posixchk','sigchk') { $extra+=@("$out/libposix.a") }
         if ($app -eq 'shell') { $extra+=@("$out/app_args-shell.o") }
         if ($app -eq 'libcchk') { $extra+=@("$out/memory-neon-dispatch.o","$out/memory-neon.o") }
         if ($app -eq 'uwasm') {

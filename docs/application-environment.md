@@ -176,3 +176,30 @@ Signal masks and alternate stacks belong to individual execution contexts.
 An alternate stack is cleared on exec. Threads inherit the creating thread's
 mask and start with the alternate stack disabled. This is an AArch64 runtime
 capability.
+
+### Signal information and real-time signals
+
+A handler installed with `SA_SIGINFO` (`sa_sigaction`) receives
+`(signal, siginfo_t *, NULL)`. `si_signo`, `si_code` (`SI_USER` from
+`kill`/`raise`, `SI_QUEUE` from `sigqueue`, `SI_TIMER`, `SEGV_MAPERR`,
+`CLD_STOPPED`, `SI_KERNEL`), `si_pid` and `si_uid` of the sender,
+`si_addr` for SIGSEGV and `si_value` for `sigqueue` are filled in. The
+siginfo lives on the signal frame until the handler returns; a handler
+without `SA_SIGINFO` still gets the signal number only (and SIGSEGV's
+address as its second argument).
+
+`SIGRTMIN` (21) to `SIGRTMAX` (27) are queued real-time signals: up to 32
+instances wait per process, lower numbers are delivered first and one
+number's instances in the order sent, a full queue makes `sigqueue` fail
+with `EAGAIN`, ignoring a signal drops its queued instances, and the
+default action ends the process. A standard signal sent while pending is
+not queued again. The numbers differ from Linux, where 32 and above are
+real-time; OurOS signal masks are 32 bits.
+
+A pending signal can also be read without a handler, as with a signalfd:
+`uos_signal_take(mask, &info)` returns one pending signal of the mask,
+blocked or not, with its `struct uos_siginfo`, or `UOS_EAGAIN`. An
+event-set entry with source `UOS_EVENT_SIGNAL` and that mask as its object
+becomes readable while one of those signals is pending (object zero keeps
+its meaning: any unblocked pending signal). `SIGCHK.ELF` runs 40
+conformance cases (`scripts/test-sigchk-qemu.py`).

@@ -52,7 +52,10 @@ static unsigned event_ready(struct process *p, const struct uos_event *event, ui
             if (!child) { return UOS_EVENT_HANGUP; }
             return proc_live(child) ? 0 : UOS_EVENT_READ;
         }
-        case UOS_EVENT_SIGNAL: return proc_ready_signals(p) ? UOS_EVENT_READ : 0;
+        /* Object zero: an unblocked signal is pending. A mask (task 576):
+         * one of those signals is pending, blocked or not. */
+        case UOS_EVENT_SIGNAL:
+            return (object ? p->pending_signals & (unsigned)object : proc_ready_signals(p)) ? UOS_EVENT_READ : 0;
         case UOS_EVENT_TIMER: {
             return proc_numbered_timer_token(p, object)
                 ? UOS_EVENT_HANGUP
@@ -303,7 +306,7 @@ static int64_t event_valid(struct process *p, const struct uos_event *event)
         allowed |= UOS_EVENT_FIN_ACK;
     }
     if (event->source < UOS_EVENT_LISTENER || event->source > UOS_EVENT_FD || !event->events ||
-        (event->events & ~allowed) || (event->source == UOS_EVENT_SIGNAL && event->object)) {
+        (event->events & ~allowed) || (event->source == UOS_EVENT_SIGNAL && (event->object >> 32))) {
         return UOS_ERROR;
     }
     return network && !(p->permissions & UOS_ALLOW_NETWORK) ? UOS_EACCES : 0;

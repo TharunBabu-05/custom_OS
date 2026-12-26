@@ -1140,7 +1140,7 @@ int sigaction(int signal, const struct sigaction *action, struct sigaction *old)
 #else
     struct uos_sigaction_ex request = {0}, previous;
     if (action) {
-        if (action->sa_flags & ~(SA_ONSTACK | SA_NODEFER | SA_RESTART)) {
+        if (action->sa_flags & ~(SA_ONSTACK | SA_NODEFER | SA_RESTART | SA_SIGINFO)) {
             errno = EINVAL;
             return -1;
         }
@@ -1153,13 +1153,22 @@ int sigaction(int signal, const struct sigaction *action, struct sigaction *old)
         UOS_SYS_SIGACTION, (unsigned)signal, action ? (uintptr_t)&request : 0, old ? (uintptr_t)&previous : 0,
         UOS_SIG_EXTENDED);
     if (status >= 0 && old) {
-        *old = (struct sigaction){(void (*)(int))(uintptr_t)previous.code.handler, previous.mask, (int)previous.flags};
+        *old = (struct sigaction){
+            .sa_handler = (void (*)(int))(uintptr_t)previous.code.handler,
+            .sa_mask = previous.mask,
+            .sa_flags = (int)previous.flags};
     }
     return (int)result(status);
 #endif
 }
 int kill(pid_t pid, int signal) { return (int)result(uos_call2(UOS_SYS_SIGNAL_SEND, (uint64_t)pid, (unsigned)signal)); }
 int raise(int signal) { return kill(getpid(), signal); }
+int sigqueue(pid_t pid, int signal, union sigval value)
+{
+    uint64_t bits = 0;
+    memcpy(&bits, &value, sizeof(value));
+    return (int)result(uos_call4(UOS_SYS_SIGNAL_SEND, (uint64_t)pid, (unsigned)signal, bits, UOS_SIGNAL_QUEUE));
+}
 
 static const char *socket_path(const struct sockaddr *address, socklen_t bytes, char path[48])
 {
