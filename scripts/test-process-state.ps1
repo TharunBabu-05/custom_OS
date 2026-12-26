@@ -4,7 +4,7 @@ param([string]$HostCompiler='C:/msys64/mingw64/bin/gcc.exe')
 Push-Location $ProjectRoot
 try {
     New-Item -ItemType Directory -Force build/app-tests | Out-Null
-    # Process lifecycle history ring, scheduler queues and timer objects.
+    # Process lifecycle history ring, scheduler queues, lockup policy and timer objects.
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/process_events_host.c kernel/process/process_events.c -o build/app-tests/test-process-events.exe
     if ($LASTEXITCODE -ne 0) { throw 'Process event test compilation failed' }
     & ./build/app-tests/test-process-events.exe
@@ -17,6 +17,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Run queue test compilation failed' }
     & ./build/app-tests/test-run-queue.exe
     if ($LASTEXITCODE -ne 0) { throw 'Run queue tests failed' }
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/lockup_host.c kernel/scheduler/lockup_policy.c -o build/app-tests/test-lockup.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Lockup policy test compilation failed' }
+    & ./build/app-tests/test-lockup.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Lockup policy tests failed' }
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/futex_queue_host.c kernel/scheduler/futex_queue.c -o build/app-tests/test-futex-queue.exe
     if ($LASTEXITCODE -ne 0) { throw 'Futex queue test compilation failed' }
     & ./build/app-tests/test-futex-queue.exe

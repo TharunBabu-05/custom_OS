@@ -32,8 +32,10 @@ SUITES = {
                  "lib/crypto.c"], []),
     "block-queue": (["tests/block_queue_host.c", "drivers/storage/block_queue.c", "drivers/storage/block.c"], []),
     "heap": (["tests/heap_host.c", "kernel/memory/heap.c"], []),
+    "lockup": (["tests/lockup_host.c", "kernel/scheduler/lockup_policy.c"], []),
 }
 TRACKED = ["kernel/scheduler/run_queue.c", "kernel/scheduler/edf.c", "kernel/scheduler/deadline_queue.c",
+           "kernel/scheduler/lockup_policy.c",
            "kernel/process/user_vm.c", "kernel/memory/pages.c", "kernel/memory/heap.c",
            "drivers/storage/block_queue.c", "filesystem/ramfs.c"]
 

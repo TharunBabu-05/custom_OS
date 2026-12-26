@@ -1,6 +1,7 @@
 #include "ourhv.h"
 #include "ourhv_internal.h"
 #include "console.h"
+#include "lockup.h"
 #include "cpu.h"
 #include "heap.h"
 #include "irq.h"
@@ -570,6 +571,7 @@ static void lane_loop(struct hv_lane_job *job)
     struct hv_gic *gic = cpu_gic(vm, cpu);
     uint64_t hz = timer_frequency(), kick_window = hz / 2000 + 1;
     for (unsigned i = 0; i < 128 && !job->reason; ++i) {
+        lockup_progress(); /* a guest exit is progress (task 585) */
         if (job->worker_only && __atomic_load_n(&vm->stop_workers, __ATOMIC_ACQUIRE)) {
             job->reason = HV_EXIT_BUDGET;
             break;

@@ -8,7 +8,8 @@
     "kernel/process/user_vm.c": 84,
     "kernel/scheduler/deadline_queue.c": 100,
     "kernel/scheduler/edf.c": 100,
+    "kernel/scheduler/lockup_policy.c": 100,
     "kernel/scheduler/run_queue.c": 100
   },
-  "total": 79
+  "total": 80
 }

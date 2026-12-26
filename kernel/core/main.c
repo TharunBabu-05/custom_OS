@@ -65,6 +65,7 @@ unsigned hardening_canary_probe(void)
 #include "platform_health.h"
 #include "pi5_pcie.h"
 #include "crash.h"
+#include "lockup.h"
 #include "installer.h"
 #include "iso9660.h"
 #include "foreign_commands.h"
@@ -1072,6 +1073,7 @@ static void command(const char *line)
     if (iso_command(line, firmware_dtb)) { return; }
     if (foreign_command(line, firmware_dtb)) { return; }
     if (cpu_idle_command(line) || attest_command(line) || keyring_command(line) || audit_command(line)) { return; }
+    if (lockup_command(line)) { return; }
     if (maintenance_command(line)) { return; }
     if (page_swap_command(line, firmware_dtb)) { return; }
     if (rp1_command(line, firmware_dtb, board.uart_base)) { return; }
@@ -1632,7 +1634,10 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
     console_write("Kernel monitor ready. Type help.\n> ");
     struct terminal_line line;
     (void)terminal_begin(&line, TERMINAL_BYTES);
+    /* Watch the monitor loop for soft lockups, but not a command (task 585). */
+    (void)lockup_soft_scope(true);
     for (;;) {
+        lockup_progress();
         irq_run_deferred();
         crash_service();
         audit_service();
@@ -1662,7 +1667,9 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
             case TERM_RX_REJECT: console_write("\nSerial receive error; input discarded.\n"); break;
             case TERM_LINE:
                 console_write("\n");
+                (void)lockup_soft_scope(false);
                 command(line.bytes);
+                (void)lockup_soft_scope(true);
                 break;
         }
         (void)terminal_begin(&line, TERMINAL_BYTES);

@@ -151,6 +151,9 @@ static const char *symbol(const unsigned char *table, size_t bytes, uint64_t add
     return NULL;
 }
 
+const char *crash_kernel_symbol(uint64_t address, uint64_t *delta)
+{ return symbol(__crash_symbols, (size_t)(__crash_symbols_end - __crash_symbols), address, delta); }
+
 static void trace(const unsigned char *table, size_t bytes)
 {
     console_write(pending.user ? "EL0 crash " : "EL1 crash ");

@@ -10,6 +10,7 @@ param([ValidateSet('check','virt','rpi5','rpi_zero2w','handoff-test')][string]$T
       [ValidateSet('auto','on','off')][string]$BranchProtection='auto',
       [ValidateSet('auto','on','off')][string]$Kaslr='auto',
       [ValidateSet('auto','on','off')][string]$Tickless='auto',
+      [ValidateSet('auto','on','off')][string]$Lockup='auto',
       [ValidateSet('auto','on','off')][string]$ConsoleTxRing='auto')
 . "$PSScriptRoot/windows-tools.ps1"
 . "$PSScriptRoot/compact-symbols.ps1"
@@ -171,6 +172,11 @@ try {
         # fixed slot until a Pi 5 capture exists.
         if ($Kaslr -eq 'on' -or ($Kaslr -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
             $common+='-DOUROS_KASLR'
+        }
+        # Soft and hard lockup detection (task 585). Pi images leave it out
+        # until a Pi 5 capture exists.
+        if ($Lockup -eq 'on' -or ($Lockup -eq 'auto' -and $Target -in @('virt','handoff-test'))) {
+            $common+='-DOUROS_LOCKUP'
         }
         # Console transmit ring (task 525). Pi images keep the polled PL011 path
         # until a capture shows the ring draining from the tick on the Pi 5.
