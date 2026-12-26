@@ -522,7 +522,9 @@ static void route_rcu_tests(void)
         assert(GetExitCodeThread(readers[cpu], &status) && status == 0);
         assert(CloseHandle(readers[cpu]));
     }
-    puts("PASS: retired routes survive a held grace period and four concurrent readers see complete publications.");
+    printf(
+        "PASS: retired routes survive a held grace period and %u concurrent readers see complete publications.\n",
+        (unsigned)RCU_CPUS);
 }
 
 static void time_tests(void)

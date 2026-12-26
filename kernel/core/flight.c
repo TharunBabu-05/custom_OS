@@ -39,6 +39,7 @@ struct hook_bank {
     } lane[FLIGHT_CPUS];
 };
 static struct hook_bank hooks[PROBE_HOOKS];
+_Static_assert((unsigned)RCU_CPUS >= (unsigned)FLIGHT_CPUS, "probe readers use flight_cpu() as their RCU slot");
 
 static unsigned flight_cpu(void)
 {

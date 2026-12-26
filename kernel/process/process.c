@@ -11,6 +11,7 @@ struct process *proc_tasks;
 static uint64_t proc_view_owner;
 
 static struct rcu_domain proc_inventory_rcu;
+_Static_assert((unsigned)RCU_CPUS >= (unsigned)SMP_LOCK_SLOTS, "worker snapshots read with CPU index slot + 1");
 
 static struct proc_inventory *proc_inventory[RCU_SLOTS];
 

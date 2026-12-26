@@ -3,7 +3,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { RCU_SLOTS = 3, RCU_CPUS = 4 };
+/* One reader slot per CPU: the boot CPU and up to seven workers
+ * (SMP_WORKER_LIMIT). Callers pass the boot CPU as 0, worker N as N + 1. */
+enum { RCU_SLOTS = 3, RCU_CPUS = 8 };
 struct rcu_domain {
     uint64_t epoch;
     uint64_t readers[RCU_CPUS]; /* epoch+1, or zero at a quiescent point */
