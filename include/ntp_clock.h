@@ -8,9 +8,9 @@
 #include <stdint.h>
 
 enum {
-    NTP_SLEW_PPM = 500,          /* phase corrections run at most this fast */
+    NTP_SLEW_PPM = 500, /* phase corrections run at most this fast */
     NTP_FREQ_LIMIT_PPB = 500000, /* frequency corrections stay within +-500 ppm */
-    NTP_FREQ_GAIN = 4,           /* the frequency follows offset/interval over this many polls */
+    NTP_FREQ_GAIN = 4, /* the frequency follows offset/interval over this many polls */
 };
 #define NTP_STEP_NS 128000000LL /* larger forward offsets step, as ntpd does */
 #define NTP_NS 1000000000LL

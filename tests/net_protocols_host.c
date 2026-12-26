@@ -544,6 +544,44 @@ static void time_tests(void)
     packet[24] ^= 1;
     packet[0] = 0xe4;
     assert(!sntp_reply(packet, sizeof(packet), nonce, &time));
+
+    /* Full NTP stamps (task 591): 1970, nanoseconds and the 2036 era change. */
+    assert(ntp_stamp_from_ns(0) == 2208988800ULL << 32);
+    const int64_t s = 1000000000;
+    for (int64_t ns = 0; ns < 4 * s; ns += 333333333) {
+        int64_t at = 1798761600LL * s + ns, back = ntp_stamp_to_ns(ntp_stamp_from_ns(at));
+        assert(back <= at && at - back <= 1);
+    }
+    int64_t after_2036 = 2240611200LL * s + 500000000; /* 2041-01-01T00:00:00.5Z */
+    assert((ntp_stamp_from_ns(after_2036) >> 32) < 3155673600ULL);
+    assert(after_2036 - ntp_stamp_to_ns(ntp_stamp_from_ns(after_2036)) <= 1);
+    /* A request carries its origin; the reply must echo it exactly. */
+    uint64_t origin = ntp_stamp_from_ns(1798761600LL * s + 123456789);
+    ntp_request(packet, origin);
+    assert(
+        packet[0] == 0x23 && net_be32(packet + 40) == (uint32_t)(origin >> 32) &&
+        net_be32(packet + 44) == (uint32_t)origin);
+    packet[0] = 0x24;
+    packet[1] = 1;
+    memcpy(packet + 24, packet + 40, 8);
+    ntp_put_stamp(packet + 32, ntp_stamp_from_ns(1798761600LL * s + 200000000));
+    ntp_put_stamp(packet + 40, ntp_stamp_from_ns(1798761600LL * s + 200500000));
+    int64_t rx, tx;
+    assert(ntp_reply_times(packet, sizeof(packet), origin, &rx, &tx));
+    assert(1798761600LL * s + 200000000 - rx <= 1 && 1798761600LL * s + 200500000 - tx <= 1);
+    assert(!ntp_reply_times(packet, sizeof(packet), origin + 1, &rx, &tx));
+    assert(!ntp_reply_times(packet, sizeof(packet) - 1, origin, &rx, &tx));
+    /* Transmit before receive, unsynchronized and a root delay over 2 s are refused. */
+    ntp_put_stamp(packet + 40, ntp_stamp_from_ns(1798761600LL * s + 100000000));
+    assert(!ntp_reply_times(packet, sizeof(packet), origin, &rx, &tx));
+    ntp_put_stamp(packet + 40, ntp_stamp_from_ns(1798761600LL * s + 200500000));
+    packet[0] = 0xe4;
+    assert(!ntp_reply_times(packet, sizeof(packet), origin, &rx, &tx));
+    packet[0] = 0x24;
+    net_put32(packet + 8, 3 * 65536);
+    assert(!ntp_reply_times(packet, sizeof(packet), origin, &rx, &tx));
+    net_put32(packet + 8, 0);
+    assert(ntp_reply_times(packet, sizeof(packet), origin, &rx, &tx));
 }
 
 static enum block_result no_tcp_wire(void *unused, const struct tcp_packet *packet)

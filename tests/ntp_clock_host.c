@@ -8,7 +8,8 @@ enum { HZ = 62500000 };
 
 static int64_t abs64(int64_t v) { return v < 0 ? -v : v; }
 /* Counter ticks after true_ns of real time on a counter off by ppm. */
-static uint64_t counter(int64_t true_ns, double ppm) { return (uint64_t)((double)true_ns * (1 + ppm / 1e6) * HZ / 1e9); }
+static uint64_t counter(int64_t true_ns, double ppm)
+{ return (uint64_t)((double)true_ns * (1 + ppm / 1e6) * HZ / 1e9); }
 
 /* Disciplines a clock whose counter is off by ppm, with +-jitter_ns
  * measurement noise; returns the largest |offset| over the last half. */
@@ -92,7 +93,8 @@ int main(void)
     /* A rate error past the limit is held at 500 ppm. */
     (void)discipline(-900, 0, 16 * NTP_NS, 40, &freq);
     assert(freq == NTP_FREQ_LIMIT_PPB);
-    printf("PASS: NTP clock on-wire offset, 500 ppm slews both ways without going backward, and "
-           "frequency discipline of 200 and 150 ppm counters with and without 1 ms noise.\n");
+    printf(
+        "PASS: NTP clock on-wire offset, 500 ppm slews both ways without going backward, and "
+        "frequency discipline of 200 and 150 ppm counters with and without 1 ms noise.\n");
     return 0;
 }
