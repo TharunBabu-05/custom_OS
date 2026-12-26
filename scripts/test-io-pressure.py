@@ -18,7 +18,9 @@ FORMAT = runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))["format_copy"]
 PRESSURE = (r"VM pressure v1 resident=(\d+) shared=(\d+) pinned=(\d+) dirty=(\d+) swapped=(\d+) "
             r"low=(\d+) high=(\d+) pressure_events=(\d+) evictions=(\d+)")
 SAMPLES = 128
-COMPLETION = r"VirtIO worker batches {} cpu1=(\d+) cpu2=(\d+) cpu3=(\d+) boot=(\d+)"
+# Four CPUs: workers cpu1-cpu3. The kernel lists every worker slot (task 619);
+# the slots this guest does not have must stay at zero.
+COMPLETION = r"VirtIO worker batches {} cpu1=(\d+) cpu2=(\d+) cpu3=(\d+)(?: cpu[4-9]=0)* boot=(\d+)"
 
 
 def counters(guest):
