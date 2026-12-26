@@ -1,4 +1,5 @@
 #include "firewall.h"
+#include "fault_inject.h"
 #include "net_wire.h"
 #include <string.h>
 #ifdef OUROS_KERNEL_TRACE
@@ -243,6 +244,7 @@ bool firewall_frame_on(unsigned interface, unsigned direction, const void *frame
 {
     const uint8_t *wire = frame;
     if (!wire || bytes < 14 || direction < UOS_FW_IN || direction > UOS_FW_OUT) { return false; }
+    if (fault_inject(direction == UOS_FW_IN ? FAULT_NET_RX : FAULT_NET_TX)) { return false; }
     unsigned type = net_be16(wire + 12);
 #ifdef OUROS_KERNEL_TRACE
     packet_capture_frame(interface, direction, type, frame, bytes);

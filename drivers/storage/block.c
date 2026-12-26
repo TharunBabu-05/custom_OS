@@ -1,4 +1,5 @@
 #include "block.h"
+#include "fault_inject.h"
 
 /* The boot CPU owns the cache and transports. EL0 slices may only peek at
  * published clean sectors, with the writer quiesced for the whole round. */
@@ -196,6 +197,7 @@ static enum block_result read_window(const struct block_device *device, uint64_t
 }
 enum block_result block_read_window(const struct block_device *device, uint64_t lba, void *sector, unsigned contiguous)
 {
+    if (fault_inject(FAULT_BLOCK_READ)) { return BLOCK_IO; }
     enum block_result r = read_window(device, lba, sector, contiguous);
     if (r == BLOCK_OK && device->io_stats) { ++device->io_stats->read_sectors; }
     return r;
@@ -314,6 +316,7 @@ enum block_result block_write(const struct block_device *device, uint64_t lba, c
 {
     if (!device || !sector) { return BLOCK_ARGUMENT; }
     if (lba >= device->sectors) { return BLOCK_RANGE; }
+    if (fault_inject(FAULT_BLOCK_WRITE)) { return BLOCK_IO; }
     if (!device->capacity_known || !device->write || !device->flush) { return BLOCK_UNSUPPORTED; }
     if (stage.count && same_transport(device, stage.device)) {
         enum block_result result = drain_stage(device);
