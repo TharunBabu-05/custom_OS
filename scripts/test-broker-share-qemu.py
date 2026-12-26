@@ -94,7 +94,10 @@ def storms(guest, log, count, scale=1):
         time.sleep(0.3)
     guest.send("waitall")
     end = time.monotonic() + 240 * scale
-    while sum(line.count(" exit=") for line in log.lines if "job pid=" in line) < count:
+    # Background jobs and the shell share the console, so a job's
+    # "job pid=N exit=C" can be split by a storm's PASS line ("job pid=PASS:
+    # ..." then "N exit=C"): count "N exit=C" wherever it lands.
+    while sum(len(re.findall(r"\b\d+ exit=-?\d+", line)) for line in log.lines) < count:
         guest.wait(" exit=", max(1, end - time.monotonic()))
     time.sleep(0.5)
     passed = sum(line.count("PASS: fork storm reaped 100 children") for line in log.lines)
