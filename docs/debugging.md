@@ -391,3 +391,28 @@ leaked, `vmaudit` passes and every workload passes again.
 
 Open: the kernel heap (`kmalloc`) is not a site yet, since its failures need
 a per-system-call scope to stay out of interrupt and boot paths.
+
+## Kernel crash dumps
+
+With `ouros.crash=on` (or `crash on`), an EL1 panic copies its state into
+a retained RAM record ([kernel/core/crash.c](../kernel/core/crash.c)):
+registers, ESR/FAR, up to 16 frame-pointer frames, a 16 KiB stack window,
+the 4 KiB page around a data or instruction abort's fault address, and 512
+bytes behind each register that points into mapped normal memory (checked
+with an address translation first, never touching device memory). The
+copy uses no allocator and no filesystem. After a warm reset, `datainit`
+writes `/data/kernel.core`: an ELF core with one load segment per region
+and a note in which the kernel named each backtrace frame from its own
+symbol table, so the dump reads without a symbol file.
+
+```text
+panictest null|write|undef|bug|align    seed one EL1 panic (null load, store to
+                                        read-only data, UDF, BRK, unaligned LDXR)
+ucrash /data/kernel.core all            class, registers, named frames, regions
+ucrash /data/kernel.core mem=x0         64 bytes of recorded memory at x0
+```
+
+`scripts/test-crash-dump-qemu.py` seeds all five panics, resets after each
+and checks that `ucrash` reports the exception class, names the probe and
+`crash_panic_test` in the backtrace, lists more than the stack, and shows
+the marker each probe pointed x0 at.

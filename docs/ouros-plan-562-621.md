@@ -197,9 +197,24 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 11 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 12 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **616 (2026-12-26): done; QEMU verified locally, CI pending.** An EL1
+  panic now keeps, in the retained crash record and without allocators or
+  VFS: registers, the backtrace, a 16 KiB stack window, the page around
+  the fault address and 512 bytes behind every register that points into
+  mapped normal memory (address translation first; PAN cleared only for
+  the copy). After a warm reset `/data/kernel.core` holds one load segment
+  per region and a note with each frame named by the kernel's own symbol
+  table, so `ucrash` needs no symbol file; `ucrash CORE mem=xN|ADDRESS`
+  shows recorded memory. `panictest null|write|undef|bug|align` seeds five
+  panics; each gave a core with the right exception class, the probe and
+  its caller in the backtrace, 8–10 memory regions and the marker at x0
+  (`test-crash-dump-qemu.py`); the existing panic and EL0 core checks
+  pass. Open: only boot-CPU panics were seeded (a worker's stack is outside
+  the recorded window), and the dump lives in RAM until the next boot, so
+  a cold power cut loses it.
 - **620 (2026-12-26): done; QEMU verified locally, CI pending.** QEMU test
   kernels (`-FaultInject`, not Pi images) fail chosen operations from one
   seeded policy (`lib/fault_policy.c`, host tested): `faultinject SITE

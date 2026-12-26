@@ -1442,6 +1442,13 @@ static void command(const char *line)
             return;
         }
         __asm__ volatile("brk #0x42");
+    } else if (line[0] == 'p' && line[1] == 'a' && line[2] == 'n' && line[3] == 'i' && line[4] == 'c' &&
+               line[5] == 't' && line[6] == 'e' && line[7] == 's' && line[8] == 't' && line[9] == ' ') {
+        if (!network_worker_stop()) {
+            console_write("Panic test refused: Wi-Fi worker still running.\n");
+            return;
+        }
+        (void)crash_panic_test(line + 10);
     } else if (*line) {
         console_write("Unknown command. Type help.\n");
     }

@@ -7,7 +7,8 @@ enum { CORE_LIMIT = 65536, SYMBOL_LIMIT = 8 * 1024 * 1024, CORE_FRAMES = 16 };
 
 struct dump {
     struct blob file;
-    const unsigned char *status, *details;
+    const unsigned char *status, *details, *names;
+    size_t names_bytes;
     char path[DEV_PATH];
     unsigned frames, segments;
 };
@@ -30,6 +31,9 @@ static bool notes(struct dump *d, struct blob b)
                 if (d->details || bytes < 40 || (bytes - 32) % 8 || (bytes - 32) / 8 > CORE_FRAMES) { return false; }
                 d->details = data;
                 d->frames = (unsigned)(bytes - 32) / 8;
+            } else if (type == 0x4f530003 && bytes && !data[bytes - 1]) {
+                d->names = data;
+                d->names_bytes = (size_t)bytes;
             } else if (type == 0x4f530002 && bytes > 1 && bytes <= sizeof(d->path) && data[0] == '/' &&
                        !data[bytes - 1]) {
                 uint64_t i = 0;
@@ -104,7 +108,16 @@ static void backtrace(const struct dump *d, struct blob syms)
         uint64_t pc = le(d->details + 32 + 8 * i, 8);
         struct symbol sym = pc >= bias ? find_symbol(syms, pc - bias) : (struct symbol){0};
         printf("#%u 0x%llx", i, (unsigned long long)pc);
-        if (sym.name) { printf(" %s+0x%llx", (const char *)sym.name, (unsigned long long)sym.delta); }
+        if (sym.name) {
+            printf(" %s+0x%llx", (const char *)sym.name, (unsigned long long)sym.delta);
+        } else if (d->names) {
+            /* The kernel named its own frames when it saved the core. */
+            const char *name = (const char *)d->names;
+            for (unsigned skip = i; skip && name < (const char *)d->names + d->names_bytes; --skip) {
+                name += strlen(name) + 1;
+            }
+            if (name < (const char *)d->names + d->names_bytes && *name) { printf(" %s", name); }
+        }
         uos_puts("\n");
     }
 }
@@ -121,8 +134,44 @@ static void maps(const struct dump *d)
             flags & 1 ? 'x' : '-', (unsigned long long)le(p + 8, 8), (unsigned long long)le(p + 32, 8));
     }
 }
+/* mem=ADDRESS or mem=xN: 64 bytes of recorded memory at that address. */
+static bool memory(const struct dump *d, const char *where)
+{
+    uint64_t address = 0;
+    if (where[0] == 'x' && where[1] >= '0' && where[1] <= '9') {
+        unsigned n = (unsigned)strtoul(where + 1, NULL, 10);
+        if (n > 30) { return false; }
+        address = le(d->status + 112 + 8 * n, 8);
+    } else {
+        char *end;
+        address = strtoull(where, &end, 16);
+        if (end == where || *end) { return false; }
+    }
+    for (unsigned i = 0; i < d->segments; ++i) {
+        const unsigned char *p = phdr(d, i);
+        uint64_t start = le(p + 16, 8), bytes = le(p + 32, 8);
+        if (le(p, 4) != 1 || address < start || address - start >= bytes) { continue; }
+        uint64_t n = bytes - (address - start) < 64 ? bytes - (address - start) : 64;
+        const unsigned char *data = at(d->file, le(p + 8, 8) + (address - start), (size_t)n);
+        if (!data) { return false; }
+        for (uint64_t row = 0; row < n; row += 16) {
+            printf("0x%llx:", (unsigned long long)(address + row));
+            for (uint64_t j = row; j < row + 16 && j < n; ++j) { printf(" %02x", data[j]); }
+            uos_puts("  ");
+            for (uint64_t j = row; j < row + 16 && j < n; ++j) {
+                char c = data[j] >= 32 && data[j] < 127 ? (char)data[j] : '.';
+                uos_write(&c, 1);
+            }
+            uos_puts("\n");
+        }
+        return true;
+    }
+    printf("0x%llx is not in the recorded memory\n", (unsigned long long)address);
+    return true;
+}
 static bool report(const char *command, const struct dump *d, struct blob syms)
 {
+    if (!strncmp(command, "mem=", 4)) { return memory(d, command + 4); }
     bool all = !strcmp(command, "all");
     if (all || !strcmp(command, "summary")) {
         summary(d);
@@ -183,7 +232,7 @@ int app_main(void)
     if (argc < 2 || argc > 4 || uos_arg(1, path, sizeof(path)) <= 0 ||
         (argc >= 3 && uos_arg(2, command, sizeof(command)) <= 0) ||
         (argc == 4 && uos_arg(3, symbol_path, sizeof(symbol_path)) <= 0)) {
-        uos_puts("Usage: ucrash CORE [all|summary|regs|bt|maps|-i [SYMBOLS.ELF|FILE.SYM]]\n");
+        uos_puts("Usage: ucrash CORE [all|summary|regs|bt|maps|mem=ADDRESS|mem=xN|-i [SYMBOLS.ELF|FILE.SYM]]\n");
         return 2;
     }
     struct dump d = {0};
@@ -203,7 +252,7 @@ int app_main(void)
     int result = 0;
     if (!strcmp(command, "-i")) {
         summary(&d);
-        uos_puts("summary | regs | bt | maps | all | quit\n");
+        uos_puts("summary | regs | bt | maps | mem=ADDRESS | mem=xN | all | quit\n");
         for (;;) {
             uos_puts("ucrash> ");
             if (uos_readline(command, sizeof(command)) < 0 || !strcmp(command, "quit")) { break; }

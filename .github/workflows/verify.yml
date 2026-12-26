@@ -644,6 +644,9 @@ jobs:
           & scripts/test-framebuffer.ps1 -HostCompiler $env:OUROS_HOST_CC -Image $image
           python scripts/test-qemu-diagnostics.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Kernel crash dumps from five seeded panics (task 616).
+          python scripts/test-crash-dump-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-scheduler.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-ourhv-qemu.py $image

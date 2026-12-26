@@ -37,7 +37,8 @@ find its symbols and can also read a matching ELF with a symbol table.
 
 ```text
 ucrash /data/user.core -i
-ucrash /data/kernel.core all /boot/KERNEL.SYM
+ucrash /data/kernel.core all
+ucrash /data/kernel.core mem=x0
 ustrace /boot/SLEEP.ELF 25
 ```
 

@@ -25,7 +25,7 @@
     },
     "Automatic trial health gate": {
       "maturity": "works",
-      "source_sha256": "d34a6d8057bfb1810cda2f8a67811214984823febd18f47fcbc791c5d3accd65",
+      "source_sha256": "c1ac0f099f89256c4f295addc252a4dbac9b8245244a59f6ed02caf774080b6b",
       "physical_captures": 1,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-automatic-trial-health-2026-12-12.txt",
@@ -319,7 +319,7 @@
     },
     "Diagnostics and build verification": {
       "maturity": "works",
-      "source_sha256": "072709904b10ca21b8eb1ce1e76057f85a0efc1be3fe7213c6334888132d100c",
+      "source_sha256": "b28427927140939b15a0b3252d2022ceb52390c07d9afe86cc04826b9ea9f91c",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

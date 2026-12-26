@@ -12,4 +12,6 @@ void crash_service(void);
 /* The kernel function containing address, or NULL; *delta is the offset. */
 const char *crash_kernel_symbol(uint64_t address, uint64_t *delta);
 bool crash_command(const char *);
+/* A seeded EL1 panic of one kind (task 616); returns only on a bad kind. */
+bool crash_panic_test(const char *kind);
 #endif
