@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "091f643dbd496cf56a4cca76ff65fb1c835c5648fe9ff49e36329336db67ff61",
+      "source_sha256": "cfbda0a32baf39f493cef0fc98aaadbba57216d0324d3bef9b7f842dd6005e1e",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -188,7 +188,7 @@
     },
     "WPA3 Wi-Fi, DNS and ping": {
       "maturity": "works",
-      "source_sha256": "37a0640667973dbeea974368a92587a82dc2a8b26440b6333a29ac47e834afe9",
+      "source_sha256": "478bb406d0a8883376f561505513820039b68f9b01afb627438c366dd9caf69c",
       "physical_captures": 3,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -297,7 +297,7 @@
     },
     "OurHV, isolation and virtual devices": {
       "maturity": "partial",
-      "source_sha256": "0c930948c77c4a208aa65465e78257d75a86ca325c2de9c1901254450314cba1",
+      "source_sha256": "a530bf3a0821fa1b8d86a6990e66e629c79c503de0d75afce164a1c1747b271d",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -319,7 +319,7 @@
     },
     "Diagnostics and build verification": {
       "maturity": "works",
-      "source_sha256": "072709904b10ca21b8eb1ce1e76057f85a0efc1be3fe7213c6334888132d100c",
+      "source_sha256": "636185bb5a75ded964fb3483e9559894349b4afed40c6fccaa3f1d4d9fbc9446",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
