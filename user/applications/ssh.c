@@ -952,6 +952,21 @@ static bool authorization_path(const char *path)
     return !strncmp(path, "/boot/", 6) || !strncmp(path, "/data/.ssh/", 11);
 }
 
+/* A 32-byte private scalar or a 64-byte public point from a file or, when
+ * allowed, the public half of the keyring key @NAME (its handle in *key). */
+static bool load_key(const char *path, bool keyring, bool scalar, uint8_t out[64], uint64_t *key)
+{
+    size_t size = 0;
+    if (keyring && path[0] == '@') {
+        int64_t found = uos_key_find(path + 1);
+        if (found <= 0 || uos_key_public((uint64_t)found, out)) { return false; }
+        *key = (uint64_t)found;
+        return true;
+    }
+    return tls_file(path, out, 64, &size) && size == (scalar ? 32u : 64u) &&
+        (scalar ? p256_scalar_valid(out) : p256_point_valid(out));
+}
+
 int app_main(void)
 {
     char mode[16], port_text[8], username[64], path[256], command[COMMAND_BYTES] = {0};
@@ -998,18 +1013,13 @@ int app_main(void)
     size_t size = 0;
     uint64_t handle = 0;
     bool have_identity = uos_arg(4, path, sizeof(path)) > 0;
-    if (have_identity && server && path[0] == '@') {
-        int64_t key = uos_key_find(path + 1);
-        have_identity = key > 0 && !uos_key_public((uint64_t)key, identity);
-        if (have_identity) { handle = (uint64_t)key; }
-    } else if (have_identity && !server && text_equal(path, "system")) {
+    if (have_identity && !server && text_equal(path, "system")) {
         unsigned char text[4096];
         have_identity =
             tls_file(known_hosts_path, text, sizeof(text), &size) && ssh_known_hosts(text, size, mode, port, identity);
         if (!have_identity) { uos_puts("ssh: host is absent from a valid known_hosts file\n"); }
     } else {
-        have_identity = have_identity && tls_file(path, identity, sizeof(identity), &size) &&
-            size == (server ? 32u : 64u) && (server ? p256_scalar_valid(identity) : p256_point_valid(identity));
+        have_identity = have_identity && load_key(path, server, server, identity, &handle);
     }
     uint64_t client_key = 0;
     bool keys = have_identity && uos_arg(5, path, sizeof(path)) > 0;
@@ -1017,14 +1027,7 @@ int app_main(void)
         uos_puts("ssh: account authorization must be under /boot or /data/.ssh\n");
         return 1;
     }
-    if (keys && !server && path[0] == '@') {
-        int64_t key = uos_key_find(path + 1);
-        keys = key > 0 && !uos_key_public((uint64_t)key, credential);
-        if (keys) { client_key = (uint64_t)key; }
-    } else {
-        keys = keys && tls_file(path, credential, sizeof(credential), &size) && size == (server ? 64u : 32u) &&
-            (server ? p256_point_valid(credential) : p256_scalar_valid(credential));
-    }
+    keys = keys && load_key(path, !server, !server, credential, &client_key);
     struct ssh_peer *ssh = keys ? calloc(1, sizeof(*ssh)) : NULL;
     int status = 1;
     int64_t listener = ssh && server ? (repeat ? uos_nfd_tcp_listen(port) : uos_tcp_listen((uint16_t)port)) : UOS_ERROR;
@@ -1060,8 +1063,7 @@ int app_main(void)
                 listener = UOS_ERROR;
                 /* Load the authorization file per session so updates or
                  * removals take effect without restarting the listener. */
-                if (!tls_file(path, credential, sizeof(credential), &size) || size != 64 ||
-                    !p256_point_valid(credential)) {
+                if (!load_key(path, false, false, credential, NULL)) {
                     (void)uos_nfd_close((unsigned)client);
                     (void)uos_call2(UOS_SYS_EXIT, 1, 0);
                     return 1;

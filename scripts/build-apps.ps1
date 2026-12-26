@@ -60,6 +60,8 @@ try {
     Invoke-Tool gcc @('-c','arch/aarch64/crypto/ce.S','-o',"$out/crypto-ce-asm.o")
     foreach ($source in @('crypto','p256','ecdsa','x25519','rsa_verify','sha384','trust_time','pinned_cert','tls13_auth','tls13_keys','aes','aes_gcm','tls13_client','http_download','http1','http2','websocket','ssh2','compress','image_decode','audio_stream','synth','btree','gfx3d','ui','chacha_aead','json')) {
         $accel=if ($source -in @('aes','aes_gcm')) { @('-DOUROS_CRYPTO_ACCEL') } else { @() }
+        # Only SSH.ELF links ssh2; size it for one v2 package member, as ssh.c.
+        if ($source -eq 'ssh2') { $accel=@('-Oz','-fomit-frame-pointer','-foptimize-sibling-calls') }
         Invoke-Tool gcc ($flags+@($accel)+@('-c',"lib/$source.c",'-o',"$out/$source.o"))
     }
     foreach ($source in @('native_dev','native_object','unified_diff','ucc_preprocess','ucc_digit','ucc_number')) {
@@ -117,6 +119,8 @@ try {
         if ($Only -and $app -ne $Only) { continue }
         $name=$app.ToUpperInvariant()
         $appFlags=if ($app -eq 'shell') { $flags+@('-Oz','-fomit-frame-pointer','-flto') } else { $flags }
+        # SSH.ELF must fit one v2 package member (49,152 bytes, package_format.h).
+        if ($app -eq 'ssh') { $appFlags=$flags+@('-Oz','-fomit-frame-pointer','-foptimize-sibling-calls') }
         if ($app -eq 'ustrace') {
             $abi=Get-Content -Raw -LiteralPath include/user_abi.h
             $scope=[regex]::Match($abi,'(?s)enum uos_syscall\s*\{([^}]*)\}').Groups[1].Value
@@ -222,7 +226,9 @@ try {
         $undefined=Invoke-Tool nm @('-u',"$out/$name.ELF")
         Write-AppSymbols $name
         Invoke-Tool strip @('--strip-all',"$out/$name.ELF")
-        if ($app -eq 'shell') {
+        # The shell and SSH drop the section header table, which loading never
+        # reads, so each fits its package member limit (SSH.ELF: 49,152 bytes).
+        if ($app -in @('shell','ssh')) {
             Invoke-Tool objdump @('-d',"$out/$name.ELF") | Set-Content -Encoding ASCII "$out/$name.disassembly.txt"
             $compactSource=[IO.File]::ReadAllBytes((Join-Path $ProjectRoot "$out/$name.ELF"))
             if ($fileEnd -gt $compactSource.Length) { throw 'Invalid shell LOAD extent' }
@@ -268,7 +274,7 @@ try {
             $priorEnd=$address+$memory
         }
         if (!$activeFlags.Count) { throw "$name has no loadable image" }
-        if ($app -ne 'shell') { Invoke-Tool objdump @('-d',"$out/$name.ELF") | Set-Content -Encoding ASCII "$out/$name.disassembly.txt" }
+        if ($app -notin @('shell','ssh')) { Invoke-Tool objdump @('-d',"$out/$name.ELF") | Set-Content -Encoding ASCII "$out/$name.disassembly.txt" }
         $layout=(@($activeFlags | ForEach-Object { if ($_ -eq 5) { 'RX' } elseif ($_ -eq 4) { 'RO' } else { 'RW' } }) -join '/')
         Write-Output "PASS: $name.ELF AArch64 freestanding $layout user executable, $($bytes.Length) bytes."
         ++$built

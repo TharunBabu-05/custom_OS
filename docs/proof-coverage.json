@@ -210,7 +210,7 @@
     },
     "SSH, HTTP, chat and distributed networking": {
       "maturity": "partial",
-      "source_sha256": "3d79f4ddd322303f1caa9a50a971f1b70954bed6f323f5708e56a656fc325f5d",
+      "source_sha256": "7c6a3873fdd8a88c91391f05d53d32ec4cdf9394cd43623794085fcb52fcb7ee",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
