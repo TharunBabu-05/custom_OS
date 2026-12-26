@@ -197,9 +197,23 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 10 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 11 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **620 (2026-12-26): done; QEMU verified locally, CI pending.** QEMU test
+  kernels (`-FaultInject`, not Pi images) fail chosen operations from one
+  seeded policy (`lib/fault_policy.c`, host tested): `faultinject SITE
+  PERMILLE [SEED]` for user page allocations (fork copies, faults and 2 MiB
+  blocks), block reads and writes, and inbound and outbound frames.
+  `FAULTCHK.ELF` (app 173) keeps working through faults and fails only on
+  corrupted data. `test-fault-inject-qemu.py` injected 19,697 faults:
+  a failed block write stops OurFS v7 writing until journal replay and
+  `poweroff` refuses, and after a power cut the volume replays and checks
+  clean; read faults fail checks and program loads with I/O errors; a UDP
+  flood and a 128 KiB TCP echo run through dropped frames (TCP intact);
+  fork storms run under failing user pages. No corruption, panic, hang or
+  page leak, and every workload passes again afterwards. Open: the kernel
+  heap is not a site (it needs a per-syscall scope).
 - **591 (2026-12-26): done; QEMU verified locally, CI pending.** Libc
   follows `TZ` (`user/runtime/tz.c`): a compact table of about 60 named
   zones with their current rules, POSIX rule strings with the `Jn`, `n`

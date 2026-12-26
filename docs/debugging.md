@@ -353,3 +353,41 @@ works in the single-CPU shell (`appshell`): debug children are refused
 during multicore rounds. Samples come from the scheduler timer; PMU
 overflow sampling and kernel symbols are not used yet.
 
+
+## Fault injection
+
+QEMU test kernels (`scripts/build.ps1 -FaultInject auto`, on for `virt`
+and `handoff-test`; Pi images leave it out) can make chosen operations
+fail on purpose ([kernel/core/fault_inject.c](../kernel/core/fault_inject.c)):
+
+```text
+faultinject SITE PERMILLE [SEED]   arm a site; 0 disarms it
+faultinject off | reset            disarm all | zero the counters
+faultinject                        calls and injected faults per site
+```
+
+| Site | Where | What the caller sees |
+| --- | --- | --- |
+| `userpage` | `page_alloc_user`: user memory, fork copies, program loading | an out-of-memory error or the process stopped |
+| `blockread` | `block_read_window` | `BLOCK_IO` (storage I/O error) |
+| `blockwrite` | `block_write` | `BLOCK_IO` |
+| `netrx`, `nettx` | `firewall_frame_on`, for every inbound or outbound frame | the frame is dropped |
+
+One seeded xorshift stream decides every site
+([lib/fault_policy.c](../lib/fault_policy.c), host tested), so a seed
+replays the same failures for the same calls. `FAULTCHK.ELF` keeps working
+through faults and fails only if data comes back different from what it
+wrote: `files COUNT` on `/data`, `udp IPv4 PORT COUNT` and `tcp IPv4 PORT
+BYTES` against echo servers.
+
+`scripts/test-fault-inject-qemu.py` checks each path. A failed block write
+makes OurFS v7 refuse further writes until its journal is replayed, and
+`poweroff` refuses to claim the data durable; after a power cut the volume
+replays and checks clean. Read faults fail the checker, file reads and
+program loads with I/O errors. A UDP flood and a TCP stream run through
+dropped frames: lost datagrams are counted, the TCP stream arrives intact.
+Fork storms run under failing user page allocations. Afterwards no page has
+leaked, `vmaudit` passes and every workload passes again.
+
+Open: the kernel heap (`kmalloc`) is not a site yet, since its failures need
+a per-system-call scope to stay out of interrupt and boot paths.
