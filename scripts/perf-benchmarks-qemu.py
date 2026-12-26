@@ -14,6 +14,12 @@ record_metric(), each as a gated metric (lower is better):
 
 scripts/perf-history.py compares them with the last 10 commits. Times here
 are guest instruction counts, not real time.
+
+perf.fork_us is recorded but not gated: fork loads the child from the boot
+disk, and with sleep=off the guest clock skips ahead while it waits for the
+host's disk I/O, by an amount that depends on the host. On CI it moved
+between 16.1 and 20.7 ms from run to run while every CPU-only result
+agreed to 0.01 %.
 """
 
 import argparse
@@ -27,6 +33,8 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+# Results that wait for host disk I/O (see the module description).
+UNGATED = {"perf.fork_us"}
 DIAG = runpy.run_path(str(ROOT / "scripts/test-qemu-diagnostics.py"))
 Console = DIAG["Console"]
 ICOUNT = "shift=4,align=off,sleep=off"
@@ -84,7 +92,8 @@ def run(kernel, image):
                 process.wait()
     assert len(results) >= 5, results
     for name, value in sorted(results.items()):
-        DIAG["record_metric"](name, value, "ms" if name.endswith("_ms") else "us", "lower", gate=True)
+        DIAG["record_metric"](name, value, "ms" if name.endswith("_ms") else "us", "lower",
+                              gate=name not in UNGATED)
     summary = ", ".join(f"{name}={value:g}" for name, value in sorted(results.items()))
     print(f"PASS: {len(results)} deterministic results under -icount {ICOUNT}: {summary}.", flush=True)
 
