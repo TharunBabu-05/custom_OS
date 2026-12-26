@@ -11,6 +11,7 @@
 #include "cpu_idle.h"
 #include "resources.h"
 #include "smp.h"
+#include "lockup.h"
 #ifdef OUROS_PI5
 #include "rp1_probe.h"
 #endif
@@ -46,15 +47,40 @@ static uint8_t serial_target;
 static bool serial_active;
 static bool worker_probe_retained;
 extern uint64_t irq_test_registers(uint64_t duration_ticks);
-uint64_t irq_save(void)
+#ifdef OUROS_LOCKUP
+/* The lockup detector records who masked interrupts (task 585). The
+ * sanitizer hooks call irq_save, so the record is never instrumented. */
+#define MASK_RECORD __attribute__((no_sanitize_address, no_sanitize_thread))
+#else
+#define MASK_RECORD
+#endif
+MASK_RECORD uint64_t irq_save(void)
 {
     uint64_t flags;
     __asm__ volatile("mrs %0, daif; msr daifset, #2; isb" : "=r"(flags)::"memory");
+#ifdef OUROS_LOCKUP
+    unsigned slot = smp_current_slot();
+    if (slot < SMP_WORKER_LIMIT + 1) {
+        struct lockup_mask *m = &lockup_masks[slot];
+        uint64_t pc = (uintptr_t)__builtin_return_address(0) - 4, fp = (uintptr_t)__builtin_frame_address(0);
+        m->last_pc = pc;
+        m->last_fp = fp;
+        if (!(flags & 0x80)) {
+            m->vector = 0;
+            m->fp = fp;
+            m->pc = pc;
+        }
+    }
+#endif
     return flags;
 }
-void irq_restore(uint64_t flags)
+MASK_RECORD void irq_restore(uint64_t flags)
 {
     if (!(flags & 0x80)) {
+#ifdef OUROS_LOCKUP
+        unsigned slot = smp_current_slot();
+        if (slot < SMP_WORKER_LIMIT + 1) { lockup_masks[slot].pc = 0; }
+#endif
         __asm__ volatile("msr daifclr, #2; isb" ::: "memory");
     } else {
         __asm__ volatile("msr daifset, #2; isb" ::: "memory");
@@ -117,6 +143,7 @@ void irq_fatal_stop(void)
     __asm__ volatile("msr daifset, #2; isb" ::: "memory");
     if (running) { timer_local_control(0); }
     running = false;
+    lockup_arm(false);
 }
 bool irq_console_interrupts(void) { return serial_active && serial_worker < 0; }
 bool irq_timer_running(void)
@@ -244,6 +271,7 @@ static bool start(void)
         return false;
     }
     running = true;
+    lockup_arm(true);
     timer_local_control(1);
     __asm__ volatile("msr daifclr, #2; isb" ::: "memory");
     console_write("Periodic physical timer started: requested_hz=100; CPU IRQ unmasked.\n");
@@ -390,6 +418,7 @@ static void stop(void)
     (void)irq_save();
     timer_local_control(0);
     running = false;
+    lockup_arm(false);
     if (!serial_stop()) { console_write("UART RX IRQ release failed.\n"); }
     if (bcm_local) {
         if (!bcm2836_irq_timer_enable(&bcm_ctrl, false)) { failed = true; }
@@ -419,6 +448,7 @@ void irq_idle_wait(uint64_t saved, uint64_t deadline, bool poll)
     cpu_idle_enter(0, true);
     __asm__ volatile("dsb sy; wfi" ::: "memory");
     cpu_idle_leave(0);
+    lockup_progress();
     irq_restore(saved);
     (void)irq_save();
     if (idle_compare) {
@@ -451,6 +481,7 @@ static bool timer_interrupt(unsigned *events)
     /* Deassert the PPI before EOI, then program the next comparator. */
     timer_local_control(2);
     ++timer_irqs;
+    lockup_tick();
     uint64_t now = timer_ticks();
     enum tick_result result;
     if (idle_compare) {

@@ -296,3 +296,38 @@ runtime performs the atomics itself. `kcsaninfo` prints the counters.
 `smpirq on`). `scripts/test-kcsan-qemu.py` checks that, and
 `test-fd-race-qemu.py` and `test-broker-share-qemu.py` take `--check-races`
 to run their four-CPU workloads on this kernel and require no race.
+
+## Lockup detection
+
+QEMU kernels (`build.ps1 -Lockup auto`, on for `virt` and `handoff-test`)
+watch every CPU for lockups (task 585, `kernel/core/lockup.c`). Each CPU
+counts its own progress (returns to its scheduling loop, exceptions from
+user mode, idle waits, guest exits) and its own timer interrupts:
+
+- a **soft lockup** is a CPU that keeps taking timer interrupts but makes
+  no progress for 2 s. Its own timer interrupt reports it with the
+  backtrace of the interrupted code: `LOCKUP: soft cpu=N stuck_ms=M pc=...`;
+- a **hard lockup** is an armed CPU whose progress and timer interrupts
+  both stop for 5 s, so it ran with interrupts masked. Another CPU reports
+  it: the boot CPU watches the workers and the lowest armed worker watches
+  the boot CPU (`LOCKUP: hard cpu=N stuck_ms=M seen_by=cpuK`). There is no
+  NMI (the Pi 5's non-secure GIC-400 cannot raise FIQ at EL1), so the
+  backtrace starts where the CPU masked interrupts: the outermost
+  `irq_save()` caller, or the exception it entered, plus the latest
+  `irq_save()` caller;
+- `LOCKUP: cpu=N recovered after M ms` follows when the CPU moves again.
+
+CPU 0 is the boot CPU; CPU N is worker slot N-1. The boot CPU counts as
+armed from `timerstart`, a worker while its local timer is routed
+(`smpirq on`). A routed worker keeps a 500 ms watchdog deadline, also when
+idle, so it wakes twice a second to check itself and the boot CPU. The boot
+CPU's soft check runs in the monitor loop and during user rounds, but not
+while a monitor command runs, since commands are synchronous and may take
+minutes. Reports are written straight to the UART.
+
+`lockupinfo` prints the counters per CPU. `lockuptest soft|hard [cpu]`
+seeds a hang on the boot CPU (0) or a routed worker: a spin without
+scheduling, or with interrupts masked. `scripts/test-lockup-qemu.py` checks
+that four CPUs stay quiet while they start, idle and run a multicore app,
+that each seeded hang is reported once with the probe in its backtrace,
+and that each recovers. `soak-smp-qemu.py` fails on any lockup report.

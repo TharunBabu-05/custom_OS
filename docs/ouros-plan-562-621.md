@@ -197,9 +197,31 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 6 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 7 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **585 (2026-12-26): done; QEMU verified locally, CI pending.** Every CPU
+  counts its progress (scheduling-loop turns, exceptions from user mode,
+  idle waits, guest exits) and its timer interrupts
+  (`kernel/core/lockup.c`, policy in `kernel/scheduler/lockup_policy.c`
+  with host tests). A CPU that takes timer interrupts but makes no progress
+  for 2 s is a soft lockup, reported by its own interrupt with the
+  interrupted backtrace. An armed CPU whose two counters both stop for 5 s
+  is a hard lockup, reported by another CPU: the boot CPU watches the
+  workers, and the lowest armed worker watches the boot CPU. A routed worker
+  keeps a 500 ms watchdog deadline, also when idle. There is no NMI (the Pi
+  5's non-secure GIC-400 cannot raise FIQ at EL1), so a hard report's
+  backtrace starts where the CPU masked interrupts: the outermost
+  `irq_save()` caller or the exception it entered. `lockuptest` seeds four
+  hangs (soft and hard, on the boot CPU and a worker); each was reported
+  once with the probe in its backtrace, after 2.0 and 5.0 s, and then
+  recovered (`test-lockup-qemu.py`, also on the KASAN and race-detector
+  kernels). Unexpected `LOCKUP:` lines now fail every `Console` test, the
+  shell sessions and the soak. A one-hour four-CPU soak passed 662
+  iterations with no report, beside the old kernel's 663. The `-icount` benchmarks moved by at most 1.8 %. Open: the
+  boot CPU's soft check skips monitor commands, which may legitimately run
+  for minutes; a 2–5 s stretch with interrupts masked is reported by neither
+  check; Pi images build without it until a capture exists.
 - **621 (2026-12-25): done; verified locally, CI pending.** Tests record
   results with `record_metric()` into `OUROS_METRICS_FILE`. The CI
   `performance-history` job compares them with the median of the last 10

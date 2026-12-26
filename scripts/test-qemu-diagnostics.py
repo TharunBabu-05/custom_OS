@@ -36,9 +36,12 @@ GDB = next((ROOT / ".dist").glob("arm-gnu-toolchain-*/bin/aarch64-none-elf-gdb.e
 
 
 class Console:
-    def __init__(self, process, evidence=None):
+    def __init__(self, process, evidence=None, lockups=False):
         self.process = process
         self.evidence = evidence
+        # A lockup report from a working kernel fails the test (task 585),
+        # unless the test seeds lockups on purpose.
+        self.lockups = lockups
         self.output = queue.Queue()
         self.recent = deque(maxlen=25)
         threading.Thread(target=self.read, daemon=True).start()
@@ -68,6 +71,8 @@ class Console:
             self.recent.append(line)
             if "FAIL: SVCFUZZ" in line:
                 raise RuntimeError(line)
+            if line.startswith("LOCKUP: ") and not self.lockups:
+                raise RuntimeError("Unexpected lockup report:\n" + "\n".join(self.recent))
             if marker in line:
                 if self.evidence:
                     self.evidence.assertion(marker)

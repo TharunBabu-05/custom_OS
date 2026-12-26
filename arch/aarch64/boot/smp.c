@@ -11,6 +11,7 @@
 #include "process.h"
 #include "smp.h"
 #include "flight.h"
+#include "lockup.h"
 #include "smp_lock.h"
 #include "smp_memory.h"
 
@@ -139,6 +140,7 @@ static bool ipi_operation(unsigned op)
 static __attribute__((noinline)) bool worker_irq_off(struct smp_worker *w)
 {
     (void)irq_save();
+    lockup_arm(false);
     timer_local_control(0);
     publish(&w->timer_local, 0);
     bool clean = gic_worker_timer_close(ipi_controller, &w->timer_route);
@@ -161,6 +163,7 @@ static void worker_irq_config(struct smp_worker *w, bool enable)
             return;
         }
         publish(&w->timer_local, local);
+        lockup_arm(local);
         publish(&w->irq_state, w->route.target);
         irq_restore(0);
     } else {
@@ -196,12 +199,32 @@ static bool worker_irq_take(const struct smp_worker *w, uint32_t *token, bool *e
     return gic_worker_eoi(ipi_controller, *token);
 }
 
+/* Lockup detection (task 585): outside user slices a worker with a local
+ * timer keeps a watchdog deadline armed, also while idle, so it takes timer
+ * interrupts that check itself and the boot CPU. */
+static void worker_watchdog(const struct smp_worker *w)
+{
+#ifdef OUROS_LOCKUP
+    if (acquire(&w->timer_local) && !(timer_local_status() & 1)) {
+        timer_local_deadline(timer_ticks() + timer_frequency() * LOCKUP_WATCHDOG_MS / 1000);
+        timer_local_control(1);
+    }
+#else
+    (void)w;
+#endif
+}
+
 static __attribute__((noinline)) void worker_ipi(struct smp_worker *w, struct exception_frame *f)
 {
     uint32_t token;
     bool expired, peripheral;
     if (worker_irq_take(w, &token, &expired, &peripheral)) {
         unsigned id = token & 1023u;
+        if (expired) {
+            lockup_tick();
+            lockup_interrupt(f);
+            worker_watchdog(w);
+        }
         if (peripheral || id >= 1020 || worker_timer_irq(w, token)) { return; }
         if (id == GIC_WORK_SGI && (1u << ((token >> 10) & 7)) == ipi_source) {
             uint64_t request = acquire(&w->ipi_request);
@@ -231,6 +254,7 @@ static uint64_t checksum(uint64_t input)
 
 static _Noreturn CPU_LIFECYCLE_CODE void worker_poweroff(struct smp_worker *w, enum worker_phase phase)
 {
+    lockup_arm(false);
     publish(&w->phase, phase);
     cpu_idle_stop((unsigned)(w - smp_workers) + 1);
     if (w->route.saved || w->timer_route.saved) { (void)worker_irq_off(w); }
@@ -404,6 +428,8 @@ _Noreturn CPU_LIFECYCLE_CODE void smp_worker_main(struct smp_worker *w, uint64_t
     cpu_idle_start(slot + 1);
     uint64_t seen = 0;
     for (;;) {
+        lockup_progress();
+        worker_watchdog(w);
         uint64_t request = acquire(&w->request);
         if (request == seen) {
             uint64_t flags = irq_save(), route = acquire(&w->irq_state);
@@ -1129,6 +1155,8 @@ void smp_user_round(
         if (pending & (1u << i)) { publish(&smp_workers[i].request, request); }
     }
     uint64_t start = timer_ticks(), hz = timer_frequency();
+    lockup_progress();
+    bool soft_scope = lockup_soft_scope(true);
     user_timer_grace = hz / 50 + 1;
     user_request = request;
     user_pending = pending;
@@ -1166,6 +1194,7 @@ void smp_user_round(
         }
         __asm__ volatile("yield");
     }
+    (void)lockup_soft_scope(soft_scope);
 }
 
 void smp_hv_kick(unsigned worker_mask)
@@ -1198,6 +1227,7 @@ void smp_hv_round(
         if (pending & (1u << i)) { publish(&smp_workers[i].request, request); }
     }
     uint64_t start = timer_ticks(), hz = timer_frequency();
+    lockup_progress();
     __atomic_store_n(&hv_pending, pending, __ATOMIC_RELEASE);
     wake_workers();
     if (run_boot) { run_boot(boot_context); }

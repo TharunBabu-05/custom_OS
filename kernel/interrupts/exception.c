@@ -8,6 +8,7 @@
 #include "task.h"
 #include "flight.h"
 #include "cpu.h"
+#include "lockup.h"
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 #include "debug_rsp.h"
 #endif
@@ -55,6 +56,7 @@ static void dispatch(struct exception_frame *f)
         smp_lock_irq_enter(SMP_LOCK_BOOT);
         bool good = irq_dispatch(&events);
         smp_lock_irq_exit(SMP_LOCK_BOOT);
+        lockup_interrupt(f);
         if (process_exception(f, events, good)) {
             dispatching = false;
             return;
@@ -73,6 +75,7 @@ static void dispatch(struct exception_frame *f)
         smp_lock_irq_enter(SMP_LOCK_BOOT);
         bool good = irq_dispatch(&events);
         smp_lock_irq_exit(SMP_LOCK_BOOT);
+        lockup_interrupt(f);
         if (!good) { f->spsr |= 0x80; }
         dispatching = false;
         if (good && (events & IRQ_PERIODIC_TICK)) { task_timer_preempt(); }
@@ -109,7 +112,34 @@ void exception_dispatch_handoff(bool dispatch)
     if (!smp_current_worker()) { dispatching = dispatch; }
 }
 
+static struct exception_frame *dispatch_frame(struct exception_frame *f);
+#ifdef OUROS_LOCKUP
+/* Lockup detection (task 585): an exception from user mode is progress,
+ * and an exception taken with interrupts on masks them until it returns. A
+ * long masked handler then restarts the soft evidence (the stall gap). */
 struct exception_frame *exception_dispatch(struct exception_frame *f)
+{
+    struct lockup_mask *mask = NULL;
+    if (f && !(f->spsr & 0x80)) {
+        unsigned slot = smp_current_slot();
+        if (slot <= SMP_LOCK_BOOT) {
+            mask = &lockup_masks[slot];
+            mask->vector = f->vector;
+            mask->elr = f->elr;
+            mask->fp = (uintptr_t)__builtin_frame_address(0);
+            mask->pc = (uintptr_t)__builtin_return_address(0) - 4;
+        }
+    }
+    if (f && (f->spsr & 15) == 0) { lockup_progress(); }
+    struct exception_frame *next = dispatch_frame(f);
+    if (mask) { mask->pc = 0; }
+    return next;
+}
+#else
+struct exception_frame *exception_dispatch(struct exception_frame *f) { return dispatch_frame(f); }
+#endif
+
+static struct exception_frame *dispatch_frame(struct exception_frame *f)
 {
     if (f && f->vector == 8 && ((f->esr >> 26) & 63) == 0x15 &&
         (flight_active() || flight_hook_active(PROBE_SYSCALL))) {

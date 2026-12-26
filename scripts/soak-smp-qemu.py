@@ -1,9 +1,9 @@
-"""SMP soak: repeat mixed kernel workloads on four or eight CPUs for a set time (tasks 561, 619).
+"""SMP soak: repeat mixed kernel workloads on four or eight CPUs for a set time (tasks 561, 619, 585).
 
 Each iteration runs FPCHK processes across all CPUs (live FP/SIMD
 migration), ten offline and online cycles of one CPU, a 100-child fork
-storm, the page owner audit and vmaudit. Any FAIL line, missing marker or
-contained-fault report stops the soak. Free pages are compared between the
+storm, the page owner audit and vmaudit. Any FAIL line, missing marker,
+contained-fault report or lockup report (task 585) stops the soak. Free pages are compared between the
 first and the last iteration, and a least-squares trend over all
 iterations must not fall faster than the leak budget, so a slow leak fails
 it too. --report writes the per-iteration samples and the trend as
@@ -80,6 +80,8 @@ def iteration(guest, log, programs):
     assert "PASS: page owners checked=" in audit and " mismatched=0" in audit, audit
     assert "PASS: vmaudit" in vm, vm
     assert "FAIL" not in text and "NOT PROTECTED" not in text, [line for line in log.lines[mark:] if "FAIL" in line]
+    # The lockup detector (task 585) must not report a working kernel.
+    assert "LOCKUP:" not in text, [line for line in log.lines[mark:] if "LOCKUP" in line]
     del log.lines[:mark]
 
 
