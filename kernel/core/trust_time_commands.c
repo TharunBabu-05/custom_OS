@@ -1,14 +1,29 @@
 #include "trust_time.h"
 #include "console.h"
 #include "cpu.h"
+#include "ntp_clock.h"
 
+/* clock keeps the sample's age and validity; wall is the disciplined time. */
 static struct utc_clock clock;
+static struct ntp_clock wall;
 static struct trust_store anchors;
-enum utc_source { UTC_OPERATOR, UTC_RTC, UTC_SNTP };
+enum utc_source { UTC_OPERATOR, UTC_RTC, UTC_SNTP, UTC_NTP };
 static enum utc_source source;
 
 enum utc_result system_utc(struct utc_sample *sample)
-{ return utc_clock_read(&clock, timer_ticks(), timer_frequency(), sample); }
+{
+    uint64_t ticks = timer_ticks();
+    enum utc_result r = utc_clock_read(&clock, ticks, timer_frequency(), sample);
+    if (r == UTC_OK && wall.set) { sample->seconds = (uint64_t)(ntp_clock_read(&wall, ticks) / NTP_NS); }
+    return r;
+}
+bool system_utc_ns(int64_t *unix_ns)
+{
+    struct utc_sample now;
+    if (system_utc(&now) != UTC_OK || !wall.set) { return false; }
+    *unix_ns = ntp_clock_read(&wall, timer_ticks());
+    return true;
+}
 enum trust_result system_trust_check(const unsigned char digest[32], uint64_t lower, uint64_t upper)
 {
     struct utc_sample now;
@@ -63,7 +78,11 @@ static void show_utc(void)
     (void)utc_format(now.seconds, date);
     console_write("UTC ");
     console_write(date);
-    console_write(source == UTC_RTC ? " source=rtc" : source == UTC_SNTP ? " source=sntp" : " source=operator");
+    console_write(
+        source == UTC_RTC        ? " source=rtc"
+            : source == UTC_SNTP ? " source=sntp"
+            : source == UTC_NTP  ? " source=ntp"
+                                 : " source=operator");
     console_write(" age_seconds=");
     console_u64(now.age);
     console_write(" remaining_seconds=");
@@ -78,13 +97,43 @@ static bool set_utc(uint64_t seconds, enum utc_source how)
         console_write("UTC would move backward. Use utc clear to correct it.\n");
         return false;
     }
-    if (!utc_clock_set(&clock, seconds, timer_ticks(), timer_frequency())) {
+    uint64_t ticks = timer_ticks();
+    if (!utc_clock_set(&clock, seconds, ticks, timer_frequency())) {
         console_write("UTC clock unavailable.\n");
         return false;
     }
+    ntp_clock_step(&wall, (int64_t)seconds * NTP_NS, ticks, timer_frequency());
     source = how;
     show_utc();
     return true;
+}
+bool system_utc_step_ns(int64_t unix_ns)
+{
+    int64_t now;
+    if (unix_ns < (int64_t)UTC_FIRST_SET * NTP_NS || (system_utc_ns(&now) && unix_ns < now)) { return false; }
+    uint64_t ticks = timer_ticks();
+    if (!utc_clock_set(&clock, (uint64_t)(unix_ns / NTP_NS), ticks, timer_frequency())) { return false; }
+    ntp_clock_step(&wall, unix_ns, ticks, timer_frequency());
+    source = UTC_NTP;
+    return true;
+}
+bool system_utc_discipline(int64_t offset_ns)
+{
+    int64_t now;
+    if (!system_utc_ns(&now)) { return false; }
+    uint64_t ticks = timer_ticks();
+    ntp_clock_adjust(&wall, ticks, offset_ns);
+    /* A fresh measurement renews the sample's lifetime. */
+    if (!utc_clock_set(&clock, (uint64_t)(ntp_clock_read(&wall, ticks) / NTP_NS), ticks, timer_frequency())) {
+        return false;
+    }
+    source = UTC_NTP;
+    return true;
+}
+void system_utc_discipline_state(int64_t *freq_ppb, int64_t *slew_ns)
+{
+    *freq_ppb = wall.freq_ppb;
+    *slew_ns = wall.slew_ns;
 }
 bool system_utc_set(uint64_t seconds, bool from_rtc) { return set_utc(seconds, from_rtc ? UTC_RTC : UTC_OPERATOR); }
 bool system_utc_set_network(uint64_t seconds)
@@ -119,6 +168,7 @@ bool trust_time_command(const char *line)
     }
     if (match(line, "utc clear")) {
         clock = (struct utc_clock){0};
+        wall.set = false;
         console_write("UTC cleared.\n");
         return true;
     }

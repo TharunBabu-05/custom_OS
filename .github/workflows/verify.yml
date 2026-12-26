@@ -698,6 +698,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-network-boot.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Continuous NTP sync against a 100 ppm fast host server (task 591);
+          # the 30-minute acceptance run is local.
+          python scripts/test-ntp-qemu.py --minutes 8 --converge-minutes 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-network-profiles.py $image --output build/network-profile-ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-shell-qemu.ps1 -Image $image -TcpSockets

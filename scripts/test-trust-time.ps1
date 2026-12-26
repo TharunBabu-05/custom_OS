@@ -5,10 +5,15 @@ $ErrorActionPreference='Stop'
 Push-Location $ProjectRoot
 try {
     New-Item -ItemType Directory -Force build/trust-time-tests | Out-Null
-    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/trust_time_host.c kernel/core/trust_time_commands.c lib/trust_time.c lib/crypto.c lib/sha256.c -o build/trust-time-tests/test.exe
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/trust_time_host.c kernel/core/trust_time_commands.c lib/trust_time.c lib/ntp_clock.c lib/crypto.c lib/sha256.c -o build/trust-time-tests/test.exe
     if ($LASTEXITCODE) { throw 'UTC and trust test compilation failed' }
     & ./build/trust-time-tests/test.exe
     if ($LASTEXITCODE) { throw 'UTC and trust tests failed' }
+    # The disciplined NTP clock (task 591).
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Wmissing-prototypes -Iinclude tests/ntp_clock_host.c lib/ntp_clock.c -o build/trust-time-tests/ntp-clock.exe
+    if ($LASTEXITCODE) { throw 'NTP clock test compilation failed' }
+    & ./build/trust-time-tests/ntp-clock.exe
+    if ($LASTEXITCODE) { throw 'NTP clock tests failed' }
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/pinned_cert_host.c lib/pinned_cert.c lib/ecdsa.c lib/p256.c lib/trust_time.c lib/crypto.c lib/sha256.c lib/rsa_verify.c -o build/trust-time-tests/cert.exe
     if ($LASTEXITCODE) { throw 'Pinned certificate test compilation failed' }
     & ./build/trust-time-tests/cert.exe

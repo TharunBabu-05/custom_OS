@@ -40,6 +40,33 @@ static void system_clock_test(void)
     output[0] = 0;
     assert(trust_time_command("utc set 2026-11-24T12:00:00Z") && strstr(output, "source=operator"));
     puts("PASS: explicit RTC clock source, backward-time refusal, clear and operator source.");
+
+    /* Disciplined UTC (task 591): nanoseconds, no backward step, slews. */
+    int64_t ns, before;
+    assert(system_utc_ns(&ns) && ns == 1795521600LL * 1000000000);
+    assert(!system_utc_step_ns(ns - 1) && !system_utc_step_ns(42));
+    assert(system_utc_step_ns(ns + 250000000));
+    tick += 50; /* 0.5 s */
+    assert(system_utc_ns(&ns) && ns == 1795521600LL * 1000000000 + 750000000);
+    output[0] = 0;
+    assert(trust_time_command("utc") && strstr(output, "source=ntp"));
+    /* A backward correction slews: the time keeps going forward. */
+    assert(system_utc_ns(&before) && system_utc_discipline(-10000000));
+    int64_t freq, slew;
+    system_utc_discipline_state(&freq, &slew);
+    assert(slew == -10000000);
+    for (unsigned i = 0; i < 30; ++i) {
+        tick += 100;
+        assert(system_utc_ns(&ns) && ns > before);
+        before = ns;
+    }
+    system_utc_discipline_state(&freq, &slew);
+    assert(
+        system_utc(&sample) == UTC_OK && sample.age == 30 &&
+        ns == 1795521600LL * 1000000000 + 30750000000LL - 10000000);
+    output[0] = 0;
+    assert(trust_time_command("utc clear") && !system_utc_ns(&ns) && !system_utc_discipline(1));
+    puts("PASS: disciplined UTC steps only forward, slews backward corrections and reports source=ntp.");
 }
 
 int main(void)

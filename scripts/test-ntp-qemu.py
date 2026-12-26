@@ -4,8 +4,11 @@ A host NTP server serves a clock that runs 100 ppm fast and starts at
 2027-01-01, so the guest must step once and then slew and tune its
 frequency. The server measures the guest's error directly: each request
 carries the guest's transmit time, compared with the server's clock when
-the request arrives. After the convergence period every request must be
-within 5 ms, the guest must report a single step, a frequency near
+the request arrives. That difference also holds the request's one-way
+transit, which QEMU's user networking on Windows often stretches to a
+15.6 ms host timer tick, so for each burst of four requests the fastest one
+bounds the guest's error (as NTP's own minimum-delay filter does). After
+the convergence period every burst must be within 5 ms, the guest must report a single step, a frequency near
 +100 ppm and state=sync, and its transmit times must never go backward.
 
     python scripts/test-ntp-qemu.py [--minutes 30] [--converge-minutes 4]
@@ -128,15 +131,27 @@ def run(kernel, minutes, converge_minutes):
     # Before the first step the guest stamps requests with its boot counter.
     times = [t1 for _, t1, _ in server.samples if START * 10**9 <= t1 < (START + 86400) * 10**9]
     assert all(b >= a for a, b in zip(times, times[1:])), "guest transmit times went backward"
-    settled = [(at, (t1 - t2) / 1e6) for at, t1, t2 in server.samples if at >= converge_minutes * 60]
-    assert len(settled) >= 4 * (minutes - converge_minutes) * 60 // 16 * 0.8, (len(settled), len(server.samples))
-    worst = max(abs(error) for _, error in settled)
-    errors = sorted(abs(error) for _, error in settled)
+    # Group requests into bursts (under 2 s apart); t1 - t2 is the error
+    # minus the transit, so the largest value in a burst is the tightest.
+    bursts, last = [], None
+    for at, t1, t2 in server.samples:
+        if at < converge_minutes * 60 or not START * 10**9 <= t1:
+            continue
+        if last is None or at - last > 2:
+            bursts.append([])
+        bursts[-1].append((t1 - t2) / 1e6)
+        last = at
+    settled = [(max(burst), min(burst)) for burst in bursts]
+    assert len(settled) >= (minutes - converge_minutes) * 60 // 16 * 0.8, (len(settled), len(server.samples))
+    worst = max(abs(best) for best, _ in settled)
+    errors = sorted(abs(best) for best, _ in settled)
     median = errors[len(errors) // 2]
-    assert worst < BUDGET_MS, [(round(at), round(error, 3)) for at, error in settled if abs(error) >= BUDGET_MS]
+    slowest = min(low for _, low in settled)
+    assert worst < BUDGET_MS, [round(best, 3) for best, _ in settled if abs(best) >= BUDGET_MS]
     print(f"PASS: over {minutes:g} minutes against a host NTP server running {RATE_PPM} ppm fast, the guest stepped "
-          f"once, then slewed; after {converge_minutes:g} minutes {len(settled)} requests were within "
-          f"{worst:.3f} ms (median {median:.3f} ms, budget {BUDGET_MS:g} ms) and it settled at "
+          f"once, then slewed; after {converge_minutes:g} minutes all {len(settled)} bursts were within "
+          f"{worst:.3f} ms (median {median:.3f} ms, budget {BUDGET_MS:g} ms; the slowest single request's transit "
+          f"added {-slowest:.1f} ms) and it settled at "
           f"freq_ppb={fields['freq_ppb']}.", flush=True)
 
 

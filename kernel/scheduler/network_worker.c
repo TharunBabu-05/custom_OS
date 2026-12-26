@@ -1,4 +1,5 @@
 #include "network_worker.h"
+#include "ntp_client.h"
 #include "task.h"
 #include "mmu.h"
 #include "irq.h"
@@ -148,6 +149,9 @@ bool network_worker_due(void)
 void network_worker_service(void)
 {
     if (running) { return; }
+    /* NTP sends before the workers run, so a request leaves at once, and
+     * reads after them, so a reply's arrival time is taken promptly. */
+    ntp_client_service();
     uint64_t now = timer_ticks(), interval = timer_frequency() / 100;
     for (unsigned slot = 0; slot < NETWORK_WORKER_COUNT; ++slot) {
         struct network_worker *w = &workers[slot];
@@ -157,6 +161,7 @@ void network_worker_service(void)
             resume(w);
         }
     }
+    ntp_client_service();
 }
 bool network_worker_stop_on(enum network_worker_slot slot)
 {

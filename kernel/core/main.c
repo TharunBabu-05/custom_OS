@@ -59,6 +59,7 @@ unsigned hardening_canary_probe(void)
 #include "tcp.h"
 #include "trust_time.h"
 #include "sntp.h"
+#include "ntp_client.h"
 #include "accounts.h"
 #include "framebuffer.h"
 #include "xhci_test.h"
@@ -1101,7 +1102,7 @@ static void command(const char *line)
         return;
     }
     if (process_command(line) || task_command(line) || file_command(line) || trust_time_command(line) ||
-        trust_bundle_command(line) || sntp_command(line) || accounts_command(line)) {
+        trust_bundle_command(line) || sntp_command(line) || ntp_command(line) || accounts_command(line)) {
         return;
     }
     if (exception_command(line) || irq_command(line)) { return; }
@@ -1214,7 +1215,8 @@ static void command(const char *line)
         console_write("rp1irqtest (GIC edge dispatch on test INTID)\n");
         console_write("gpioinfo <0..27> | gpiotest <0..27> | gpiopull <0..27> | gpioloop\n");
         console_write("utc | utc set <YYYY-MM-DDTHH:MM:SSZ> | utc clear\n");
-        console_write("ntpdate IPv4 [PORT] | accountadd NAME UID GID CAPABILITY_MASK\n");
+        console_write(
+            "ntpdate IPv4 [PORT] | ntp [start IPv4 [PORT [POLL]] | stop] | accountadd NAME UID GID CAPABILITY_MASK\n");
         console_write("accountpasswd|accountdisable|accountenable|accountrevoke NAME\n");
         console_write("accounthome NAME (provision or verify a private OurFS v7 home)\n");
         console_write("trustlist trustadd <SHA-256> trustcheck <SHA-256> <from UTC> <to UTC> trustclear\n");

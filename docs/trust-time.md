@@ -62,6 +62,47 @@ the current time, a given instant, or a local time read through `mktime`.
 checks that `date` moves from EST to EDT, plus fixed instants in several
 zones.
 
+## Continuous NTP
+
+`ntpdate IPv4 [PORT]` sets UTC once, to the second. `ntp start IPv4 [PORT
+[POLL_SECONDS]]` keeps it synchronized
+([kernel/core/ntp_client.c](../kernel/core/ntp_client.c)). Every poll (16
+s by default, 4–1024) the client sends four requests 250 ms apart and keeps
+the reply with the shortest round trip. From the four NTP timestamps it
+computes the offset and delay.
+
+Kernel UTC is now a disciplined nanosecond clock
+([lib/ntp_clock.c](../lib/ntp_clock.c)) behind the same `utc` sample:
+
+- The first sync of an unset clock steps it. A later forward offset over
+  128 ms also steps; a jump over five minutes stops the client, as
+  `ntpdate` refuses it.
+- Every other offset is slewed: the clock runs at most 500 ppm faster or
+  slower until the offset is gone, so UTC never moves backward.
+- The frequency correction moves by a quarter of the offset left over
+  from the last interval, within ±500 ppm, so a constant rate error
+  disappears instead of being corrected again at every poll.
+- Each update renews the UTC sample's 24-hour lifetime and sets
+  `source=ntp`.
+
+`ntp` prints the server, `state=wait|sync`, the poll, reply, timeout,
+step and slew counts, and the last offset and delay with the frequency
+and pending slew. `ntp stop` stops it. The client runs from the network
+worker service loop, in the monitor and while EL0 programs run.
+
+`tests/ntp_clock_host.c` covers the slew limits, readings across a month,
+and discipline of counters 200 ppm slow and 150 ppm fast with and without
+1 ms of noise. `scripts/test-ntp-qemu.py` serves a clock that runs 100 ppm
+fast from a host UDP server; the server measures the guest's error from
+the transmit time in each request. That also holds the request's transit,
+which QEMU's user networking on Windows can stretch by a 15.6 ms host
+timer tick, so the fastest request of each burst bounds the error. Over
+30 minutes the guest stepped once and settled at +99.3 ppm, and after the
+first four minutes every burst was within 0.667 ms (median 0.189 ms;
+budget 5 ms). CI runs 8 minutes. Open: one server, no NTP authentication
+(NTS or symmetric keys), and nothing tells EL0 programs the time below
+one second.
+
 ## Pi verification
 
 From `C:\Users\tharu\custom_OS`, apply the Phase 10 boot-file package when

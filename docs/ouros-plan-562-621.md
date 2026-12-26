@@ -197,22 +197,28 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 9 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 10 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
-- **591 (2026-12-26): time zones done; NTP rate discipline open.** Libc
+- **591 (2026-12-26): done; QEMU verified locally, CI pending.** Libc
   follows `TZ` (`user/runtime/tz.c`): a compact table of about 60 named
   zones with their current rules, POSIX rule strings with the `Jn`, `n`
   and `Mm.w.d` forms, `tzset`, `localtime`, `localtime_r`, a `TZ`-aware
-  `mktime`, `timegm`, and `%Z`, `%z` and `%s` in `strftime`. The host test
-  (`tests/tz_host.c`) covers the US, EU and Sydney changes, half and
-  quarter hours, the skipped and repeated hours, and every hour of two
-  years round-tripping. `date` (app 172) prints local time. In QEMU, with
-  UTC set 30 s before the 2026 US change, `date` read 01:59:31 EST and
-  then 03:00:03 EDT, and 13 fixed instants and local times matched
-  (`test-date-qemu.py`, userland CI group). Open: the table has no
-  historical rules; the NTP client that slews the clock rate, and its 30
-  minute offset test, are the second half of this task.
+  `mktime`, `timegm`, and `%Z`, `%z` and `%s` in `strftime`
+  (`tests/tz_host.c`). `date` (app 172) prints local time; with UTC set
+  30 s before the 2026 US change it read 01:59:31 EST and then 03:00:03
+  EDT, and 13 fixed instants matched (`test-date-qemu.py`). Kernel UTC is
+  now a disciplined nanosecond clock (`lib/ntp_clock.c`): only the first
+  sync and forward offsets over 128 ms step it; other offsets are slewed
+  at most 500 ppm and the frequency follows the leftover offset, within
+  500 ppm. `ntp start IPv4 [PORT [POLL]]` (`kernel/core/ntp_client.c`)
+  polls every 16 s with a burst of four requests and keeps the shortest
+  round trip. Against a host server running 100 ppm fast, over 30 minutes
+  the guest stepped once, settled at about +100 ppm, and every request
+  after four minutes measured within 0.667 ms of the server (median
+  0.189 ms, per burst of four; `test-ntp-qemu.py`, 8 minutes in CI). Open: the zone
+  table has no history; one NTP server, no authentication; EL0 sees whole
+  seconds only.
 - **606 (2026-12-26): done; QEMU verified locally, CI pending.** `uprof`
   (app 171) profiles a program run as a debug child. Two ptrace operations
   were appended: `UOS_PTRACE_PROFILE` starts sampling and

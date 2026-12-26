@@ -36,6 +36,12 @@ enum trust_result trust_check(
 enum utc_result system_utc(struct utc_sample *);
 bool system_utc_set(uint64_t seconds, bool from_rtc);
 bool system_utc_set_network(uint64_t seconds);
+/* Disciplined UTC (task 591): nanoseconds, a step that never moves
+ * backward, and a slewed correction that also tunes the frequency. */
+bool system_utc_ns(int64_t *unix_ns);
+bool system_utc_step_ns(int64_t unix_ns);
+bool system_utc_discipline(int64_t offset_ns);
+void system_utc_discipline_state(int64_t *freq_ppb, int64_t *slew_ns);
 enum trust_result system_trust_check(const unsigned char[32], uint64_t not_before, uint64_t not_after);
 bool trust_time_command(const char *);
 bool trust_bundle_command(const char *);
