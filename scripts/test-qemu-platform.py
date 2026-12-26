@@ -60,6 +60,9 @@ def uefi(image=None):
                 guest.check("storageinit", "/boot: FAT32 read-only")
                 guest.check("appshell", "OurOS EL0 shell.")
                 guest.check("run /boot/HELLO.ELF", "Hello from an OurOS EL0 application.")
+                # Type the next command only after the child is reaped: a byte
+                # typed while its pages are freed can outlast the UART's wait.
+                guest.wait("child exit=0")
                 guest.check("exit", "App resources restored")
                 print("PASS: AArch64 UEFI reached the EL0 shell using a read-only VirtIO root fixture.")
             guest.check("poweroff", "PLATFORM_CHECK_V1 shutdown=REQUESTED")
