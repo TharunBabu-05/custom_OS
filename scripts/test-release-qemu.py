@@ -166,10 +166,15 @@ class ReleaseGuest:
         if self.serial:
             self.serial.sendall((line + "\r").encode("ascii"))
             return
+        # QEMU's Windows stdio backend drops a byte the guest UART refuses. A
+        # monitor command that writes the disk stops reading input for tens
+        # of milliseconds, so type slowly enough that the 16-byte FIFO covers
+        # 240 ms, as test-qemu-diagnostics.py does (a lost byte broke
+        # test-network-services.py at 5 ms per byte).
         for byte in (line + "\r\n").encode("ascii"):
             self.process.stdin.write(bytes([byte]))
             self.process.stdin.flush()
-            time.sleep(0.005)
+            time.sleep(0.015)
 
     def expect(self, command, pattern, timeout=45):
         self.send(command)
