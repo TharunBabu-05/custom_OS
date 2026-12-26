@@ -67,7 +67,7 @@
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "c27d8ccafb2ab8fd671be71fc546981bd1779810809a5aab61593c5389cfc7a9",
+      "source_sha256": "8ae505be145aaef3b465baf8a20effdb8a593e26e88536053c1550f0bacd94cc",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",

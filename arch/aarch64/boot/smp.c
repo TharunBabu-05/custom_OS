@@ -955,15 +955,23 @@ static bool route_workers(unsigned mask, bool enable)
         publish(&w->request, request);
     }
     wake_workers();
-    uint64_t start = timer_ticks(), hz = timer_frequency();
+    /* A route change takes microseconds, but a loaded host can stall a
+     * worker's virtual CPU for over a second (the weekly 8-CPU soak): wait
+     * as long as for a lifecycle transition (task 561). */
+    uint64_t start = timer_ticks(), hz = timer_frequency() * TRANSITION_SECONDS;
     bool clean = true;
     for (unsigned i = 0; i < worker_count; ++i) {
         if (!(mask & (1u << i))) { continue; }
         struct smp_worker *w = &smp_workers[i];
-        if (!wait_value(&w->reply, request, start, hz) || !stack_intact(w) ||
+        bool replied = wait_value(&w->reply, request, start, hz);
+        if (!replied || !stack_intact(w) ||
             (enable ? !target_mask(acquire(&w->irq_state)) : acquire(&w->irq_state) != 0)) {
             cpu_label(w);
-            console_write("SGI setup or restore unverified.\n");
+            console_write(
+                replied ? "SGI setup or restore unverified: route state "
+                        : "SGI setup or restore unverified: no reply ");
+            console_u64(acquire(&w->irq_state));
+            console_write(".\n");
             clean = false;
         } else if (!enable) {
             /* With IRQs masked and pending state cleared, retire any old request. */
