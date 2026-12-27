@@ -40,12 +40,28 @@ CASES = [
 
 
 def date_line(guest, arguments, timeout=20):
-    guest.send(f"{DATE} {arguments} {FORMAT}")
-    line = guest.wait("", timeout)
-    # Skip the echoed command line.
-    while DATE in line or not re.search(r"\d{4}-\d\d-\d\dT|date:", line):
-        line = guest.wait("", timeout)
-    return line.strip()
+    """Run DATE.ELF once and return its output line.
+
+    The shell echoes the command; a byte lost while typing changes that
+    echo (CI once dropped the leading "/"), so a mangled echo is retried
+    instead of being mistaken for the result."""
+    command = f"{DATE} {arguments} {FORMAT}"
+    for _ in range(3):
+        guest.send(command)
+        echoed, result = False, None
+        while True:
+            line = guest.wait("", timeout).strip()
+            if line.startswith("child exit=") or "program not found" in line or "launch/wait failed" in line:
+                break
+            if "DATE.ELF" in line or line.startswith("user:"):
+                echoed = echoed or line.endswith(command)
+            elif re.search(r"\d{4}-\d\d-\d\dT|date:", line):
+                result = line
+        if echoed and result:
+            time.sleep(0.3)
+            return result
+        time.sleep(0.5)
+    raise RuntimeError(f"DATE.ELF {arguments} never ran as typed")
 
 
 def set_tz(guest, tz):

@@ -28,7 +28,7 @@ class SyscallAbiTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Duplicate ABI error value -28"):
                 ABI_TOOL["load_table"](dup_path, expected_version="1.1", unique_errors=True)
             bad_deadlk = Path(raw) / "bad.tsv"
-            bad_deadlk.write_text(original.replace("UOS_EDEADLK\t-28", "UOS_EDEADLK\t-31"), encoding="utf-8")
+            bad_deadlk.write_text(original.replace("UOS_EDEADLK\t-28", "UOS_EDEADLK\t-99"), encoding="utf-8")
             broken = ABI_TOOL["load_table"](bad_deadlk, expected_version="1.1", unique_errors=True)
             with self.assertRaisesRegex(ValueError, "UOS_EDEADLK"):
                 ABI_TOOL["check_v1_compatibility"](v1, broken)
