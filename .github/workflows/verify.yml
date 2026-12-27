@@ -597,6 +597,9 @@ jobs:
           # Resource group controls through cgctl (task 583).
           python scripts/test-cgroup-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # pledge/unveil sandbox escape attempts (task 577).
+          python scripts/test-sandbox-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # POSIX thread conformance and stress on four CPUs (task 575).
           python scripts/test-pthchk-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

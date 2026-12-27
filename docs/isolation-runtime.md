@@ -68,6 +68,49 @@ run /boot/GOVCHK.ELF groups
 run /boot/GOVCHK.ELF filter
 ```
 
+## Capability sandbox
+
+A process can confine itself, in the manner of OpenBSD's pledge and
+unveil, before running a program it does not trust:
+
+```text
+sandbox [-p PROMISES] [-u PATH:RIGHTS]... /PROGRAM.ELF [ARGS...]
+/boot/SANDBOX.ELF -p stdio,rpath,wpath,cpath -u /tmp:rwc -u /boot/ESCCHK.ELF:rx /boot/ESCCHK.ELF
+```
+
+**Unveil.** `uos_unveil(path, rights)` (`UOS_POLICY_RESTRICT` with
+`UOS_POLICY_UNVEIL`) adds an entry with rights `r` read, `w` write,
+`c` create/remove/rename and `x` exec; `uos_unveil_lock()` ends changes.
+Once a list exists, every path argument is resolved first, with `..`,
+the namespace root and symbolic links applied, and must fall below an
+entry whose rights cover the call; the longest matching entry wins.
+Everything else returns EACCES and writes an `unveil` audit record.
+The check covers open, stat, readdir, chdir, statfs, file hashes, mkdir,
+remove, replace, copy, rename, publish, numbered opens and watches,
+environment profiles, release files and exec, and stream redirection.
+`UOS_SYS_VFS_CONTROL` (links, mounts, root changes) is refused outright.
+Children share the list by reference and always get it locked; a change
+copies it first. At most `UOS_UNVEIL_MAX` (16) entries.
+
+**Pledge.** `uos_pledge(promises, at_exec)` in `user/runtime/pledge.c`
+turns promise groups (`stdio rpath wpath cpath inet proc exec ipc vm tty
+id env`) into a syscall filter: calls outside the granted groups return
+EACCES and are audited as `syscall-filter`. With `at_exec` the filter is
+stored with `UOS_POLICY_FILTER_EXEC` and merged into the process at its
+next exec, so `sandbox` itself can still start the program. Missing
+`inet`, `proc`/`exec`, the write groups or `ipc` also drop the matching
+permission bits at once, so numbered descriptors cannot reach around the
+filter. Filters only tighten, and children inherit them.
+
+`scripts/test-sandbox-qemu.py` runs `ESCCHK.ELF` both ways. Unsandboxed,
+19 filesystem reaches succeed, including planting a link from `/tmp` to
+`/boot`. Sandboxed, work inside `/tmp` succeeds and 24 attempts are
+refused: reads outside, `..` walks, following and creating links, stat,
+readdir, statfs, chdir, numbered and watch descriptors, copies and
+renames out, writing its own image, spawn, fork, exec, UDP, TCP, ports,
+environment changes and unveil after lock. The audit log gains `unveil`
+and `syscall-filter` records and its chain still verifies.
+
 ## OurHV
 
 ### Managed profiles and portable checkpoints

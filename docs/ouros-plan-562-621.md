@@ -197,9 +197,22 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 17 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 18 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **577 (2026-12-27): done; QEMU verified locally, CI pending.**
+  Processes gain an unveil list (`UOS_POLICY_UNVEIL`, rights r/w/c/x,
+  locked for children, checked on resolved paths) and an exec-time syscall
+  filter (`UOS_POLICY_FILTER_EXEC`); `uos_pledge` maps twelve promise
+  groups onto that filter and the permission bits. `sandbox` (app 177)
+  imposes both; `escchk` (app 178) attempts the escapes. Refusals are
+  audited as `unveil` and `syscall-filter`. `test-sandbox-qemu.py`:
+  unsandboxed 19 filesystem reaches succeed; sandboxed, work inside
+  `/tmp` succeeds and 24 escapes (paths, `..`, links, descriptors,
+  spawn/fork/exec, UDP, TCP, ports, env, unveil after lock) return
+  EACCES; the audit chain verifies. Open: promise groups are coarse
+  (cpath without wpath keeps the file-write permission, so opening for
+  write is still allowed inside unveiled `w` paths); no Pi run.
 - **583 (2026-12-27): done; QEMU verified locally, CI pending.** Groups
   gain `cpu.weight`, `memory.high`, `pids.max` and `io.weight` beside the
   existing `memory.max` and CPU quota, read and set through

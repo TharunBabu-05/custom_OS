@@ -218,6 +218,10 @@ static inline int64_t uos_ptrace(unsigned op, uint64_t pid, uint64_t at, uint64_
 { return uos_call4(UOS_SYS_PTRACE, op, pid, at, value); }
 /* Query self with PID zero, or query a direct child before reaping it. */
 static inline int64_t uos_policy_get(uint64_t pid) { return uos_call2(UOS_SYS_POLICY_GET, pid, 0); }
+/* Task 577: allow rights (UOS_UNVEIL_*) below path; uos_unveil_lock() ends changes. */
+static inline int64_t uos_unveil(const char *path, unsigned rights)
+{ return uos_call4(UOS_SYS_POLICY_RESTRICT, UOS_POLICY_UNVEIL, (uintptr_t)path, uos_length(path), rights); }
+static inline int64_t uos_unveil_lock(void) { return uos_call4(UOS_SYS_POLICY_RESTRICT, UOS_POLICY_UNVEIL, 0, 0, 0); }
 /* Remove permissions from this process. Exec and new children inherit them. */
 static inline int64_t uos_policy_restrict(unsigned permissions)
 { return uos_call2(UOS_SYS_POLICY_RESTRICT, permissions, 0); }
