@@ -102,6 +102,7 @@ static const struct {
          UOS_SYS_CHILD_CORE,
          UOS_SYS_PROCESS_EVENTS,
          UOS_SYS_SCHED_SET,
+         UOS_SYS_CGROUP, /* its own resource group (task 611) */
          UINT16_MAX}},
     {"exec", (const uint16_t[]){UOS_SYS_EXEC, UOS_SYS_EXECVE, UINT16_MAX}},
     {"ipc",

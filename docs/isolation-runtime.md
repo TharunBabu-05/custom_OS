@@ -111,6 +111,48 @@ renames out, writing its own image, spawn, fork, exec, UDP, TCP, ports,
 environment changes and unveil after lock. The audit log gains `unveil`
 and `syscall-filter` records and its chain still verifies.
 
+## Container images
+
+`cimage` builds an image from a recipe and `contain run` starts
+containers from it (task 611).
+
+```text
+# /boot/RECIPE.TXT
+COPY /boot/CBOX.ELF /bin/cbox.elf
+WRITE /etc/motd from the image
+ENTRY /bin/cbox.elf
+LIMIT 256 100000
+PLEDGE stdio,rpath,wpath,cpath,proc
+
+/boot/CIMAGE.ELF build /boot/RECIPE.TXT demo     # image demo id=4a7176a0... layers=2
+/boot/CONTAIN.ELF run --pages 128 demo alpha
+```
+
+Every `COPY` or `WRITE` is a layer stored once under
+`/data/images/layers/ID`, where ID is the first 96 bits of the SHA-256 of
+the layer's file list with each file's SHA-256. `FROM IMAGE` starts from
+another image's layers and settings, so images share layers. The manifest
+`/data/images/NAME.img` lists the layers, `ENTRY`, `LIMIT` (pages and CPU
+microseconds per 100 ms), `PLEDGE` and `UNVEIL` lines, and the image ID,
+the SHA-256 of all of that; nothing depends on time, so the same recipe
+always gives the same IDs. `NAME.root` is the merged root: an OurFS v7
+snapshot of the first layer with later layers' files reflinked over it.
+
+`contain run [--pages N] [--cpu US] IMAGE NAME [ARGS...]` snapshots the
+merged root to `/data/containers/NAME`, so containers from one image share
+blocks but not changes, then starts the entry with `ARGS` appended in new
+PID, mount and network namespaces, in its own resource group (the image's
+`LIMIT` unless overridden), with `CONTAINER=NAME`, the image's `UNVEIL`
+entries and its `PLEDGE` for the entry. The `proc` promise group includes
+reading one's own resource group.
+
+`scripts/test-container-qemu.py` builds `demo` twice with the same ID,
+which it also computes from the same inputs, builds `demo2` `FROM demo`
+reusing both layers, runs two containers at once (each PID 1, with a
+private root, no outside paths, no networking and limits of 128 and 384
+pages), and shows a 2 MiB memory hog stopped under 96 pages but finishing
+under 1,024.
+
 ## Runtime security monitor
 
 The kernel watches for attack patterns (task 597): tracepoints for exec,

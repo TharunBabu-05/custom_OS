@@ -197,9 +197,22 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 23 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 24 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **611 (2026-12-27): done; QEMU verified locally, CI pending.** `cimage`
+  (app 183) builds images from recipes: content-addressed layers, a
+  manifest whose ID is a SHA-256 over layers and settings, and a merged
+  root on an OurFS v7 snapshot; `FROM` shares layers. `contain run`
+  snapshots the root per container and combines PID, mount and network
+  namespaces, a resource group and the task-577 pledge and unveil. `cbox`
+  (app 184) reports from inside. `test-container-qemu.py`: same ID on
+  rebuild and from a host-side computation, layer reuse, two concurrent
+  containers isolated with limits 128 and 384, a hog stopped under 96
+  pages. Open: one file per layer, no image export or garbage collection
+  of unused layers, containers are not removed automatically; the
+  non-CI `Containers` shell mode fails its disk-readback check on both
+  images, also without these changes.
 - **579 (2026-12-27): done; QEMU verified locally, CI pending.** A stopped
   job's writable memory, registers, FP state, signal state, open files,
   pipes held at both ends and timers are saved by the shell's `checkpoint

@@ -615,6 +615,9 @@ jobs:
           # Process checkpoint and restore across a reboot (task 579).
           python scripts/test-checkpoint-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Container images and two isolated containers (task 611).
+          python scripts/test-container-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # POSIX thread conformance and stress on four CPUs (task 575).
           python scripts/test-pthchk-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
