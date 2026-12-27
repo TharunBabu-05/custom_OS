@@ -184,10 +184,10 @@ struct signal_context {
     bool fp_used, on_stack;
 };
 struct signal_delivery {
-    struct uos_sigaction_ex actions[UOS_SIGWINCH + 1];
+    struct uos_sigaction_ex actions[UOS_SIGSYS + 1]; /* up to SIGTTIN and SIGTTOU (task 574) */
     /* Task 576: who sent each pending standard signal, and the queue of
      * real-time signals in order of sending. */
-    struct uos_siginfo info[UOS_SIGWINCH + 1];
+    struct uos_siginfo info[UOS_SIGSYS + 1];
     struct uos_siginfo queue[UOS_SIGQUEUE_MAX];
     unsigned queued;
     struct signal_context contexts[SIGNAL_NEST_LIMIT];
@@ -314,6 +314,7 @@ struct process {
     unsigned tty_flags_xor, vt;
     bool tty_stream;
     uint64_t suspended_at;
+    uint64_t pgid, sid; /* task 574: 0 means the VT's session and group */
     bool debug_child, debug_step, debug_pending;
     struct proc_profile *profile; /* task 606: samples while profiled */
     uint64_t debug_watch;
@@ -1208,6 +1209,18 @@ void proc_pi_priorities(void);
 void proc_pi_revoke(const struct process *space, uint64_t start, uint64_t bytes);
 
 void proc_pi_cleanup(struct process *p);
+/* Sessions and process groups (task 574, kernel/process/job_control.c). */
+extern uint64_t proc_vt_foreground[VT_COUNT];
+uint64_t proc_pgid(const struct process *p);
+uint64_t proc_sid(const struct process *p);
+void proc_job_inherit(struct process *child, const struct process *parent, bool new_group);
+int64_t proc_job_control(struct process *p, uint64_t action, uint64_t a, uint64_t b, uint64_t c);
+bool proc_terminal_read_call(const struct process *p, const struct exception_frame *f);
+/* 0: not in the background; 1: the group was stopped and the call must be
+ * restarted; otherwise the error to return. */
+int64_t proc_terminal_background(struct process *p);
+void proc_job_foreground(const struct process *caller, const struct process *child);
+int64_t proc_signal_ttin(struct process *p);
 /* A shared memory object is gone: drop its mutexes (task 578). */
 void proc_pi_forget(const void *identity);
 /* Shared memory descriptors (task 578): UOS_NFD_SHM_* operations. */

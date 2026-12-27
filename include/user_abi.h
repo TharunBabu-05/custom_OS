@@ -437,8 +437,28 @@ enum {
     UOS_TERMINAL_GET_MODE = 2,
     UOS_TERMINAL_SET_MODE = 3,
     UOS_TERMINAL_CPU_TIME = 4,
-    UOS_TERMINAL_PIPE_JOB = 5
+    UOS_TERMINAL_PIPE_JOB = 5,
+    /* Sessions and process groups (task 574), (action, a, b, c):
+     * SETSID() -> sid; SETPGID(pid, pgid) for the caller or a child in its
+     * session, 0 meaning the caller or the target's own PID; GETPGID(pid)
+     * and GETSID(pid), 0 for the caller; TCSETPGRP(pgid) and TCGETPGRP() on
+     * the caller's controlling terminal; JOB_INFO(pid, struct uos_job_info *,
+     * size). Group leaders cannot start a session (UOS_EACCES). */
+    UOS_TERMINAL_SETSID = 6,
+    UOS_TERMINAL_SETPGID = 7,
+    UOS_TERMINAL_GETPGID = 8,
+    UOS_TERMINAL_GETSID = 9,
+    UOS_TERMINAL_TCSETPGRP = 10,
+    UOS_TERMINAL_TCGETPGRP = 11,
+    UOS_TERMINAL_JOB_INFO = 12
 };
+enum { UOS_JOB_TERMINAL = 1, UOS_JOB_FOREGROUND = 2, UOS_JOB_SESSION_LEADER = 4, UOS_JOB_GROUP_LEADER = 8 };
+struct uos_job_info {
+    uint64_t pid, pgid, sid, foreground, user_us, system_us;
+    uint64_t limits[UOS_RLIMIT_COUNT];
+    uint32_t vt, flags;
+};
+_Static_assert(sizeof(struct uos_job_info) == 96, "job info ABI size");
 enum { UOS_TTY_ECHO = 1, UOS_TTY_ICANON = 2, UOS_TTY_ISIG = 4, UOS_TTY_OPOST = 8, UOS_TTY_DEFAULT = 15 };
 struct uos_cpu_time {
     uint64_t elapsed, user[4];
@@ -518,6 +538,10 @@ enum {
     UOS_SPAWN_TERMINAL_IDLE = 2,
     UOS_SPAWN_INHERIT_STREAMS = 4,
     UOS_SPAWN_DEBUG = 8,
+    UOS_SPAWN_PGROUP = 16, /* the child leads a new process group (task 574) */
+    /* With UOS_SPAWN_PGROUP: the new group also becomes the terminal's
+     * foreground group, if the caller's group is the foreground now. */
+    UOS_SPAWN_FOREGROUND = 32,
     UOS_SPAWN_TIMEOUT_MAX = 300
 };
 enum { UOS_FILE = 1, UOS_DIRECTORY = 2 };
@@ -842,6 +866,12 @@ enum {
     UOS_SIGCONT = 18,
     UOS_SIGTSTP = 20,
     UOS_SIGWINCH = 28,
+    /* Task 574: a background job that reads its terminal gets SIGTTIN, which
+     * stops its process group unless handled; blocked or ignored, the read
+     * fails with UOS_EIO. Numbers differ from Linux, whose 21 and 22 are
+     * real-time signals here. SIGTTOU is reserved. */
+    UOS_SIGTTIN = 29,
+    UOS_SIGTTOU = 30,
     UOS_SIGSYS = 31,
     /* Task 576: queued real-time signals, delivered lowest number first and
      * in order of sending within one number. Their default ends the process. */
@@ -1267,6 +1297,7 @@ _Static_assert(sizeof(struct uos_release_request) == 624, "release request ABI s
 #define UOS_EDEADLK (-28LL)
 #define UOS_EOWNERDEAD (-29LL)
 #define UOS_ESTOPPED (-30LL)
+#define UOS_EIO (-31LL)
 /* abi-v1:errors:end */
 _Static_assert(
     UOS_ESTOPPED == -30 && UOS_ESTOPPED != UOS_EDEADLK && UOS_ESTOPPED != UOS_EOWNERDEAD,

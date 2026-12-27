@@ -109,7 +109,23 @@ static bool process_signal(unsigned signal)
 /* Signals a handler may be installed for; SIGSEGV and SIGCHLD come only
  * from the kernel, never from kill. */
 static bool handled_signal(unsigned signal)
-{ return process_signal(signal) || signal == UOS_SIGSEGV || signal == UOS_SIGCHLD; }
+{
+    return process_signal(signal) || signal == UOS_SIGSEGV || signal == UOS_SIGCHLD || signal == UOS_SIGTTIN ||
+        signal == UOS_SIGTTOU;
+}
+
+/* Task 574: a background terminal read. EIO when SIGTTIN is blocked or
+ * ignored, EINTR after posting it to a handler, 0 for the default stop. */
+int64_t proc_signal_ttin(struct process *p)
+{
+    uint64_t handler = p->signals ? p->signals->actions[UOS_SIGTTIN].code.handler : 0;
+    if ((p->blocked_signals & (1u << UOS_SIGTTIN)) || handler == 1) { return UOS_EIO; }
+    if (handler > 1) {
+        post_signal(p, UOS_SIGTTIN);
+        return UOS_EINTR;
+    }
+    return 0;
+}
 
 void proc_signal_child(struct process *child)
 {
@@ -178,7 +194,8 @@ static bool signal_code(struct process *p, uint64_t address)
 static uint64_t signal_mask_bits(void)
 {
     return (1u << UOS_SIGINT) | (1u << UOS_SIGTERM) | (1u << UOS_SIGUSR1) | (1u << UOS_SIGALRM) | (1u << UOS_SIGWINCH) |
-        (1u << UOS_SIGSEGV) | (1u << UOS_SIGCHLD) | (((1u << (UOS_SIGRTMAX + 1)) - 1) & ~((1u << UOS_SIGRTMIN) - 1));
+        (1u << UOS_SIGSEGV) | (1u << UOS_SIGCHLD) | (1u << UOS_SIGTTIN) | (1u << UOS_SIGTTOU) |
+        (((1u << (UOS_SIGRTMAX + 1)) - 1) & ~((1u << UOS_SIGRTMIN) - 1));
 }
 
 static int64_t signal_options(struct process *p, const struct exception_frame *f)
@@ -237,7 +254,7 @@ int64_t proc_configure_signal(struct process *p, const struct exception_frame *f
     if (ARCH_SYSCALL_ARG(f, 3) > UOS_SIG_EXTENDED || ARCH_SYSCALL_ARG(f, 0) != signal || !handled_signal(signal)) {
         return UOS_ERROR;
     }
-    signal = (unsigned)nospec_index(signal, UOS_SIGWINCH + 1);
+    signal = (unsigned)nospec_index(signal, UOS_SIGSYS + 1);
     size_t bytes = ARCH_SYSCALL_ARG(f, 3) ? sizeof(struct uos_sigaction_ex) : sizeof(struct uos_sigaction);
     if ((updated && !proc_user_range(p, updated, bytes, false)) ||
         (previous && !proc_user_range(p, previous, bytes, true))) {

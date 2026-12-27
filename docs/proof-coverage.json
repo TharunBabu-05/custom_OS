@@ -56,29 +56,29 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "fd79526ae40b157f9e409e9090eb8fe51daaef4807bf93412465237569fff9f8",
+      "source_sha256": "96ad4744d5bbf14437b3549d170de2a0bf23057c0634c46c532d9b4cb5cd06b9",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
       "capture_commit": "dbbbc4c5a37b-dirty",
       "status": "dirty-capture",
-      "changed_files": 35,
+      "changed_files": 36,
       "capture_date": "2026-12-14"
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "5be72ed157534873910ba8d991deaa6bcc18ed15683935f3870fecab31571958",
+      "source_sha256": "cb4ca88ecd8105e4096adb5df4aec852980e1ab1116632b7e61cf55b70e12df6",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
       "capture_commit": "f80cea73e22a-dirty",
       "status": "dirty-capture",
-      "changed_files": 28,
+      "changed_files": 29,
       "capture_date": "2026-12-13"
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "a5e6973b130c814c988e34d94d30d6f9fa9b77fa41454714a12839179bbe2080",
+      "source_sha256": "7bebef42fa8df940061d08146755136483f93ae8eceefa297279adbef323cb6f",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,13 +89,13 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "8c150af239ba1f1f981c04a3f37e31b99ce9a46f296531349c91349012c4e1f7",
+      "source_sha256": "eeaacda06e95e4a4bfd5410c0ebab082dba915ccb1507e50692059f31a27533c",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
       "capture_commit": "b6d669b",
       "status": "stale",
-      "changed_files": 30,
+      "changed_files": 31,
       "capture_date": "2026-12-05"
     },
     "USB keyboard shell input": {
@@ -122,7 +122,7 @@
     },
     "ELF runtime and native tools": {
       "maturity": "partial",
-      "source_sha256": "8e75833fdc5e8c683ca45ea233dcc14b8df218cded5657e63488e8a918affed5",
+      "source_sha256": "ab970ae1418b7f8acfd86c05aa19bad8e5786a70cfff580cc0eec9f73f645190",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

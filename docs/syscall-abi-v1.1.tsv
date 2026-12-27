@@ -185,3 +185,4 @@ error	UOS_ELOOP	-27
 error	UOS_EDEADLK	-28
 error	UOS_EOWNERDEAD	-29
 error	UOS_ESTOPPED	-30
+error	UOS_EIO	-31

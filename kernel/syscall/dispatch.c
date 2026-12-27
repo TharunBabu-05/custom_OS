@@ -186,6 +186,18 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
         ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_EACCES;
         return true;
     }
+    /* Task 574: a background job reading its terminal stops with SIGTTIN. */
+    if (proc_terminal_read_call(p, f)) {
+        int64_t refused = proc_terminal_background(p);
+        if (refused == 1) { /* stopped; x0 still holds the first argument */
+            arch_frame_restart_syscall(f);
+            return proc_schedule(f, false);
+        }
+        if (refused) {
+            ARCH_SYSCALL_RESULT(f) = (uint64_t)refused;
+            return true;
+        }
+    }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_ALLOC_PAGES || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_FREE_PAGES ||
         ARCH_SYSCALL_NUMBER(f) == UOS_SYS_MEMORY_INFO || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_RESIZE_PAGES ||
         ARCH_SYSCALL_NUMBER(f) == UOS_SYS_MEMORY_PRESSURE) {
@@ -407,7 +419,12 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
         return proc_schedule(f, false);
     }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_TERMINAL) {
-        ARCH_SYSCALL_RESULT(f) = (uint64_t)proc_terminal_control(p, ARCH_SYSCALL_ARG(f, 0), ARCH_SYSCALL_ARG(f, 1));
+        uint64_t action = ARCH_SYSCALL_ARG(f, 0);
+        ARCH_SYSCALL_RESULT(f) =
+            (uint64_t)(action >= UOS_TERMINAL_SETSID
+                           ? proc_job_control(
+                                 p, action, ARCH_SYSCALL_ARG(f, 1), ARCH_SYSCALL_ARG(f, 2), ARCH_SYSCALL_ARG(f, 3))
+                           : proc_terminal_control(p, action, ARCH_SYSCALL_ARG(f, 1)));
         return true;
     }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_READKEY) {
