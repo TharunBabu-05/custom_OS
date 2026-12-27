@@ -279,7 +279,9 @@ def qemu_sessions(work, binary, raw, allowed, client, unknown, ssh_host, referen
         assert result.returncode == 0 and result.stdout == b"input-eof-verified\n", result
         payload = bytes(range(251))*384
         started = time.monotonic()
-        streamed = stock(client, "run -t 30 /boot/CAT.ELF", data=payload, trace=work / "stream-client.log")
+        # The session limit only bounds a hung stream: a slow runner took 31 s
+        # for these 96 KiB (run 51989465928), so allow 120 s.
+        streamed = stock(client, "run -t 120 /boot/CAT.ELF", data=payload, trace=work / "stream-client.log")
         assert streamed.returncode == 0 and streamed.stdout == payload, (
             streamed.returncode, len(streamed.stdout), len(payload),
             round(time.monotonic()-started, 2), streamed.stderr)

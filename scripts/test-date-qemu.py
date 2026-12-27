@@ -48,6 +48,27 @@ def date_line(guest, arguments, timeout=20):
     return line.strip()
 
 
+def set_tz(guest, tz):
+    """Set TZ and read it back: a byte lost while typing must not pass as set.
+
+    The echoed command line already contains whatever marker an echo would
+    print, so the value is read back with ENV.ELF instead."""
+    for _ in range(3):
+        guest.send(f"setenv TZ {tz}")
+        time.sleep(0.3)
+        guest.send("/boot/ENV.ELF TZ")
+        while True:
+            line = guest.wait("", 20).strip()
+            if line == tz:
+                guest.wait("child exit=", 20)
+                time.sleep(0.3)
+                return
+            if line.startswith("child exit=") or "variable unavailable" in line:
+                break
+        time.sleep(0.5)
+    raise RuntimeError(f"TZ={tz} could not be set")
+
+
 def run(kernel, image):
     args = [str(DIAG["QEMU"]), "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76", "-smp", "4",
             "-m", "512", "-display", "none", "-monitor", "none", "-net", "none", "-serial", "stdio", "-kernel",
@@ -67,7 +88,7 @@ def run(kernel, image):
             set_at = time.monotonic()
             guest.check("appshell", "OurOS EL0 shell", 30)
             time.sleep(0.5)
-            guest.check("setenv TZ America/New_York && echo tz-set", "tz-set")
+            set_tz(guest, "America/New_York")
             before = date_line(guest, "")
             assert time.monotonic() - set_at < 28, "too slow to read the time before the change"
             time.sleep(max(0, set_at + 33 - time.monotonic()))
@@ -77,7 +98,7 @@ def run(kernel, image):
             zone = "America/New_York"
             for tz, arguments, expected in CASES:
                 if tz != zone:
-                    guest.check(f"setenv TZ {tz} && echo tz-set", "tz-set")
+                    set_tz(guest, tz)
                     zone = tz
                 results.append((expected, date_line(guest, arguments)))
             guest.check("echo still-working", "still-working", 20)
