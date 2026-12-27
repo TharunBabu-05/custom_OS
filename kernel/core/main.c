@@ -1,4 +1,5 @@
 #include "virtio_mmio.h"
+#include "secmon_kernel.h"
 #include "platform_boot.h"
 #include "fb_desktop.h"
 #include "board.h"
@@ -917,7 +918,7 @@ static void command(const char *line)
                                 : "TCP congestion control for new sockets=NewReno\n");
         return;
     }
-    if (crash_command(line) || flight_command(line)) { return; }
+    if (crash_command(line) || flight_command(line) || secmon_command(line)) { return; }
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (equal(line, "blkdiag read")) {
         console_write(

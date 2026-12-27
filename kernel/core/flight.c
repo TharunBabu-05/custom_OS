@@ -328,8 +328,9 @@ static void flightview(void)
 
 static void dump(void)
 {
-    static const char *const names[] = {"syscall",    "irq",           "switch",  "page-fault",
-                                        "network-rx", "kernel-switch", "reclaim", "lock-contended"};
+    static const char *const names[] = {"syscall",    "irq",           "switch",    "page-fault",
+                                        "network-rx", "kernel-switch", "reclaim",   "lock-contended",
+                                        "exec",       "file",          "privilege", "network"};
     uint64_t hz = timer_frequency(), lost = 0;
     bool comma = false;
     console_write("TRACE JSON BEGIN\n{\"traceEvents\":[\n");
@@ -653,7 +654,7 @@ bool flight_command(const char *line)
         console_write(
             "trace start | stop | dump\ntrace run SCRIPT | show | off\n"
             "  SCRIPT: KIND [if FIELD ==|!=|<|> N] count|sum FIELD|hist FIELD [by FIELD]\n"
-            "  KIND: syscall irq switch fault rx kswitch reclaim lock; FIELD: code value cpu elapsed caller\n"
+            "  KIND: syscall irq switch fault rx kswitch reclaim lock exec file priv net; FIELD: code value cpu elapsed caller\n"
             "probe syscall|rx [default|load /PATH|off]\n");
         return true;
     }

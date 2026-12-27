@@ -67,7 +67,8 @@ enum {
     UOS_AUDIT_SERVICE,
     UOS_AUDIT_TRUST_ROTATION,
     UOS_AUDIT_ACCOUNT,
-    UOS_AUDIT_UNVEIL /* task 577: argument is the refused rights */
+    UOS_AUDIT_UNVEIL, /* task 577: argument is the refused rights */
+    UOS_AUDIT_ALERT /* task 597: argument is the rule | detail << 8 */
 };
 struct uos_audit_record {
     uint64_t sequence, ticks, pid, count, argument;

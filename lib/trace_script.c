@@ -3,7 +3,8 @@
  * generated, exactly as loaded bytecode is. */
 #include "trace_script.h"
 
-static const char *const kinds[TRACE_KINDS] = {"syscall", "irq", "switch", "fault", "rx", "kswitch", "reclaim", "lock"};
+static const char *const kinds[TRACE_KINDS] = {"syscall", "irq",  "switch", "fault", "rx",   "kswitch",
+                                               "reclaim", "lock", "exec",   "file",  "priv", "net"};
 static const struct {
     const char *name;
     unsigned field;

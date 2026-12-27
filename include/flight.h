@@ -9,7 +9,12 @@ enum flight_kind {
     FLIGHT_RX,
     FLIGHT_KERNEL_SWITCH,
     FLIGHT_RECLAIM, /* task 560: code 0 direct, 1 background; value pages freed */
-    FLIGHT_LOCK /* task 560: a contended lock; code lock address, value CPU slot */
+    FLIGHT_LOCK, /* task 560: a contended lock; code lock address, value CPU slot */
+    /* Task 597, from the security monitor; code is the PID. */
+    FLIGHT_EXEC, /* value 0 */
+    FLIGHT_FILE, /* value: read, write and create bits */
+    FLIGHT_PRIV, /* value: the effective UID asked for */
+    FLIGHT_NET /* value: the port */
 };
 extern unsigned flight_recording, flight_probes, flight_scripts;
 /* True while the trace ring records or a tracing script watches any

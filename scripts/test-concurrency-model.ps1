@@ -17,6 +17,12 @@ try {
     if ($LASTEXITCODE) { throw 'Tracing script test compilation failed' }
     & $trace
     if ($LASTEXITCODE) { throw 'Tracing script tests failed' }
+    # Runtime security monitor rules (task 597).
+    $secmon = Join-Path $out 'secmon_host.exe'
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Wmissing-prototypes -Iinclude tests/secmon_host.c lib/secmon.c -o $secmon
+    if ($LASTEXITCODE) { throw 'Security monitor test compilation failed' }
+    & $secmon
+    if ($LASTEXITCODE) { throw 'Security monitor tests failed' }
     python scripts/test-concurrency-model.py
     if ($LASTEXITCODE) { throw 'Concurrency model failed' }
 } finally { Pop-Location }
