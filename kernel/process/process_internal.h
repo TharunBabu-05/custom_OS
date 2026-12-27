@@ -1232,6 +1232,10 @@ void proc_pi_forget(const void *identity);
 /* Shared memory descriptors (task 578): UOS_NFD_SHM_* operations. */
 int64_t proc_shm_call(struct process *p, uint64_t operation, uint64_t a, uint64_t b, uint64_t flags);
 int64_t proc_numbered_object(struct process *p, unsigned kind, uint64_t token, unsigned flags);
+int64_t proc_numbered_restore(struct process *p, unsigned slot, unsigned kind, uint64_t token, unsigned flags);
+/* Process checkpoints (task 579, kernel/process/checkpoint.c). */
+int64_t proc_checkpoint_save(struct process *p, struct process *child, uint64_t path, uint64_t length, uint64_t report);
+int64_t proc_checkpoint_restore(struct process *p, struct process *child, const char *path);
 
 int64_t proc_word_call(struct process *p, const struct exception_frame *f);
 

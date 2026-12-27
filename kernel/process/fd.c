@@ -445,6 +445,21 @@ static int64_t numbered_install_object(struct process *p, unsigned slot, unsigne
     return slot;
 }
 
+/* Task 579: put a restored descriptor in the slot it had. Timers become
+ * reference-counted objects as at open; the token is closed on failure. */
+int64_t proc_numbered_restore(struct process *p, unsigned slot, unsigned kind, uint64_t token, unsigned flags)
+{
+    if (slot >= UOS_NUMBERED_FD_MAX || p->numbered[slot].kind) {
+        if (kind == FD_TIMER) { fd_object_close(proc_numbered_owner(p->owner), token, kind); }
+        return UOS_EBADF;
+    }
+    int64_t result = kind == FD_TIMER
+        ? numbered_install_object(p, slot, kind, (int64_t)token, proc_numbered_owner(p->owner))
+        : numbered_install(p, slot, kind, (int64_t)token, flags);
+    if (result >= 0) { p->numbered[slot].flags = (uint8_t)flags; }
+    return result;
+}
+
 /* Install an object in the lowest free slot; on failure the token is closed. */
 int64_t proc_numbered_object(struct process *p, unsigned kind, uint64_t token, unsigned flags)
 {

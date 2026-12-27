@@ -45,6 +45,9 @@ static bool valid(const struct user_heap *h, const struct user_mapping *maps, un
     }
     return mapped == h->live;
 }
+/* Task 579: a heap restored from a checkpoint must describe its mappings. */
+bool user_heap_valid(const struct user_heap *h, const struct user_mapping *maps, unsigned count)
+{ return valid(h, maps, count); }
 static bool ops_valid(const struct user_heap_ops *ops) { return ops && ops->allocate && ops->release && ops->publish; }
 static void append_maps(struct user_mapping *maps, const struct user_mapping *next, unsigned count)
 {

@@ -35,6 +35,9 @@
  *     arch_frame_status(f)       processor status as core dumps report it.
  *     arch_frame_init_user(f, pc)          a fresh user frame entering pc.
  *     arch_frame_keep_user_status(f, from) user mode, condition flags of from.
+ *     arch_frame_restore_user(f, saved)    a clean user frame holding only the
+ *                                general registers, pc and condition flags
+ *                                of an untrusted saved frame (task 579).
  *     arch_frame_restart_syscall(f)        re-execute the system call.
  *     arch_frame_to_user(f)                returning to user mode.
  *     arch_frame_return_to_kernel(f, pc)   return to kernel code at pc.

@@ -1633,6 +1633,17 @@ bool user_vm_restrict(struct user_vm_space *vm, uint16_t asid)
     return true;
 }
 
+/* Task 579: every area is private anonymous memory a checkpoint can copy. */
+bool user_vm_plain_anonymous(const struct user_vm_space *space)
+{
+    for (const struct user_vma *area = space->areas; area; area = area->next) {
+        if (area->file || area->shm || area->image || area->elf || area->jit || area->huge || area->shared) {
+            return false;
+        }
+    }
+    return !space->swapped && !space->pending;
+}
+
 bool user_vm_external(const struct user_vm_space *space)
 {
     for (const struct user_vma *area = space->areas; area; area = area->next) {

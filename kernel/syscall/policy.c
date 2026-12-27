@@ -41,6 +41,7 @@ unsigned syscall_policy_required(uint64_t call, const uint64_t args[6], bool std
         case UOS_SYS_PWRITE:
         case UOS_SYS_FTRUNCATE:
         case UOS_SYS_RELEASE: return UOS_ALLOW_FILE_WRITE;
+        case UOS_SYS_CHILD_CORE: return args[3] == UOS_CHILD_CHECKPOINT ? UOS_ALLOW_FILE_WRITE : 0;
         case UOS_SYS_WRITE: return stdout_file ? UOS_ALLOW_FILE_WRITE : 0;
         case UOS_SYS_OPEN: return args[2] & UOS_WRITE ? UOS_ALLOW_FILE_WRITE : 0;
         case UOS_SYS_ENV_PROFILE: return args[0] == UOS_PROFILE_SAVE ? UOS_ALLOW_FILE_WRITE : 0;

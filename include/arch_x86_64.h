@@ -64,6 +64,27 @@ static inline void arch_frame_keep_user_status(struct exception_frame *f, const 
     f->cs = X86_USER_CS;
     f->ss = X86_USER_CS - 8;
 }
+static inline void arch_frame_restore_user(struct exception_frame *f, const struct exception_frame *saved)
+{
+    arch_frame_init_user(f, saved->rip);
+    f->rdi = saved->rdi;
+    f->rsi = saved->rsi;
+    f->rdx = saved->rdx;
+    f->r10 = saved->r10;
+    f->r8 = saved->r8;
+    f->r9 = saved->r9;
+    f->rax = saved->rax;
+    f->rcx = saved->rcx;
+    f->rbx = saved->rbx;
+    f->rbp = saved->rbp;
+    f->r11 = saved->r11;
+    f->r12 = saved->r12;
+    f->r13 = saved->r13;
+    f->r14 = saved->r14;
+    f->r15 = saved->r15;
+    f->rsp = saved->rsp;
+    arch_frame_keep_user_status(f, saved);
+}
 static inline void arch_frame_restart_syscall(struct exception_frame *f) { f->rip -= 2; } /* int 0x80 / syscall */
 static inline bool arch_frame_to_user(const struct exception_frame *f) { return (f->cs & 3) == 3; }
 static inline void arch_frame_return_to_kernel(struct exception_frame *f, uint64_t pc)

@@ -42,6 +42,12 @@ static inline void arch_frame_init_user(struct exception_frame *f, uint64_t pc)
 { *f = (struct exception_frame){.pc = pc, .status = ARCH_STUB_USER_STATUS, .trap = ARCH_TRAP_OTHER}; }
 static inline void arch_frame_keep_user_status(struct exception_frame *f, const struct exception_frame *from)
 { f->status = (from->status & ~(uint64_t)ARCH_STUB_USER_STATUS) | ARCH_STUB_USER_STATUS; }
+static inline void arch_frame_restore_user(struct exception_frame *f, const struct exception_frame *saved)
+{
+    arch_frame_init_user(f, saved->pc);
+    for (unsigned i = 0; i < 32; ++i) { f->gpr[i] = saved->gpr[i]; }
+    arch_frame_keep_user_status(f, saved);
+}
 static inline void arch_frame_restart_syscall(struct exception_frame *f) { f->pc -= 4; }
 static inline bool arch_frame_to_user(const struct exception_frame *f) { return (f->status & 1) != 0; }
 static inline void arch_frame_return_to_kernel(struct exception_frame *f, uint64_t pc)

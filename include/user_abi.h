@@ -452,6 +452,34 @@ enum {
     UOS_TERMINAL_TCGETPGRP = 11,
     UOS_TERMINAL_JOB_INFO = 12
 };
+/* Process checkpoints (task 579). UOS_SYS_CHILD_CORE (pid, path, length,
+ * UOS_CHILD_CHECKPOINT, struct uos_checkpoint_report *) writes the caller's
+ * stopped child to a file: its writable memory, registers, signal actions,
+ * open files, pipes held at both ends and timers. The report's reason says
+ * why a process cannot be saved. Restore with UOS_SPAWN_RESTORE: the child
+ * runs the same image, which must be unchanged and not position-independent,
+ * with the caller's identity, permissions and limits, and a call it was
+ * blocked in returns UOS_EINTR. */
+#define UOS_CHILD_CHECKPOINT 0x434b5054u
+enum {
+    UOS_CKPT_SAVED,
+    UOS_CKPT_NOT_STOPPED,
+    UOS_CKPT_THREADS,
+    UOS_CKPT_CHILDREN,
+    UOS_CKPT_SOCKET,
+    UOS_CKPT_DESCRIPTOR,
+    UOS_CKPT_PIPE_DATA,
+    UOS_CKPT_MAPPING,
+    UOS_CKPT_STREAMS,
+    UOS_CKPT_SIGNAL,
+    UOS_CKPT_POSITION_INDEPENDENT,
+    UOS_CKPT_TOO_LARGE
+};
+struct uos_checkpoint_report {
+    uint32_t reason, slot;
+    uint64_t pages, bytes;
+};
+_Static_assert(sizeof(struct uos_checkpoint_report) == 24, "checkpoint report ABI size");
 enum { UOS_JOB_TERMINAL = 1, UOS_JOB_FOREGROUND = 2, UOS_JOB_SESSION_LEADER = 4, UOS_JOB_GROUP_LEADER = 8 };
 struct uos_job_info {
     uint64_t pid, pgid, sid, foreground, user_us, system_us;
@@ -542,6 +570,9 @@ enum {
     /* With UOS_SPAWN_PGROUP: the new group also becomes the terminal's
      * foreground group, if the caller's group is the foreground now. */
     UOS_SPAWN_FOREGROUND = 32,
+    /* Task 579: argv[0] names a checkpoint file; the child is the saved
+     * process, restored from it (see UOS_CHILD_CHECKPOINT). */
+    UOS_SPAWN_RESTORE = 64,
     UOS_SPAWN_TIMEOUT_MAX = 300
 };
 enum { UOS_FILE = 1, UOS_DIRECTORY = 2 };

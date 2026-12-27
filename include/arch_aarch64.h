@@ -69,6 +69,12 @@ static inline void arch_frame_init_user(struct exception_frame *f, uint64_t pc)
 { *f = (struct exception_frame){.elr = pc, .spsr = ARCH_USER_STATUS}; }
 static inline void arch_frame_keep_user_status(struct exception_frame *f, const struct exception_frame *from)
 { f->spsr = (from->spsr & ARCH_STATUS_FLAGS) | ARCH_USER_STATUS; }
+static inline void arch_frame_restore_user(struct exception_frame *f, const struct exception_frame *saved)
+{
+    arch_frame_init_user(f, saved->elr);
+    for (unsigned i = 0; i < 31; ++i) { f->x[i] = saved->x[i]; }
+    arch_frame_keep_user_status(f, saved);
+}
 /* ELR_EL1 points after the SVC; stepping back re-executes it. */
 static inline void arch_frame_restart_syscall(struct exception_frame *f) { f->elr -= 4; }
 static inline bool arch_frame_to_user(const struct exception_frame *f) { return !(f->spsr & 15); }

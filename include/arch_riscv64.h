@@ -58,6 +58,12 @@ static inline void arch_frame_init_user(struct exception_frame *f, uint64_t pc)
 { *f = (struct exception_frame){.sepc = pc}; } /* SPP clear: return to U-mode */
 static inline void arch_frame_keep_user_status(struct exception_frame *f, const struct exception_frame *from)
 { f->sstatus = from->sstatus & ~(uint64_t)RV_SSTATUS_SPP; }
+/* sstatus stays the fresh user value: RISC-V keeps no condition flags. */
+static inline void arch_frame_restore_user(struct exception_frame *f, const struct exception_frame *saved)
+{
+    arch_frame_init_user(f, saved->sepc);
+    for (unsigned i = 1; i < 32; ++i) { f->regs[i] = saved->regs[i]; }
+}
 static inline void arch_frame_restart_syscall(struct exception_frame *f) { f->sepc -= 4; } /* ecall is 4 bytes */
 static inline bool arch_frame_to_user(const struct exception_frame *f) { return !(f->sstatus & RV_SSTATUS_SPP); }
 static inline void arch_frame_return_to_kernel(struct exception_frame *f, uint64_t pc)

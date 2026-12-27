@@ -172,6 +172,7 @@
         'kernel/process/shm.c'
         'kernel/process/job_control.c'
         'kernel/process/secmon_events.c'
+        'kernel/process/checkpoint.c'
         'kernel/process/terminal.c'
         'kernel/process/fd.c'
         'kernel/process/fd_local.c'

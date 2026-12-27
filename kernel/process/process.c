@@ -739,6 +739,9 @@ int64_t process_control(struct process *p, struct exception_frame *f)
     }
     struct process *child = proc_owned_child(ARCH_SYSCALL_ARG(f, 0));
     if (!child) { return UOS_ECHILD; }
+    if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CHILD_CORE && ARCH_SYSCALL_ARG(f, 3) == UOS_CHILD_CHECKPOINT) {
+        return proc_checkpoint_save(p, child, ARCH_SYSCALL_ARG(f, 1), ARCH_SYSCALL_ARG(f, 2), ARCH_SYSCALL_ARG(f, 4));
+    }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CHILD_CORE) {
         if (ARCH_SYSCALL_ARG(f, 2) != sizeof(struct uos_child_core) || ARCH_SYSCALL_ARG(f, 3)) { return UOS_ERROR; }
         if (proc_live(child) || proc_pipeline_job(child)) { return UOS_EAGAIN; }

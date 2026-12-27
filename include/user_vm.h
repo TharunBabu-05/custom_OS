@@ -92,6 +92,8 @@ bool user_vm_destroy(struct user_vm_space *, bool writeback);
 bool user_vm_restrict(struct user_vm_space *, uint16_t asid);
 bool user_vm_clone(struct user_vm_space *, uint64_t *root, const struct user_vm_space *source);
 bool user_vm_external(const struct user_vm_space *);
+/* Task 579: only private anonymous areas, none of them swapped out. */
+bool user_vm_plain_anonymous(const struct user_vm_space *);
 void user_vm_cow_parent(struct user_vm_space *, uint16_t asid);
 unsigned user_vm_merge(struct user_vm_space *, uint16_t, struct user_vm_space *, uint16_t);
 unsigned user_vm_owned_pages(const struct user_vm_space *const *, unsigned count);

@@ -10,6 +10,8 @@ struct user_heap {
 /* Called only while the user's root is inactive. Allocation yields a fresh,
  * compatible, zeroed owned page or no page on failure. Release wipes/frees a
  * known owned page. Publish must preserve the old tables on failure. */
+/* Task 579: runs, counts and heap-range mappings agree. */
+bool user_heap_valid(const struct user_heap *, const struct user_mapping *, unsigned count);
 struct user_heap_ops {
     bool (*allocate)(void *, uint64_t *);
     bool (*release)(void *, uint64_t);

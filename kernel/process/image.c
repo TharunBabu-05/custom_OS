@@ -588,14 +588,16 @@ int64_t proc_spawn(struct process *p, const struct exception_frame *f)
     uint64_t flags_arg = extended ? ARCH_SYSCALL_ARG(f, 3) : 0;
     bool inherit = (flags_arg & UOS_SPAWN_INHERIT_STREAMS) != 0;
     bool debug = (flags_arg & UOS_SPAWN_DEBUG) != 0, new_group = (flags_arg & UOS_SPAWN_PGROUP) != 0;
-    bool foreground = (flags_arg & UOS_SPAWN_FOREGROUND) != 0;
+    bool foreground = (flags_arg & UOS_SPAWN_FOREGROUND) != 0, restore = (flags_arg & UOS_SPAWN_RESTORE) != 0;
     if (foreground && !new_group) { return UOS_ERROR; }
+    if (restore && (limited || debug || streams || (flags_arg & UOS_SPAWN_INHERIT_STREAMS))) { return UOS_ERROR; }
     if (debug &&
         (!extended || limited || proc_remote_dispatch || proc_service_slice || p->debug_child || p->thread_stack ||
          p->permissions != UOS_POLICY_ALL || streams)) {
         return UOS_EACCES;
     }
-    flags_arg &= ~(uint64_t)(UOS_SPAWN_INHERIT_STREAMS | UOS_SPAWN_DEBUG | UOS_SPAWN_PGROUP | UOS_SPAWN_FOREGROUND);
+    flags_arg &= ~(uint64_t)(UOS_SPAWN_INHERIT_STREAMS | UOS_SPAWN_DEBUG | UOS_SPAWN_PGROUP | UOS_SPAWN_FOREGROUND |
+                             UOS_SPAWN_RESTORE);
     bool terminal_idle = flags_arg == UOS_SPAWN_TERMINAL_IDLE;
     if (terminal_idle) {
         if (limited || streams || !proc_terminal_can_read(p) || proc_current != proc_terminal_owner_on(p->vt)) {
@@ -637,7 +639,9 @@ int64_t proc_spawn(struct process *p, const struct exception_frame *f)
     proc_unveil_inherit(child, p);
     proc_job_inherit(child, p, false);
     proc_inherit_group(child, p);
-    int64_t result = proc_load(child, args.bytes, p->cwd, &args, &p->environment);
+    /* Task 579: a restore loads the saved image and state instead. */
+    int64_t result = restore ? proc_checkpoint_restore(p, child, args.bytes)
+                             : proc_load(child, args.bytes, p->cwd, &args, &p->environment);
     if (!result && new_group) { /* the PID exists once loaded */
         child->pgid = process_pid(child);
         if (foreground) { proc_job_foreground(p, child); }
