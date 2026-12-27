@@ -22,6 +22,11 @@ try {
     if ($LASTEXITCODE) { throw 'ECDSA test compilation failed' }
     & ./build/trust-time-tests/ecdsa.exe
     if ($LASTEXITCODE) { throw 'ECDSA tests failed' }
+    # ECDSA P-384, Ed25519 and RSA SHA-2 signatures (task 590).
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Wmissing-prototypes -Iinclude -Itests tests/sigverify_host.c lib/sigverify.c lib/sha384.c lib/rsa_verify.c lib/crypto.c lib/sha256.c -o build/trust-time-tests/sigverify.exe
+    if ($LASTEXITCODE) { throw 'Signature verification test compilation failed' }
+    & ./build/trust-time-tests/sigverify.exe
+    if ($LASTEXITCODE) { throw 'Signature verification tests failed' }
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/tls13_auth_host.c lib/tls13_auth.c lib/tls13_keys.c lib/pinned_cert.c lib/ecdsa.c lib/p256.c lib/trust_time.c lib/crypto.c lib/sha256.c lib/rsa_verify.c lib/sha384.c -o build/trust-time-tests/tls13.exe
     if ($LASTEXITCODE) { throw 'TLS transcript test compilation failed' }
     & ./build/trust-time-tests/tls13.exe

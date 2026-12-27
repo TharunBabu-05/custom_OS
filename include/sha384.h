@@ -10,4 +10,7 @@ struct sha384 {
 void sha384_init(struct sha384 *);
 void sha384_update(struct sha384 *, const void *, size_t);
 void sha384_final(struct sha384 *, unsigned char digest[48]);
+/* SHA-512 shares the state, block function and sha384_update. */
+void sha512_init(struct sha384 *);
+void sha512_final(struct sha384 *, unsigned char digest[64]);
 #endif

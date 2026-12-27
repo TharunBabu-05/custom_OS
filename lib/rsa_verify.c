@@ -53,7 +53,7 @@ static void multiply_mod(uint32_t *a, const uint32_t *b, const uint32_t *modulus
     memcpy(a, result, limbs * sizeof(*a));
 }
 
-static bool recover(const struct rsa_public *key, const unsigned char *signature, size_t bytes, unsigned char *em)
+bool rsa_recover(const struct rsa_public *key, const unsigned char *signature, size_t bytes, unsigned char *em)
 {
     if (!key || !key->modulus || !signature || key->bytes != bytes || bytes < RSA_MIN_BYTES || bytes > RSA_MAX_BYTES ||
         !(key->modulus[0] & 0x80) || !(key->modulus[bytes - 1] & 1) || key->exponent < 3 || !(key->exponent & 1)) {
@@ -121,6 +121,6 @@ bool rsa_sha256_verify(
     bool pss)
 {
     unsigned char encoded[RSA_MAX_BYTES];
-    return digest && recover(key, signature, bytes, encoded) &&
+    return digest && rsa_recover(key, signature, bytes, encoded) &&
         (pss ? pss_sha256(encoded, bytes, digest) : v15(encoded, bytes, digest));
 }
