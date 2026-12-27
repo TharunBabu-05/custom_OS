@@ -195,6 +195,8 @@
         'lib/ecdsa.c'
         'lib/pinned_cert.c'
         'lib/rsa_verify.c'
+        'lib/sha384.c'
+        'lib/sigverify.c'
         'network/sntp.c'
         'network/ip_route.c'
         'kernel/core/sntp_command.c'

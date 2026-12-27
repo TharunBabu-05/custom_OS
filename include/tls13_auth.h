@@ -19,8 +19,20 @@ struct tls13_roots {
     const struct tls13_certificate *anchors;
     size_t count;
     uint64_t now;
+    /* Optional DER CRLs checked against the server's path (task 590). */
+    const struct tls13_certificate *crls;
+    size_t crl_count;
 };
-enum { TLS13_P256 = 23, TLS13_X25519 = 29, TLS13_ECDSA_P256_SHA256 = 0x0403, TLS13_RSA_PSS_SHA256 = 0x0804 };
+enum {
+    TLS13_P256 = 23,
+    TLS13_X25519 = 29,
+    TLS13_ECDSA_P256_SHA256 = 0x0403,
+    TLS13_ECDSA_P384_SHA384 = 0x0503,
+    TLS13_RSA_PSS_SHA256 = 0x0804,
+    TLS13_RSA_PSS_SHA384 = 0x0805,
+    TLS13_RSA_PSS_SHA512 = 0x0806,
+    TLS13_ED25519 = 0x0807
+};
 struct tls13_server_params {
     const unsigned char *share;
     unsigned suite, group;

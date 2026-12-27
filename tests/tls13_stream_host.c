@@ -196,7 +196,7 @@ static void session_vectors(void)
 {
     const unsigned char data[] = {0x30}, other[] = {0x31}, identity[] = {0, 1, 0x30};
     const struct tls13_certificate anchor = {data, sizeof(data)}, different = {other, sizeof(other)};
-    struct tls13_roots roots = {&anchor, 1, 1800000000};
+    struct tls13_roots roots = {.anchors = &anchor, .count = 1, .now = 1800000000};
     const struct tls13_session baseline = {
         .ticket = {1, 2, 3},
         .ticket_bytes = 3,
@@ -264,7 +264,7 @@ int main(int argc, char **argv)
         struct tls13_certificate root = {cert, load(argv[2], cert, sizeof(cert))};
         if (!root.bytes) { return 2; }
         uint64_t now = !strcmp(argv[4], "now") ? (uint64_t)time(NULL) : strtoull(argv[4], NULL, 10);
-        const struct tls13_roots roots = {&root, 1, now};
+        const struct tls13_roots roots = {.anchors = &root, .count = 1, .now = now};
         result = tls13_connect_http(&channel, &io, argv[3], NULL, NULL, &roots, &auth);
     } else {
         return 2;

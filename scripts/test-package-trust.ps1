@@ -7,7 +7,7 @@ try {
     $out='build/package-trust-tests'
     New-Item -ItemType Directory -Force $out | Out-Null
     $sources=@('tests/package_trust_host.c','kernel/core/package_trust.c','lib/ecdsa.c','lib/p256.c','lib/pinned_cert.c',
-        'lib/trust_time.c','lib/rsa_verify.c','lib/crypto.c','lib/sha256.c')
+        'lib/trust_time.c','lib/rsa_verify.c','lib/sha384.c','lib/sigverify.c','lib/crypto.c','lib/sha256.c')
     $flags=@('-std=c11','-O2','-Wall','-Wextra','-Werror','-Iinclude','-Ikernel/core')
     & $HostCompiler @flags @sources -o "$out/unanchored.exe"
     if ($LASTEXITCODE) { throw 'Package trust test compilation failed' }

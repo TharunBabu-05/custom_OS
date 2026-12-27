@@ -634,7 +634,7 @@ static bool send_snapshot(
         enum tls13_auth_result auth;
         ok = tls_file(root_path, der, sizeof(der), &certificate.bytes) && !uos_utc_time(&time);
         if (ok) {
-            struct tls13_roots roots = {&certificate, 1, time.unix_seconds};
+            struct tls13_roots roots = {.anchors = &certificate, .count = 1, .now = time.unix_seconds};
             struct tls13_io io = tls_net_io(&c.net);
             ok = tls13_connect(&tls, &io, host, NULL, NULL, &roots, &auth) == TLS13_CLIENT_OK;
             if (ok) { c.tls = &tls; }

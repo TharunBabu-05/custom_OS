@@ -476,6 +476,27 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
     }
     memcpy(media, pristine, V7_SECTORS * SECTOR);
+#elif FUZZ_KIND == 11
+    /* 16-bit big-endian length-prefixed DER items: the anchor, a CRL, then
+     * up to four chain certificates, leaf first (task 590). */
+    struct tls13_certificate items[2 + TLS13_CERT_CHAIN_MAX];
+    size_t count = 0;
+    for (size_t at = 0; count < sizeof(items) / sizeof(*items) && size - at >= 2;) {
+        size_t n = (size_t)data[at] << 8 | data[at + 1];
+        at += 2;
+        if (n > size - at) { break; }
+        items[count++] = (struct tls13_certificate){data + at, n};
+        at += n;
+    }
+    if (count >= 3) {
+        const struct x509_trust trust = {
+            .anchors = &items[0], .count = 1, .crls = &items[1], .crl_count = 1, .now = 1800000000};
+        struct pinned_cert leaf;
+        enum cert_result result = x509_verify_path(items + 2, count - 2, &trust, "fixture.test", X509_SERVER, &leaf);
+        assert(result <= CERT_REVOKED);
+        result = x509_verify_path(items + 2, count - 2, &trust, NULL, X509_CLIENT, &leaf);
+        assert(result <= CERT_REVOKED);
+    }
 #endif
     return 0;
 }

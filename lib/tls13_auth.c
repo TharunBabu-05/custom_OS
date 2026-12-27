@@ -1,7 +1,9 @@
 #include "tls13_auth.h"
 #include "crypto.h"
 #include "ecdsa.h"
+#include "sigverify.h"
 #include "tls13_keys.h"
+#include <string.h>
 
 struct bytes {
     const unsigned char *p;
@@ -136,6 +138,44 @@ static void certificate_verify_hash(const unsigned char *digest, size_t bytes, u
 void tls13_certificate_verify_hash(const unsigned char digest[32], unsigned char signed_hash[32])
 { certificate_verify_hash(digest, 32, signed_hash); }
 
+/* CertificateVerify (RFC 8446 4.4.3) for the schemes a key type allows. */
+static bool certificate_verify_valid(
+    const struct pinned_cert *cert, unsigned scheme, const char *context, const unsigned char *digest, size_t bytes,
+    struct bytes signature)
+{
+    unsigned char content[64 + 34 + TLS13_HASH_MAX], hash[64], r[48], s[48];
+    size_t context_bytes = 1, n;
+    while (context[context_bytes - 1]) { ++context_bytes; }
+    n = 64 + context_bytes + bytes;
+    memset(content, 0x20, 64);
+    memcpy(content + 64, context, context_bytes);
+    memcpy(content + 64 + context_bytes, digest, bytes);
+    switch (scheme) {
+        case TLS13_ECDSA_P256_SHA256:
+            sig_digest(SIG_SHA256, content, n, hash);
+            return cert->key_type == CERT_KEY_P256 && ecdsa_p256_decode_der(signature.p, signature.n, r, s) &&
+                ecdsa_p256_verify(cert->key, hash, r, s);
+        case TLS13_ECDSA_P384_SHA384:
+            sig_digest(SIG_SHA384, content, n, hash);
+            return cert->key_type == CERT_KEY_P384 && ecdsa_decode_der(signature.p, signature.n, 48, r, s) &&
+                ecdsa_p384_verify(cert->key, hash, 48, r, s);
+        case TLS13_RSA_PSS_SHA256:
+        case TLS13_RSA_PSS_SHA384:
+        case TLS13_RSA_PSS_SHA512: {
+            enum sig_hash h = scheme == TLS13_RSA_PSS_SHA256 ? SIG_SHA256
+                : scheme == TLS13_RSA_PSS_SHA384             ? SIG_SHA384
+                                                             : SIG_SHA512;
+            sig_digest(h, content, n, hash);
+            return cert->key_type == CERT_KEY_RSA &&
+                rsa_verify_digest(&cert->rsa, h, hash, signature.p, signature.n, true, (size_t)h);
+        }
+        case TLS13_ED25519:
+            return cert->key_type == CERT_KEY_ED25519 && signature.n == 64 &&
+                ed25519_verify(cert->key, content, n, signature.p);
+        default: return false;
+    }
+}
+
 static bool
 verify_finished(unsigned suite, const unsigned char *secret, const unsigned char *digest, struct bytes finished)
 {
@@ -173,20 +213,27 @@ enum tls13_auth_result tls13_authenticate_peer(
     }
 
     struct pinned_cert cert;
-    enum cert_result result = roots
-        ? x509_verify_chain(chain, count, roots->anchors, roots->count, name, roots->now, &cert)
-        : pinned_cert_verify(chain[0].der, chain[0].bytes, name, &cert);
+    enum cert_result result;
+    if (roots) {
+        const struct x509_trust anchors = {
+            .anchors = roots->anchors,
+            .count = roots->count,
+            .crls = roots->crls,
+            .crl_count = roots->crl_count,
+            .now = roots->now};
+        result = x509_verify_path(chain, count, &anchors, name, X509_SERVER, &cert);
+    } else {
+        result = pinned_cert_verify(chain[0].der, chain[0].bytes, name, &cert);
+    }
     if (result != CERT_OK) { return result == CERT_NAME ? TLS13_AUTH_NAME : TLS13_AUTH_CERTIFICATE; }
     if (!roots && !trust(&cert, context)) { return TLS13_AUTH_TRUST; }
-    unsigned char digest[TLS13_HASH_MAX], signed_hash[32], r[32], s[32];
+    unsigned char digest[TLS13_HASH_MAX];
     unsigned scheme = u16(algorithm.p);
     tls13_suite_hash(server.suite, transcript, offsets[4], digest);
-    certificate_verify_hash(digest, secret_bytes, signed_hash);
-    bool valid = cert.rsa.bytes
-        ? scheme == TLS13_RSA_PSS_SHA256 && rsa_sha256_verify(&cert.rsa, signed_hash, signature.p, signature.n, true)
-        : scheme == TLS13_ECDSA_P256_SHA256 && ecdsa_p256_decode_der(signature.p, signature.n, r, s) &&
-            ecdsa_p256_verify(cert.key, signed_hash, r, s);
-    if (!valid) { return TLS13_AUTH_SIGNATURE; }
+    if (!certificate_verify_valid(
+            &cert, scheme, "TLS 1.3, server CertificateVerify", digest, secret_bytes, signature)) {
+        return TLS13_AUTH_SIGNATURE;
+    }
     tls13_suite_hash(server.suite, transcript, offsets[5], digest);
     if (!verify_finished(server.suite, secret, digest, body[5])) { return TLS13_AUTH_FINISHED; }
     if (signature_scheme) { *signature_scheme = scheme; }

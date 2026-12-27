@@ -15,7 +15,7 @@ Push-Location $project
 try {
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/tls13_stream_host.c `
         lib/tls13_client.c lib/tls13_auth.c lib/tls13_keys.c lib/pinned_cert.c lib/ecdsa.c lib/p256.c `
-        lib/trust_time.c lib/aes_gcm.c lib/aes.c lib/chacha_aead.c lib/crypto.c lib/sha256.c lib/rsa_verify.c lib/sha384.c lib/x25519.c -lbcrypt -o (Join-Path $out 'peer.exe')
+        lib/trust_time.c lib/aes_gcm.c lib/aes.c lib/chacha_aead.c lib/crypto.c lib/sha256.c lib/rsa_verify.c lib/sha384.c lib/sigverify.c lib/x25519.c -lbcrypt -o (Join-Path $out 'peer.exe')
     if ($LASTEXITCODE) { throw 'TLS stream fixture failed to compile' }
     & (Join-Path $out 'peer.exe') vectors
     if ($LASTEXITCODE) { throw 'TLS cryptographic vectors failed' }

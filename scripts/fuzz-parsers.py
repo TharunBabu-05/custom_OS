@@ -2,17 +2,19 @@
 import argparse
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CRYPTO = ["lib/pinned_cert.c", "lib/ecdsa.c", "lib/p256.c", "lib/trust_time.c",
-          "lib/aes_gcm.c", "lib/aes.c", "lib/crypto.c", "lib/sha256.c", "lib/rsa_verify.c"]
+          "lib/aes_gcm.c", "lib/aes.c", "lib/crypto.c", "lib/sha256.c", "lib/rsa_verify.c", "lib/sha384.c",
+          "lib/sigverify.c"]
 TARGETS = {
     "elf": ["kernel/process/elf_app.c"],
     "tls": ["lib/tls13_client.c", "lib/tls13_auth.c", "lib/tls13_keys.c", "lib/chacha_aead.c",
-            "lib/sha384.c", "lib/x25519.c", *CRYPTO],
+            "lib/x25519.c", *CRYPTO],
     "ssh": ["lib/ssh2.c", *CRYPTO],
     "dns": ["network/dns.c"],
     "firewall": ["network/firewall.c"],
@@ -23,6 +25,7 @@ TARGETS = {
     "tcp": ["network/tcp.c", "network/udp.c", "lib/crypto.c", "lib/sha256.c"],
     "fat32": ["filesystem/fat32.c", "drivers/storage/block.c", "drivers/storage/partition.c"],
     "ourfs_v7": ["filesystem/ourfs_v7.c", "drivers/storage/block.c", "lib/sha256.c", "lib/compress.c"],
+    "x509": CRYPTO,
 }
 
 
@@ -54,6 +57,38 @@ def dhcp_reply(kind):
 def tcp_segment(flags, seq, ack, data=b"", options=b""):
     header = struct.pack("!HHIIBBHHH", 40000, 80, seq, ack, (5 + len(options) // 4) << 4, flags, 1024, 0, 0)
     return ethernet(ipv4(6, [192, 0, 2, 2], [192, 0, 2, 1], header + options + data))
+
+
+def x509_seeds():
+    """A real root, CRL and leaf when OpenSSL is present, else DER skeletons."""
+    item = lambda data: len(data).to_bytes(2, "big") + data
+    skeleton = bytes.fromhex("3082010a3081f3a003020102020101300a06082a8648ce3d040302")
+    yield "skeleton", item(skeleton) + item(b"\x30\x03\x02\x01\x01") + item(skeleton)
+    openssl = shutil.which("openssl")
+    if not openssl:
+        return
+    with tempfile.TemporaryDirectory() as raw:
+        work = Path(raw)
+        run = lambda *args: subprocess.run([openssl, *args], cwd=work, check=True, capture_output=True)
+        try:
+            run("req", "-new", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                "-subj", "/CN=fuzz root", "-days", "3650", "-keyout", "root.key", "-out", "root.pem",
+                "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+            run("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                "-subj", "/CN=fixture.test", "-keyout", "leaf.key", "-out", "leaf.csr")
+            (work / "leaf.ext").write_text("subjectAltName=DNS:fixture.test\nkeyUsage=digitalSignature\n"
+                                           "nameConstraints=permitted;DNS:fixture.test\n")
+            run("x509", "-req", "-in", "leaf.csr", "-CA", "root.pem", "-CAkey", "root.key", "-set_serial", "7",
+                "-days", "3650", "-extfile", "leaf.ext", "-out", "leaf.pem")
+            (work / "index.txt").write_text("")
+            (work / "ca.cnf").write_text("[ca]\ndefault_ca=d\n[d]\ndatabase=index.txt\ndefault_md=sha256\n"
+                                         "default_crl_days=3650\n")
+            run("ca", "-config", "ca.cnf", "-keyfile", "root.key", "-cert", "root.pem", "-gencrl", "-out", "crl.pem")
+            parts = [run("x509", "-in", name, "-outform", "DER").stdout for name in ("root.pem", "leaf.pem")]
+            crl = run("crl", "-in", "crl.pem", "-outform", "DER").stdout
+        except subprocess.CalledProcessError:
+            return
+    yield "chain", item(parts[0]) + item(crl) + item(parts[1])
 
 
 def seeds(name):
@@ -107,6 +142,8 @@ def seeds(name):
         yield "syn", frames(tcp_segment(0x02, 1000, 0, options=mss))
         yield "syn-data-fin", frames(tcp_segment(0x02, 1000, 0, options=mss), tcp_segment(0x18, 1001, 1, b"hello"),
                                      tcp_segment(0x11, 1006, 1), tcp_segment(0x04, 1007, 0))
+    elif name == "x509":
+        yield from x509_seeds()
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

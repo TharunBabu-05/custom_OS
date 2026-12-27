@@ -275,7 +275,7 @@ int app_main(void)
          uos_utc_time(&time))) {
         return 1;
     }
-    struct tls13_roots roots = {&root, 1, time.unix_seconds};
+    struct tls13_roots roots = {.anchors = &root, .count = 1, .now = time.unix_seconds};
     for (;;) {
         bool ok = fetch(&peer, host, path, secure ? &roots : NULL, !once);
         if (!ok) { uos_puts("ubrowse: request failed\n"); }

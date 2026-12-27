@@ -174,7 +174,7 @@ static bool exchange(
     if (uos_utc_time(&now) || !tls_net_open(&tcp, peer)) { return false; }
     tcp.deadline = uos_time_ms() + 8000;
     struct tls13_io transport = tls_net_io(&tcp);
-    struct tls13_roots roots = {root, 1, now.unix_seconds};
+    struct tls13_roots roots = {.anchors = root, .count = 1, .now = now.unix_seconds};
     enum tls13_auth_result auth;
     if (tls13_connect(&tls, &transport, host, NULL, NULL, &roots, &auth) != TLS13_CLIENT_OK) {
         tls_net_close(&tcp);

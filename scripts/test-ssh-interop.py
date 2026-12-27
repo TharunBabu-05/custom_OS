@@ -378,6 +378,7 @@ def main():
         binary = work / "ssh-peer.exe"
         sources = ["tests/ssh_interop_host.c", "lib/ssh2.c", "lib/aes_gcm.c", "lib/aes.c",
                    "lib/p256.c", "lib/ecdsa.c", "lib/pinned_cert.c", "lib/rsa_verify.c",
+                   "lib/sha384.c", "lib/sigverify.c",
                    "lib/trust_time.c", "lib/crypto.c", "lib/sha256.c"]
         subprocess.run([args.host_compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Iinclude",
                         *sources, "-lbcrypt", "-o", binary], check=True, cwd=ROOT)

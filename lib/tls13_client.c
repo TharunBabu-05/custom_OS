@@ -75,8 +75,9 @@ static size_t client_hello(
     static const unsigned char extensions[] = {
         0, 43, 0, 3,   2, 3,   4, /* supported_versions */
         0, 10, 0, 6,   0, 4,   0, 29, 0, 23, /* supported_groups */
-        0, 13, 0, 6,   0, 4,   4, 3,  8, 4, /* signature_algorithms */
-        0, 50, 0, 6,   0, 4,   4, 3,  4, 1, /* signature_algorithms_cert */
+        0, 13, 0, 14,  0, 12,  4, 3,  5, 3,  8, 7, 8, 4, 8, 5, 8, 6, /* signature_algorithms */
+        0, 50, 0, 22,  0, 20,  4, 3,  5, 3,  6, 3, 8, 7, 8, 4, 8, 5,
+        8, 6,  4, 1,   5, 1,   6, 1, /* signature_algorithms_cert */
         0, 51, 0, 107, 0, 105, 0, 29, 0, 32 /* key_share and first entry */
     };
     size_t at = 71 + sizeof(suites);
