@@ -716,7 +716,8 @@ void proc_debug_suspend(struct process *p, unsigned reason)
 {
     p->debug_stop = reason;
     p->debug_step = p->debug_pending = false;
-    p->debug_watch = 0;
+    /* A watchpoint stays armed across breakpoint and step stops; it is
+     * cleared when it fires or by `unwatch` (task 605). */
     p->suspended_at = timer_ticks();
     run_queue_remove(&proc_runnable, &p->ready_link);
 }
