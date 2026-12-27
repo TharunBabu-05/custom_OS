@@ -1222,6 +1222,10 @@ enum { UOS_PROFILE_SAVE = 1, UOS_PROFILE_LOAD = 2 };
 enum { UOS_SEEK_SET = 0, UOS_SEEK_CUR = 1, UOS_SEEK_END = 2 };
 enum { UOS_UDP_MAX_BYTES = 256, UOS_UDP_MAX_WAIT_MS = 10000 };
 enum { UOS_UDP_DNS = 1, UOS_UDP_DNS_BYTES = 512 };
+/* Open mode for one datagram per tunnel packet (task 589): IPv4 payloads up
+ * to UOS_UDP_LARGE_BYTES. A link whose driver cannot carry the frame fails
+ * the send with UOS_EMSGSIZE. */
+enum { UOS_UDP_LARGE = 2, UOS_UDP_LARGE_BYTES = 1452 };
 /* Connected IPv4 for a single LAN peer. Port fields use host byte order.
  * Zero local_port selects an available ephemeral port. */
 struct uos_udp_peer {

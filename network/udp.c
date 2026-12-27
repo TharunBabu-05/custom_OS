@@ -11,7 +11,7 @@ static struct udp_socket {
     enum net_link_id interface;
     unsigned char neighbor[6], hop[4];
     unsigned char target6[16], source6[16], hop6[16];
-    bool sending, received, known, v6, extended, disconnected;
+    bool sending, received, known, v6, extended, large, disconnected;
     unsigned arp_sent, path_mtu;
     uint16_t sent_length, sent_checksum;
     int64_t send_error;
@@ -107,6 +107,8 @@ bool udp_encode(const struct udp_packet *p, void *output, size_t capacity, size_
 { return encode(p, output, capacity, actual, UOS_UDP_MAX_BYTES); }
 bool udp_encode_extended(const struct udp_packet *p, void *output, size_t capacity, size_t *actual)
 { return encode(p, output, capacity, actual, UDP_DNS_BYTES); }
+bool udp_encode_large(const struct udp_packet *p, void *output, size_t capacity, size_t *actual)
+{ return encode(p, output, capacity, actual, UDP_LARGE_BYTES); }
 
 bool udp_link_up_on(enum net_link_id interface, const uint8_t *mac, const uint8_t *ip, const uint8_t *mask)
 {
@@ -234,10 +236,18 @@ int64_t udp_open_dns(uint64_t owner, const struct uos_udp_peer *peer)
     if (handle > 0) { find(owner, (uint64_t)handle)->extended = true; }
     return handle;
 }
+int64_t udp_open_large(uint64_t owner, const struct uos_udp_peer *peer)
+{
+    int64_t handle = udp_open(owner, peer);
+    if (handle > 0) { find(owner, (uint64_t)handle)->large = true; }
+    return handle;
+}
+static size_t capacity_of(const struct udp_socket *s)
+{ return s->v6 ? UDP_IPV6_BYTES : s->large ? UDP_LARGE_BYTES : s->extended ? UDP_DNS_BYTES : UOS_UDP_MAX_BYTES; }
 size_t udp_capacity(uint64_t owner, uint64_t handle)
 {
     struct udp_socket *s = find(owner, handle);
-    return s && s->v6 ? UDP_IPV6_BYTES : s && s->extended ? UDP_DNS_BYTES : UOS_UDP_MAX_BYTES;
+    return s ? capacity_of(s) : UOS_UDP_MAX_BYTES;
 }
 int64_t udp_open6(uint64_t owner, const struct uos_ipv6_peer *peer, const uint8_t *source, const uint8_t *hop)
 {
@@ -378,7 +388,7 @@ static void receive_arp(enum net_link_id interface, const unsigned char *p, uint
 }
 static void receive_payload(struct udp_socket *s, const unsigned char *data, size_t bytes)
 {
-    if (bytes > (s->v6 ? UDP_IPV6_BYTES : s->extended ? UDP_DNS_BYTES : UOS_UDP_MAX_BYTES)) { return; }
+    if (bytes > capacity_of(s)) { return; }
     if (s->received) {
         ++counters.full_drops;
         return;
@@ -405,7 +415,7 @@ void udp_receive_on(enum net_link_id interface, const void *frame, size_t bytes,
     }
     const unsigned char *ip = p + 14, *u = p + 34;
     unsigned total = net_be16(ip + 2);
-    if (type != 0x0800 || ip[0] != 0x45 || total < 28 || total > 28 + UDP_DNS_BYTES || total > bytes - 14 ||
+    if (type != 0x0800 || ip[0] != 0x45 || total < 28 || total > 28 + UDP_LARGE_BYTES || total > bytes - 14 ||
         (net_be16(ip + 6) & ~0x4000u) || !ip[8] || ip[9] != 17 || !net_equal(ip + 16, l->ip, 4) ||
         net_checksum(ip, 20, 0) || net_be16(u + 4) != total - 20 ||
         (net_be16(u + 6) && net_udp_checksum(ip, u, total - 20))) {
@@ -547,6 +557,10 @@ service_family(enum net_link_id interface, udp_transmit transmit, void *context,
         l->next = (index + 1) % UDP_SOCKET_LIMIT;
         enum block_result r = transmit(context, &packet);
         if (r == BLOCK_NOT_READY) { return BLOCK_OK; }
+        if (r != BLOCK_OK && !v6 && s->tx_bytes > UDP_DNS_BYTES) { /* this driver's frames are too small */
+            sent(s, UOS_EMSGSIZE);
+            continue;
+        }
         if (r != BLOCK_OK) { return r; }
         if (known) {
             if (v6) {

@@ -351,9 +351,9 @@ static enum block_result probe_send(void *ctx, enum netprobe_packet kind, unsign
 }
 static enum block_result udp_send_frame(void *ctx, const struct udp_packet *packet)
 {
-    unsigned char frame[42 + UDP_DNS_BYTES];
+    unsigned char frame[42 + UDP_LARGE_BYTES];
     size_t bytes;
-    return udp_encode_extended(packet, frame, sizeof(frame), &bytes) ? frame_send(ctx, frame, bytes) : BLOCK_ARGUMENT;
+    return udp_encode_large(packet, frame, sizeof(frame), &bytes) ? frame_send(ctx, frame, bytes) : BLOCK_ARGUMENT;
 }
 static enum block_result tcp_send_frame(void *ctx, const struct tcp_packet *packet)
 {

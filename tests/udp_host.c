@@ -45,6 +45,56 @@ static size_t reply(unsigned char *frame, unsigned port, const void *payload, si
     return n;
 }
 static void step(uint64_t now) { assert(udp_service(transmit, &wire, now) == BLOCK_OK); }
+/* Drivers whose frames hold only small datagrams, and ones that hold large. */
+static enum block_result transmit_small(void *ctx, const struct udp_packet *packet)
+{
+    (void)ctx;
+    return udp_encode(packet, wire.frame, sizeof(wire.frame), &wire.bytes) ? BLOCK_OK : BLOCK_ARGUMENT;
+}
+static enum block_result transmit_large(void *ctx, const struct udp_packet *packet)
+{
+    static unsigned char frame[42 + UDP_LARGE_BYTES];
+    (void)ctx;
+    if (!udp_encode_large(packet, frame, sizeof(frame), &wire.bytes)) { return BLOCK_ARGUMENT; }
+    wire.udp += packet->peer_mac != NULL;
+    return BLOCK_OK;
+}
+static void large_datagrams(void)
+{
+    static unsigned char big[UDP_LARGE_BYTES + 1], frame[42 + UDP_LARGE_BYTES], got[UDP_LARGE_BYTES];
+    for (unsigned i = 0; i < sizeof(big); ++i) { big[i] = (unsigned char)(i * 7); }
+    assert(udp_link_up(local_mac, local_ip, mask));
+    int64_t large = udp_open_large(1, &target);
+    assert(large > 0 && udp_capacity(1, (uint64_t)large) == UDP_LARGE_BYTES);
+    struct uos_udp_peer small_peer = target;
+    small_peer.local_port = 55002;
+    int64_t small = udp_open(1, &small_peer);
+    assert(small > 0 && udp_capacity(1, (uint64_t)small) == UOS_UDP_MAX_BYTES);
+    assert(udp_send(1, (uint64_t)large, big, UDP_LARGE_BYTES + 1, 300) == UOS_EMSGSIZE);
+
+    struct udp_packet packet = {peer_mac, target.ipv4, local_mac, local_ip, target.port, target.local_port, big, 1312};
+    size_t n;
+    assert(!udp_encode_extended(&packet, frame, sizeof(frame), &n)); /* over the DNS size */
+    assert(udp_encode_large(&packet, frame, sizeof(frame), &n) && n == 42 + 1312);
+    udp_receive(frame, n, 300);
+    assert(udp_recv(1, (uint64_t)large, got, sizeof(got)) == 1312 && !memcmp(got, big, 1312));
+    packet.peer_port = small_peer.local_port; /* a plain socket drops a datagram it cannot hold */
+    assert(udp_encode_large(&packet, frame, sizeof(frame), &n));
+    udp_receive(frame, n, 300);
+    assert(udp_recv(1, (uint64_t)small, got, sizeof(got)) == UOS_EAGAIN);
+
+    /* A driver that cannot carry the frame fails that send with EMSGSIZE and keeps the link. */
+    memset(&wire, 0, sizeof(wire));
+    assert(udp_send(1, (uint64_t)large, big, 1312, 300) == 1312);
+    assert(udp_service(transmit_small, NULL, 300) == BLOCK_OK && !wire.bytes);
+    assert(udp_recv(1, (uint64_t)large, NULL, 0) == UOS_EMSGSIZE && udp_ready(1, (uint64_t)large) == UOS_EVENT_WRITE);
+    assert(udp_send(1, (uint64_t)large, big, 1312, 301) == 1312);
+    assert(udp_service(transmit_large, NULL, 301) == BLOCK_OK && wire.bytes == 60); /* ARP */
+    arp(frame);
+    udp_receive(frame, 60, 302);
+    assert(udp_service(transmit_large, NULL, 303) == BLOCK_OK && wire.udp == 1 && wire.bytes == 42 + 1312);
+    udp_link_down();
+}
 
 int main(void)
 {
@@ -212,8 +262,10 @@ int main(void)
     static const struct uos_udp_peer other = {{203, 0, 113, 1}, 53, 0};
     assert(udp_open(1, &other) == UOS_EHOSTUNREACH);
     udp_link_down();
+    large_datagrams();
     puts(
         "PASS: UDP packet bytes, checksum and peer filtering, queue and handle bounds, ARP timeout/recovery and link cleanup.");
     puts("PASS: UDP gateway routing for off-link peers.");
+    puts("PASS: UDP large datagrams for tunnels, and EMSGSIZE where the driver's frames are small.");
     return 0;
 }

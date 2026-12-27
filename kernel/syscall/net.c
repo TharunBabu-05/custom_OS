@@ -35,6 +35,7 @@ static int64_t udp_call(struct process *p, struct exception_frame *f)
         struct uos_udp_peer endpoint;
         if (!proc_user_range(p, a, sizeof(endpoint), false)) { return UOS_EFAULT; }
         proc_user_copy(p, a, &endpoint, sizeof(endpoint), false);
+        if (b == UOS_UDP_LARGE) { return udp_open_large(p->owner, &endpoint); }
         return b == UOS_UDP_DNS ? udp_open_dns(p->owner, &endpoint) : udp_open(p->owner, &endpoint);
     }
     if (proc_numbered_socket_token(p, a, true)) { return UOS_EBADF; }
