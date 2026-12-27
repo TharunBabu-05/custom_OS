@@ -2,15 +2,24 @@
   "description": "Measure kernel line coverage under the host suites and enforce a floor (kernel plan task 561).",
   "files": {
     "drivers/storage/block_queue.c": 100,
-    "filesystem/ramfs.c": 64,
+    "filesystem/ramfs.c": 96,
+    "kernel/memory/fdt_memory.c": 97,
     "kernel/memory/heap.c": 88,
-    "kernel/memory/pages.c": 68,
+    "kernel/memory/map.c": 94,
+    "kernel/memory/pages.c": 79,
+    "kernel/process/app_args.c": 88,
+    "kernel/process/app_env.c": 100,
+    "kernel/process/app_profile.c": 100,
+    "kernel/process/byte_pipe.c": 100,
+    "kernel/process/user_heap.c": 91,
     "kernel/process/user_vm.c": 84,
     "kernel/scheduler/deadline_queue.c": 100,
     "kernel/scheduler/edf.c": 100,
+    "kernel/scheduler/futex_queue.c": 100,
     "kernel/scheduler/idle_governor.c": 100,
     "kernel/scheduler/lockup_policy.c": 100,
-    "kernel/scheduler/run_queue.c": 100
+    "kernel/scheduler/run_queue.c": 100,
+    "kernel/syscall/policy.c": 100
   },
-  "total": 80
+  "total": 88
 }

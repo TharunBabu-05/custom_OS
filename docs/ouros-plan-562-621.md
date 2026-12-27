@@ -197,8 +197,23 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 25 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 26 of 60. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **618 (2026-12-27): done; QEMU verified locally, CI pending.**
+  `build.ps1 -KernelCoverage` instruments the kernel's own code with
+  `trace-pc` into a bitmap in the retained RAM section (`kernel/core/kcov.c`,
+  `kcov` command). `scripts/kcov/sitecustomize.py` gives any test's AArch64
+  QEMU a QMP socket and `-no-shutdown` and saves the map periodically, at
+  kill and at guest power-off; `scripts/kernel-coverage.py` maps call sites
+  to sources through the linker map and holds the shared core to
+  `docs/kernel-coverage-floor.json`. `test-kernel-coverage.py` (CI
+  kernel-memory group) runs nine process, syscall and scheduler suites:
+  shared core 39.5% of 12,501 blocks, floor 37. Host floors: the `ramfs`,
+  `memory` and seven more existing suites are now measured, new ramfs tests
+  cover links, pins, patches and symlinks (64.8% to 97.5%), total floor 80
+  to 88. Open: `lib/` and `reset.c` are not instrumented; RV64 and x86-64
+  have no coverage build; only nine suites feed the report.
 
 - **589 (2026-12-27): done; QEMU verified locally, CI pending.** `utun
   wg-dial` and `wg-listen` carry the TUN routes as WireGuard: the

@@ -315,6 +315,88 @@ static void permissions(void)
     assert(ramfs_init(NULL) == FS_BAD_ARGUMENT && live == 0 && !heap_get_stats().objects);
     puts("PASS: ramfs default modes, root-only chown, non-root write denials, and sticky /tmp isolation.");
 }
+/* Groups, rename and publish, hard links, pinned reads, slice patches and
+ * symlinks (task 618: paths the host suite had not reached). */
+static void links_and_pins(void)
+{
+    assert(ramfs_init("host-test") == FS_OK);
+    const unsigned groups[] = {5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
+    fs_identity(1001, 1001);
+    fs_identity_groups(groups, 10); /* capped at FS_GROUPS_MAX */
+    assert(fs_group_member(1001) && fs_group_member(5) && fs_group_member(12) && !fs_group_member(13));
+    unsigned uid, gid;
+    fs_get_identity(&uid, &gid);
+    assert(uid == 1001 && gid == 1001);
+    fs_identity(0, 0);
+    assert(!fs_group_member(5)); /* fs_identity clears the supplementary groups */
+
+    const char *data;
+    size_t length, count;
+    struct fs_metadata meta;
+    assert(ramfs_write(0, "/tmp/one", "first", 5) == FS_OK && ramfs_write(0, "/tmp/two", "second", 6) == FS_OK);
+    assert(ramfs_rename_file(0, "/tmp/one", "/tmp/two") == FS_EXISTS);
+    assert(ramfs_rename_file(0, "/tmp/one", "/tmp/one") == FS_OK);
+    assert(ramfs_publish_file(0, "/tmp/one", "/tmp/two") == FS_OK); /* replaces the old file */
+    content(0, "/tmp/two", "first");
+    assert(ramfs_read(0, "/tmp/one", &data, &length) == FS_NOT_FOUND);
+    assert(ramfs_rename_file(0, "/tmp/two", "/tmp/three") == FS_OK);
+    content(0, "/tmp/three", "first");
+    assert(ramfs_mkdir(0, "/tmp/dir") == FS_OK);
+    assert(ramfs_publish_file(0, "/tmp/three", "/tmp/dir") == FS_IS_DIR);
+    assert(ramfs_rename_file(0, "/tmp/dir", "/tmp/dir2") == FS_IS_DIR);
+
+    assert(ramfs_link("/tmp/three", "/tmp/alias") == FS_OK);
+    assert(ramfs_link("/tmp/three", "/tmp/alias") == FS_EXISTS);
+    assert(ramfs_link("/tmp/dir", "/tmp/dlink") == FS_IS_DIR);
+    assert(ramfs_link("/tmp/missing", "/tmp/x") == FS_NOT_FOUND);
+    fs_identity(1001, 1001);
+    assert(ramfs_link("/tmp/three", "/tmp/stolen") == FS_ACCESS); /* only the owner links */
+    fs_identity(0, 0);
+    assert(ramfs_metadata("/tmp/alias", &meta) == FS_OK && meta.links == 2);
+    assert(ramfs_publish_file(0, "/tmp/alias", "/tmp/three") == FS_OK); /* the same file: no change */
+    content(0, "/tmp/alias", "first");
+    content(0, "/tmp/three", "first");
+    assert(ramfs_remove(0, "/tmp/three", false) == FS_OK);
+    assert(ramfs_metadata("/tmp/alias", &meta) == FS_OK && meta.links == 1);
+    content(0, "/tmp/alias", "first");
+
+    struct inode *pin = ramfs_pin_read("/tmp/alias");
+    assert(pin && ramfs_pin_at(pin, "/tmp/alias") && !ramfs_pin_at(pin, "/tmp/dir"));
+    char buffer[8];
+    assert(ramfs_read_pin(pin, 1, buffer, sizeof(buffer), &count) == FS_OK && count == 4 && !memcmp(buffer, "irst", 4));
+    assert(ramfs_read_pin(pin, 9, buffer, sizeof(buffer), &count) == FS_OK && !count);
+    assert(!ramfs_pin_read("/tmp/dir") && !ramfs_pin_read("/tmp/missing"));
+    assert(ramfs_remove(0, "/tmp/alias", false) == FS_OK); /* a pinned file outlives its last name */
+    assert(!ramfs_pin_at(pin, "/tmp/alias"));
+    assert(ramfs_read_pin(pin, 0, buffer, 5, &count) == FS_OK && count == 5 && !memcmp(buffer, "first", 5));
+    ramfs_unpin(pin);
+    ramfs_unpin(NULL);
+
+    assert(ramfs_write(0, "/tmp/patch", "abcdef", 6) == FS_OK);
+    assert(ramfs_slice_patch("/tmp/patch", 6, 2, "XY", 2, 77));
+    content(0, "/tmp/patch", "abXYef");
+    assert(ramfs_metadata("/tmp/patch", &meta) == FS_OK && meta.modified == 77);
+    assert(!ramfs_slice_patch("/tmp/patch", 5, 0, "Q", 1, 78)); /* the size must match */
+    assert(!ramfs_slice_patch("/tmp/patch", 6, 5, "QQ", 2, 78)); /* and the patch fit */
+    assert(!ramfs_slice_patch("/tmp/patch", 6, 7, NULL, 0, 78));
+    assert(!ramfs_slice_patch("/tmp/dir", 0, 0, NULL, 0, 78) && !ramfs_slice_patch("/tmp/none", 6, 0, "Q", 1, 78));
+    assert(ramfs_slice_patch("/tmp/patch", 6, 6, NULL, 0, 79));
+    assert(ramfs_metadata("/tmp/patch", &meta) == FS_OK && meta.modified == 77); /* empty patches change nothing */
+
+    char target[32];
+    assert(ramfs_symlink("/tmp/patch", "/tmp/sym") == FS_OK);
+    assert(ramfs_symlink("/tmp/patch", "/tmp/sym") == FS_EXISTS);
+    assert(ramfs_symlink("", "/tmp/sym2") == FS_INVALID_PATH && ramfs_symlink("/tmp/x", "/none/sym") != FS_OK);
+    assert(ramfs_readlink("/tmp/sym", target, sizeof(target), &count) == FS_OK && count == 10);
+    assert(!memcmp(target, "/tmp/patch", 10));
+    assert(ramfs_readlink("/tmp/sym", target, 4, &count) == FS_OK && count == 4);
+    assert(ramfs_readlink("/tmp/patch", target, sizeof(target), &count) == FS_BAD_ARGUMENT);
+    assert(ramfs_readlink("/tmp/none", target, sizeof(target), &count) == FS_NOT_FOUND);
+    assert(ramfs_remove(0, "/tmp/sym", false) == FS_OK && ramfs_remove(0, "/tmp/patch", false) == FS_OK);
+    assert(ramfs_remove(0, "/tmp/dir", true) == FS_OK);
+    assert(ramfs_init(NULL) == FS_BAD_ARGUMENT && live == 0 && !heap_get_stats().objects);
+    puts("PASS: ramfs groups, rename and publish, hard links, pinned reads past unlink, slice patches and symlinks.");
+}
 int main(void)
 {
     storage = VirtualAlloc(NULL, 32 * PAGE_SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -326,6 +408,7 @@ int main(void)
     paths_and_guards();
     shared_files();
     permissions();
+    links_and_pins();
     assert(live == 0 && heap_check() && !heap_get_stats().objects);
     VirtualFree(storage, 0, MEM_RELEASE);
     return 0;

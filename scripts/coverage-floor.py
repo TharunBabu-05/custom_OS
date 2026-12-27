@@ -34,11 +34,28 @@ SUITES = {
     "heap": (["tests/heap_host.c", "kernel/memory/heap.c"], []),
     "lockup": (["tests/lockup_host.c", "kernel/scheduler/lockup_policy.c"], []),
     "idle-governor": (["tests/idle_governor_host.c", "kernel/scheduler/idle_governor.c"], []),
+    "ramfs": (["tests/ramfs_host.c", "filesystem/ramfs.c", "kernel/memory/heap.c", "kernel/core/console.c"], []),
+    # As scripts/test-memory.ps1: the kernel's memory helpers stand in for libc's.
+    "memory": (["tests/memory_host.c", "kernel/core/platform_boot.c", "kernel/memory/fdt_memory.c",
+                "kernel/memory/map.c", "kernel/memory/pages.c",
+                ("lib/memory.c", ["-ffreestanding", "-fno-builtin", "-Dmemcpy=ouros_memcpy", "-Dmemset=ouros_memset",
+                                  "-Dmemmove=ouros_memmove", "-fno-tree-loop-distribute-patterns"])], []),
+    "byte-pipe": (["tests/byte_pipe_host.c", "kernel/process/byte_pipe.c"], []),
+    "app-args": (["tests/app_args_host.c", "kernel/process/app_args.c"], []),
+    "app-env": (["tests/app_env_host.c", "kernel/process/app_env.c"], []),
+    "app-profile": (["tests/app_profile_host.c", "kernel/process/app_profile.c", "kernel/process/app_env.c"], []),
+    "futex-queue": (["tests/futex_queue_host.c", "kernel/scheduler/futex_queue.c"], []),
+    "syscall-policy": (["tests/syscall_policy_host.c", "kernel/syscall/policy.c"], []),
+    "user-heap": (["tests/user_heap_host.c", "kernel/process/user_heap.c", "arch/aarch64/mmu/user_mmu.c"], []),
 }
 TRACKED = ["kernel/scheduler/run_queue.c", "kernel/scheduler/edf.c", "kernel/scheduler/deadline_queue.c",
            "kernel/scheduler/lockup_policy.c", "kernel/scheduler/idle_governor.c",
            "kernel/process/user_vm.c", "kernel/memory/pages.c", "kernel/memory/heap.c",
-           "drivers/storage/block_queue.c", "filesystem/ramfs.c"]
+           "drivers/storage/block_queue.c", "filesystem/ramfs.c",
+           # Task 618: kernel sources whose existing host suites were not measured.
+           "kernel/memory/map.c", "kernel/memory/fdt_memory.c", "kernel/process/byte_pipe.c",
+           "kernel/process/app_args.c", "kernel/process/app_env.c", "kernel/process/app_profile.c",
+           "kernel/scheduler/futex_queue.c", "kernel/syscall/policy.c", "kernel/process/user_heap.c"]
 
 
 def build_and_run(compiler, gcov, name, sources, arguments, work):
@@ -46,9 +63,11 @@ def build_and_run(compiler, gcov, name, sources, arguments, work):
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     objects = []
-    for source in sources:
+    flagged = [entry if isinstance(entry, tuple) else (entry, []) for entry in sources]
+    sources = [source for source, _ in flagged]
+    for source, flags in flagged:
         obj = out / (Path(source).stem + ".o")
-        subprocess.run([compiler, *COMMON, "-c", str(ROOT / source), "-o", str(obj)], cwd=ROOT, check=True)
+        subprocess.run([compiler, *COMMON, *flags, "-c", str(ROOT / source), "-o", str(obj)], cwd=ROOT, check=True)
         objects.append(str(obj))
     exe = out / f"{name}.exe"
     subprocess.run([compiler, "--coverage", *objects, "-o", str(exe)], cwd=ROOT, check=True)
