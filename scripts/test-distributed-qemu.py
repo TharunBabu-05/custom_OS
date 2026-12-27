@@ -28,11 +28,21 @@ PORT = 7440
 FORWARD_PROBE = b"OurOS forwarding check"
 FIXTURE_MAC = b"\x02\0\0\0\0\xee"
 FIXTURE_ADDRESS = ipaddress.IPv6Address("fd42:b::ee").packed
+WG_PORT = 51820
+WIREGUARD = runpy.run_path(str(ROOT / "scripts/wireguard-reference.py"))
+
+
+def wireguard_keys():
+    """Fixed private keys for guests a and b, and their preshared key."""
+    return bytes(range(33, 65)), bytes(range(65, 97)), bytes(range(97, 129))
 
 
 def fixtures(path, openssl):
     path.mkdir(parents=True, exist_ok=True)
     (path / "QTESTPSK.BIN").write_bytes(bytes(range(1, 33)))
+    a, b, psk = wireguard_keys()
+    (path / "QTESTWGA.BIN").write_bytes(a + WIREGUARD["public"](b) + psk)
+    (path / "QTESTWGB.BIN").write_bytes(b + WIREGUARD["public"](a) + psk)
     with tempfile.TemporaryDirectory(dir=path) as work:
         key = Path(work) / "leaf.key"
         subprocess.run([openssl, "req", "-new", "-x509", "-newkey", "ec", "-pkeyopt",
@@ -145,6 +155,7 @@ class Hub:
         self.blocked = None
         self.dropped = 0
         self.tunnel = []
+        self.wireguard = []
         self.drop_tunnel = True
         self.clear_segments = 0
         self.echoes = 0
@@ -209,9 +220,11 @@ class Hub:
                         if self.drop_tunnel and frame[42:43] == b"\x03":
                             self.drop_tunnel = False
                             continue
+                    if frame[12:14] == b"\x08\0" and frame[23] == 17 and frame[34:38] == struct.pack("!HH", WG_PORT, WG_PORT):
+                        self.wireguard.append(frame[42:14 + struct.unpack_from("!H", frame, 16)[0]])
                     if frame[12:14] == b"\x86\xdd" and frame[20] == 6 and 7000 in struct.unpack_from("!HH",frame,54):
                         self.clear_segments += 1
-                    if frame[12:14] == b"\x08\0" and frame[23] == 6 and 7001 in struct.unpack_from("!HH",frame,34):
+                    if frame[12:14] == b"\x08\0" and frame[23] == 6 and {7001, 7002} & set(struct.unpack_from("!HH",frame,34)):
                         self.clear_segments += 1
                     if frame[12:14] == b"\x86\xdd" and frame[20] == 58 and frame[54] == 129 and frame.endswith(FORWARD_PROBE):
                         self.echoes += 1
@@ -372,6 +385,64 @@ def links(image, directory, multicast_only=False):
         if wanted not in hub.forwarded:
             raise RuntimeError("The tunneled IPv6 packet was not forwarded back onto Ethernet with its hop limit decremented")
         print("PASS: the peer forwarded the received tunnel packet onto virtio-net after neighbor discovery.",flush=True)
+
+
+def seen(guest, pattern, seconds):
+    """Like guest.wait, but also accepts a line an earlier wait already read."""
+    if not any(re.search(pattern, line) for line in guest.lines):
+        guest.wait(pattern, seconds)
+
+
+def wireguard(image, directory):
+    a_private, b_private, _ = wireguard_keys()
+    a_public = WIREGUARD["public"](a_private)
+    with ExitStack() as stack:
+        hub = stack.enter_context(Hub())
+        a = guest(stack, image, directory, "wg-a", 0, hub=hub, node=1)
+        b = guest(stack, image, directory, "wg-b", 0, hub=hub, node=2)
+        static(a, 1)
+        static(b, 2)
+        a.shell()
+        b.shell()
+        b.send(f"bg 150 utun wg-listen {ip(1)} {WG_PORT} {ip(1)},- /boot/QTESTWGB.BIN")
+        b.wait("utun: WireGuard interface up", 20)
+        a.send("export UTUN_REKEY=15")
+        time.sleep(1)
+        a.send(f"bg 150 utun wg-dial {ip(2)} {WG_PORT} {ip(2)},- /boot/QTESTWGA.BIN")
+        a.wait("utun: WireGuard handshake 1 complete", 30)
+        seen(b, "utun: WireGuard handshake 1 complete", 30)
+        b.send("bg 40 tcpsrv 7001 35")
+        b.wait("tcpsrv: listening on port 7001")
+        a.app(f"run -t 35 /boot/TCPCHK.ELF {ip(2)} 7001 echo", "PASS: TCP echoed 16384 bytes", timeout=60)
+        seen(a, "utun: WireGuard handshake 2 complete", 40)
+        seen(b, "utun: WireGuard handshake 2 complete", 30)
+        b.send("bg 40 tcpsrv 7002 35")
+        b.wait("tcpsrv: listening on port 7002")
+        a.app(f"run -t 35 /boot/TCPCHK.ELF {ip(2)} 7002 echo", "PASS: TCP echoed 16384 bytes", timeout=60)
+        for g in (a, b):
+            g.expect("stopall", "job pid=.* exit=")
+    with hub.lock:
+        messages = list(hub.wireguard)
+    initiations = [m for m in messages if m[:4] == b"\x01\0\0\0"]
+    responses = [m for m in messages if m[:4] == b"\x02\0\0\0"]
+    data = [m for m in messages if m[:4] == b"\x04\0\0\0"]
+    if len(initiations) < 2 or not responses or len(data) < 20 or hub.clear_segments:
+        raise RuntimeError(f"WireGuard traffic was incomplete or TCP escaped: {len(initiations)} initiations, "
+                           f"{len(responses)} responses, {len(data)} data, {hub.clear_segments} clear segments")
+    stamps = []
+    for message in initiations:
+        sender, stamp = WIREGUARD["consume_initiation"](message, b_private)
+        if sender != a_public:
+            raise RuntimeError("An initiation carried the wrong static key")
+        stamps.append(stamp)
+    if stamps != sorted(set(stamps)):
+        raise RuntimeError("Initiation timestamps did not increase")
+    if any(len(m) != 92 or not WIREGUARD["mac1_valid"](m, a_public) for m in responses):
+        raise RuntimeError("A response failed the reference mac1 check")
+    if any(len(m) < 32 or (len(m) - 32) % 16 for m in data):
+        raise RuntimeError("A transport message was not padded to 16 bytes")
+    print(f"PASS: WireGuard carried two TCP echoes between guests through {len(initiations)} handshakes, "
+          f"checked against the Python reference.", flush=True)
 
 
 def get_leader(guests, *, after=None, exclude=0):
@@ -567,7 +638,7 @@ if __name__=="__main__":
     cli.add_argument("--image",type=Path)
     cli.add_argument("--fixtures",required=True,type=Path)
     cli.add_argument("--openssl",default=r"C:/Program Files/Git/usr/bin/openssl.exe")
-    cli.add_argument("--only",choices=("links","multicast","raft","web"))
+    cli.add_argument("--only",choices=("links","multicast","raft","web","wireguard"))
     args=cli.parse_args()
     if not args.image:
         fixtures(args.fixtures.resolve(),args.openssl)
@@ -577,6 +648,8 @@ if __name__=="__main__":
             image=args.image.resolve(strict=True)
             if args.only in (None,"links","multicast"):
                 links(image,path,args.only=="multicast")
+            if args.only in (None,"wireguard"):
+                wireguard(image,path)
             if args.only in (None,"raft"):
                 raft(image,path)
             if args.only in (None,"web"):

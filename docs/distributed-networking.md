@@ -30,6 +30,43 @@ authenticated transit sources. It is intended for a controlled network with
 explicit routing, and drops forwarding packets when the hop limit expires.
 [ChaCha20-Poly1305 specification](https://www.rfc-editor.org/rfc/rfc8439.html)
 
+## WireGuard tunnel
+
+`utun wg-dial` and `utun wg-listen` use the same `/dev/tun0` routes, but
+carry them as WireGuard messages: the Noise_IKpsk2 handshake with X25519,
+ChaCha20-Poly1305 and BLAKE2s (`lib/wireguard.c`), then one transport
+message per IP packet, padded to 16 bytes, with a 2,048-counter replay
+window. The key file is 96 bytes: this endpoint's private key, the peer's
+public key and a preshared key (use 32 zero bytes for none). A key from
+`wg genkey` decodes with `base64 -d`. `utun` prints its public key when the
+interface comes up.
+
+```text
+bg 120 utun wg-listen 192.0.2.11 51820 192.0.2.11,- /boot/QTESTWGB.BIN
+export UTUN_REKEY=60
+bg 120 utun wg-dial 192.0.2.12 51820 192.0.2.12,- /boot/QTESTWGA.BIN
+```
+
+The dialing side sends a new initiation when there is no session, every
+second until answered, and again `UTUN_REKEY` seconds (default 120, 5 to
+3,600) after each handshake. Packets still in flight under the previous
+keys are accepted. The listening side uses a new session only once data
+arrives under it, as WireGuard requires. The outer socket uses
+`UOS_UDP_LARGE`, which allows IPv4 datagrams up to 1,452 bytes on
+virtio-net; a driver whose frames are smaller fails such a send with
+`UOS_EMSGSIZE`. Not implemented: cookie replies under load (mac2 is always
+zero), roaming to a new peer address, more than one peer, and the 180-second
+key expiry without a rekey. Initiation timestamps use UTC when the clock is
+set, otherwise time since boot.
+
+`tests/wireguard_host.c` checks the messages byte for byte against
+`scripts/wireguard-reference.py`, an independent Python implementation, and
+the RFC 7693, 7748 and 8439 vectors. `scripts/test-distributed-qemu.py --only
+wireguard` runs two guests: two TCP echoes of 16 KiB pass through the tunnel
+across a rekey, no TCP segment appears in clear, and the hub decrypts each
+captured initiation with the Python reference.
+[WireGuard whitepaper](https://www.wireguard.com/papers/wireguard.pdf)
+
 ## OpenSSH interoperability
 
 OurOS negotiates ECDH and ECDSA on NIST P-256 with

@@ -219,14 +219,14 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--image", type=Path)
     cli.add_argument("--fixtures", required=True, type=Path)
-    cli.add_argument("--only", choices=("all", "developer", "ssh", "links", "raft", "web", "apps"), default="all")
+    cli.add_argument("--only", choices=("all", "developer", "ssh", "links", "wireguard", "raft", "web", "apps"), default="all")
     args = cli.parse_args()
     if not args.image:
         prepare(args.fixtures.resolve())
         return
     OUT.mkdir(parents=True, exist_ok=True)
     image = args.image.resolve(strict=True)
-    cases = {"developer": developer, "ssh": ssh, "links": distributed["links"],
+    cases = {"developer": developer, "ssh": ssh, "links": distributed["links"], "wireguard": distributed["wireguard"],
              "raft": distributed["raft"], "apps": network_apps,
              "web": lambda disk, directory: distributed["web"](disk, directory, args.fixtures.resolve(strict=True))}
     for name, run in cases.items():

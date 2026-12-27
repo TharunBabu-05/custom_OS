@@ -197,8 +197,23 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 24 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 25 of 60. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **589 (2026-12-27): done; QEMU verified locally, CI pending.** `utun
+  wg-dial` and `wg-listen` carry the TUN routes as WireGuard: the
+  Noise_IKpsk2 handshake with X25519, ChaCha20-Poly1305 and the new BLAKE2s,
+  transport messages padded to 16 bytes, a 2,048-counter replay window, and
+  a rekey every `UTUN_REKEY` seconds (`lib/wireguard.c`). IPv4 sockets gain
+  `UOS_UDP_LARGE` (1,452 bytes) so one message fits one datagram.
+  `tests/wireguard_host.c`: the RFC 7693, 7748 and 8439 vectors and every
+  handshake and transport byte against `scripts/wireguard-reference.py`, an
+  independent Python implementation (WireGuard publishes no handshake
+  vectors). `test-distributed-qemu.py --only wireguard`: two TCP echoes of
+  16 KiB across a rekey, no clear TCP, every initiation decrypted by the
+  reference. Open: no cookie replies under load, roaming, multiple peers or
+  key expiry without rekey; Pi Ethernet and the RISC-V and x86-64 drivers
+  carry only small datagrams, so large sends there fail with `UOS_EMSGSIZE`.
 
 - **611 (2026-12-27): done; QEMU verified locally, CI pending.** `cimage`
   (app 183) builds images from recipes: content-addressed layers, a

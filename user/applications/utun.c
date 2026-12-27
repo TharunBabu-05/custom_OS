@@ -6,6 +6,7 @@
 #include "net_wire.h"
 #include "p256.h"
 #include "tls_net.h"
+#include "wireguard.h"
 
 enum {
     HELLO = 1,
@@ -226,24 +227,222 @@ static void relay(struct session *s, unsigned device)
         }
     }
 }
+/* WireGuard mode (task 589): the same TUN device, carried as WireGuard
+ * messages (Noise_IKpsk2, lib/wireguard.c), one IP packet per datagram on a
+ * UOS_UDP_LARGE socket. The key file holds our private key, the peer's
+ * public key and a preshared key, 32 bytes each. wg-dial initiates and
+ * rekeys every UTUN_REKEY seconds (default 120); wg-listen answers. */
+enum { WG_RETRY_MS = 1000, WG_KEY_FILE = 96, WG_MESSAGE = WG_DATA_HEADER + UOS_TUN_MTU + 15 + WG_TAG };
+_Static_assert((int)WG_MESSAGE <= (int)UOS_UDP_LARGE_BYTES, "one transport message per datagram");
+struct wg_peer {
+    struct wg_static keys;
+    struct wg_handshake handshake;
+    struct wg_session current, previous, next; /* next: answered, not yet confirmed by data */
+    uint64_t socket;
+    int64_t clock_us, retry_at, rekey_at;
+    unsigned rekey_ms, handshakes;
+    bool initiator, waiting;
+    uint8_t out[WG_MESSAGE];
+    size_t out_bytes;
+};
+
+static uint32_t wg_index(void)
+{
+    uint32_t index = 0;
+    while (!index) {
+        if (uos_random(&index, sizeof(index))) { return 0; }
+    }
+    return index;
+}
+static bool wg_ephemeral(uint8_t key[32]) { return !uos_random(key, 32); }
+static void wg_flush(struct wg_peer *w)
+{
+    if (!w->out_bytes) { return; }
+    int64_t sent = uos_udp_send(w->socket, w->out, w->out_bytes);
+    if (sent != UOS_EAGAIN) { w->out_bytes = 0; } /* lost datagrams are retried by TCP or the handshake */
+}
+static void wg_established(struct wg_peer *w, struct wg_session *session)
+{
+    w->previous = w->current;
+    w->current = *session;
+    crypto_wipe(session, sizeof(*session));
+    ++w->handshakes;
+    w->rekey_at = uos_time_ms() + w->rekey_ms;
+    char line[64];
+    snprintf(line, sizeof(line), "utun: WireGuard handshake %u complete\n", w->handshakes);
+    uos_puts(line);
+}
+static void wg_initiate(struct wg_peer *w)
+{
+    uint8_t ephemeral[32], stamp[12];
+    uint32_t index = wg_index();
+    int64_t us = w->clock_us + uos_time_us();
+    wg_tai64n((uint64_t)us / 1000000, (uint32_t)(us % 1000000) * 1000, stamp);
+    if (index && wg_ephemeral(ephemeral) &&
+        wg_initiation_create(&w->keys, &w->handshake, index, ephemeral, stamp, w->out)) {
+        w->out_bytes = WG_INITIATION_BYTES;
+        w->waiting = true;
+        wg_flush(w);
+    }
+    crypto_wipe(ephemeral, sizeof(ephemeral));
+    w->retry_at = uos_time_ms() + WG_RETRY_MS;
+}
+static struct wg_session *wg_session_for(struct wg_peer *w, const uint8_t *message)
+{
+    uint32_t index =
+        (uint32_t)message[4] | (uint32_t)message[5] << 8 | (uint32_t)message[6] << 16 | (uint32_t)message[7] << 24;
+    struct wg_session *all[] = {&w->current, &w->previous, &w->next};
+    for (unsigned i = 0; i < 3; ++i) {
+        if (all[i]->valid && all[i]->local_index == index) { return all[i]; }
+    }
+    return NULL;
+}
+/* One datagram from the peer; true when incoming now holds an IP packet. */
+static bool wg_receive(struct wg_peer *w, uint8_t *message, size_t bytes, struct uos_tun_io *incoming)
+{
+    if (bytes == WG_INITIATION_BYTES && message[0] == WG_INITIATION && !w->initiator && !w->out_bytes) {
+        uint8_t ephemeral[32];
+        uint32_t index = wg_index();
+        if (index && wg_ephemeral(ephemeral) && wg_initiation_consume(&w->keys, &w->handshake, message) &&
+            wg_response_create(&w->keys, &w->handshake, index, ephemeral, w->out)) {
+            wg_session_derive(&w->handshake, &w->next);
+            w->out_bytes = WG_RESPONSE_BYTES;
+            wg_flush(w);
+        }
+        crypto_wipe(ephemeral, sizeof(ephemeral));
+        return false;
+    }
+    if (bytes == WG_RESPONSE_BYTES && message[0] == WG_RESPONSE && w->waiting &&
+        wg_response_consume(&w->keys, &w->handshake, message)) {
+        struct wg_session session;
+        wg_session_derive(&w->handshake, &session);
+        w->waiting = false;
+        wg_established(w, &session);
+        if (!w->out_bytes) { /* a keepalive confirms the session to the responder */
+            w->out_bytes = wg_data_seal(&w->current, NULL, 0, w->out);
+            wg_flush(w);
+        }
+        return false;
+    }
+    struct wg_session *session = bytes >= WG_DATA_HEADER + WG_TAG ? wg_session_for(w, message) : NULL;
+    uint8_t *packet;
+    size_t length;
+    if (!session || !wg_data_open(session, message, bytes, &packet, &length)) { return false; }
+    if (session == &w->next) { wg_established(w, session); }
+    size_t ip = length >= 20 && packet[0] >> 4 == 4 ? net_be16(packet + 2)
+        : length >= 40 && packet[0] >> 4 == 6       ? 40 + (size_t)net_be16(packet + 4)
+                                                    : 0;
+    if (!ip || ip > length || ip > UOS_TUN_MTU) { return false; } /* a keepalive or padding only */
+    memcpy(incoming->packet, packet, ip);
+    incoming->bytes = (uint16_t)ip;
+    return true;
+}
+static void wg_relay(struct wg_peer *w, unsigned device)
+{
+    struct uos_tun_io outgoing = {0}, incoming = {0};
+    uint8_t message[UOS_UDP_LARGE_BYTES];
+    bool pending = false, reported = false;
+    for (;;) {
+        int64_t now = uos_time_ms();
+        if (w->initiator && !w->out_bytes && now >= w->retry_at &&
+            (w->waiting || !w->current.valid || now >= w->rekey_at)) {
+            wg_initiate(w);
+        }
+        if (outgoing.bytes && !w->out_bytes && w->current.valid) {
+            w->out_bytes = wg_data_seal(&w->current, outgoing.packet, outgoing.bytes, w->out);
+            outgoing.bytes = 0;
+            wg_flush(w);
+        }
+        struct uos_event events[] = {
+            {.source = UOS_EVENT_UDP,
+             .object = w->socket,
+             .events = UOS_EVENT_READ | (w->out_bytes ? UOS_EVENT_WRITE : 0)},
+            {.source = UOS_EVENT_FD,
+             .object = device,
+             .events = (outgoing.bytes ? 0 : UOS_EVENT_READ) | (pending ? UOS_EVENT_WRITE : 0)}};
+        unsigned count = events[1].events ? 2 : 1;
+        if (uos_event_wait(events, count, 40) < 0 || (events[0].revents & UOS_EVENT_HANGUP)) { return; }
+        wg_flush(w);
+        if (!outgoing.bytes && uos_ioctl(device, UOS_IOCTL_TUN_READ, &outgoing, sizeof(outgoing))) {
+            outgoing.bytes = 0;
+        }
+        if (events[0].revents & UOS_EVENT_READ && !pending) {
+            int64_t n = uos_udp_recv(w->socket, message, sizeof(message), 0);
+            if (n > 0) { pending = wg_receive(w, message, (size_t)n, &incoming); }
+        }
+        if (pending) {
+            int64_t result = uos_ioctl(device, UOS_IOCTL_TUN_WRITE, &incoming, sizeof(incoming));
+            if (result != UOS_EAGAIN) {
+                if (!reported && !result) {
+                    uos_puts("utun: WireGuard delivered an IP packet\n");
+                    reported = true;
+                }
+                pending = false;
+            }
+        }
+    }
+}
+static int wireguard(
+    bool dial, const struct uos_udp_peer *peer, struct uos_tun_config *config, const char *key_path,
+    unsigned rekey_seconds)
+{
+    static struct wg_peer w;
+    uint8_t keys[WG_KEY_FILE];
+    size_t key_bytes;
+    int64_t dev = -1, socket = -1;
+    bool ok = dev_read(key_path, keys, sizeof(keys), &key_bytes) && key_bytes == sizeof(keys) &&
+        wg_static_init(&w.keys, keys, keys + 32, keys + 64);
+    crypto_wipe(keys, sizeof(keys));
+    struct uos_utc_time utc;
+    w.clock_us = !uos_utc_time(&utc) ? (int64_t)utc.unix_seconds * 1000000 - uos_time_us() : 0;
+    w.initiator = dial;
+    w.rekey_ms = rekey_seconds * 1000u;
+    if (ok) {
+        dev = uos_nfd_open("/dev/tun0", UOS_READ | UOS_WRITE);
+        socket = uos_call2(UOS_SYS_UDP_OPEN, (uintptr_t)peer, UOS_UDP_LARGE);
+        ok = dev >= 0 && socket >= 0 && !uos_ioctl((unsigned)dev, UOS_IOCTL_TUN_ATTACH, config, sizeof(*config));
+    }
+    if (ok) {
+        char line[128], hex[65];
+        for (unsigned i = 0; i < 32; ++i) { snprintf(hex + 2 * i, 3, "%02x", w.keys.public_key[i]); }
+        snprintf(line, sizeof(line), "utun: WireGuard interface up, public key %s\n", hex);
+        uos_puts(line);
+        w.socket = (uint64_t)socket;
+        wg_relay(&w, (unsigned)dev);
+        (void)uos_ioctl((unsigned)dev, UOS_IOCTL_TUN_DETACH, NULL, 0);
+    } else {
+        uos_puts("utun: WireGuard keys, device or socket setup failed\n");
+    }
+    if (socket >= 0) { (void)uos_udp_close((uint64_t)socket); }
+    if (dev >= 0) { (void)uos_nfd_close((unsigned)dev); }
+    crypto_wipe(&w, sizeof(w));
+    return ok ? 0 : 1;
+}
 int app_main(void)
 {
-    char role[16], outer[32], port[12], inner4[96], key[DEV_PATH];
+    char role[16], outer[32], port[12], inner4[96], key[DEV_PATH], rekey[12] = "120"; /* WireGuard's REKEY_AFTER_TIME */
     struct uos_tcp_peer endpoint;
     struct uos_tun_config config = {0};
     unsigned argc = uos_argc();
     if (argc != 6 || uos_arg(1, role, sizeof(role)) <= 0 || uos_arg(2, outer, sizeof(outer)) <= 0 ||
         uos_arg(3, port, sizeof(port)) <= 0 || !tls_net_peer(outer, port, &endpoint) ||
         uos_arg(4, inner4, sizeof(inner4)) <= 0 || uos_arg(5, key, sizeof(key)) <= 0) {
-        uos_puts("Usage: utun dial|listen|dial-forward|listen-forward PEER-IP UDP-PORT INNERv4,INNERv6 PSK\n");
+        uos_puts(
+            "Usage: utun dial|listen|dial-forward|listen-forward PEER-IP UDP-PORT INNERv4,INNERv6 PSK\n"
+            "       utun wg-dial|wg-listen PEER-IP UDP-PORT INNERv4,INNERv6 KEYS (UTUN_REKEY=seconds)\n");
         return 2;
     }
+    (void)uos_getenv("UTUN_REKEY", rekey, sizeof(rekey));
     char *inner6 = strchr(inner4, ',');
     if (!inner6) { return 2; }
     *inner6++ = 0;
-    bool dial = !strcmp(role, "dial") || !strcmp(role, "dial-forward");
+    bool wg = !strcmp(role, "wg-dial") || !strcmp(role, "wg-listen");
+    bool dial = !strcmp(role, "dial") || !strcmp(role, "dial-forward") || !strcmp(role, "wg-dial");
     bool forward = !strcmp(role, "dial-forward") || !strcmp(role, "listen-forward");
-    if (!dial && !forward && strcmp(role, "listen")) { return 2; }
+    if (!dial && !forward && !wg && strcmp(role, "listen")) { return 2; }
+    char *end;
+    unsigned long rekey_seconds = strtoul(rekey, &end, 10);
+    if (*end || rekey_seconds < 5 || rekey_seconds > 3600) { return 2; }
     struct uos_tcp_peer inner;
     if ((strcmp(inner4, "-") && !tls_net_peer(inner4, port, &inner)) ||
         (strcmp(inner6, "-") && !ipv6_parse(inner6, config.peer6))) {
@@ -253,6 +452,11 @@ int app_main(void)
     if (forward) { config.flags = UOS_TUN_FORWARD; }
     if (endpoint.port < 1024) { return 2; }
     config.carrier = endpoint.port;
+    if (wg) {
+        struct uos_udp_peer outer_peer = {.port = endpoint.port, .local_port = endpoint.port};
+        memcpy(outer_peer.ipv4, endpoint.ipv4, 4);
+        return wireguard(dial, &outer_peer, &config, key, (unsigned)rekey_seconds);
+    }
     struct session s = {.initiator = dial};
     size_t key_bytes;
     int64_t dev = -1, socket = -1;
