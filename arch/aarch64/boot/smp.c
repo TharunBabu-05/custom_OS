@@ -98,7 +98,7 @@ static uint64_t ipi_sequence;
 static bool ipi_blocked;
 static uint64_t user_sequence;
 static unsigned user_pending;
-static uint64_t user_request, user_retry, user_timer_grace;
+static uint64_t user_request, user_retry, user_timer_grace, user_cut;
 static struct {
     struct smp_user_slice *slice;
     uint64_t kernel_root, request, interrupt, cancel;
@@ -121,6 +121,17 @@ extern void smp_test_break(void);
 extern unsigned char process_arch_return[];
 
 static uint64_t acquire(const uint64_t *value) { return __atomic_load_n(value, __ATOMIC_ACQUIRE); }
+/* A slice that ended well before its quantum or deadline handed a call to
+ * the broker (or faulted), so its lane is idle until the round ends. */
+static bool ended_early(const struct smp_user_slice *s)
+{
+    uint64_t end = acquire(&s->end);
+    return end && end + timer_frequency() / 10000 < smp_slice_deadline(s, s->begin);
+}
+void smp_user_cut(uint64_t at)
+{
+    if (!user_cut || at < user_cut) { user_cut = at; }
+}
 static void publish(uint64_t *value, uint64_t next) { __atomic_store_n(value, next, __ATOMIC_RELEASE); }
 static unsigned sleeping_targets[SMP_WORKER_LIMIT];
 static void wake_workers(void)
@@ -358,7 +369,10 @@ static void execute_user(struct smp_worker *w, uint64_t request)
     process_slice_fp_exit(slice);
     publish(&user_jobs[slot].request, 0);
     irq_restore(flags);
+    bool early = acquire(&user_jobs[slot].interrupt) != request && ended_early(slice);
     publish(&w->reply, request);
+    /* Tell the boot CPU, which may be running its own slice (task 582). */
+    if (early && ipi_controller && ipi_source) { (void)gic_sgi_send(ipi_controller, ipi_source); }
 }
 
 static void execute_hv(struct smp_worker *w, uint64_t request)
@@ -1150,7 +1164,10 @@ void smp_user_kick(void)
         uint64_t begin = acquire(&s->begin);
         uint64_t grace = !s->budgeted && acquire(&w->timer_local) ? user_timer_grace : 0;
         bool cancelling = acquire(&user_jobs[i].cancel) == user_request;
-        if (!cancelling && (!begin || (int64_t)(now - smp_slice_deadline(s, begin)) < (int64_t)grace)) { continue; }
+        bool cut = user_cut && begin && (int64_t)(now - user_cut) >= 0;
+        if (!cancelling && !cut && (!begin || (int64_t)(now - smp_slice_deadline(s, begin)) < (int64_t)grace)) {
+            continue;
+        }
         if (acquire(&user_jobs[i].interrupt) != user_request || (int64_t)(now - user_retry) >= 0) {
             publish(&user_jobs[i].interrupt, user_request);
             targets |= (uint8_t)acquire(&w->irq_state);
@@ -1182,11 +1199,18 @@ void smp_user_round(
     lockup_progress();
     bool soft_scope = lockup_soft_scope(true);
     user_timer_grace = hz / 50 + 1;
+    user_cut = 0;
     user_request = request;
     user_pending = pending;
     user_retry = start;
     wake_workers();
-    if (run_boot) { run_boot(context); }
+    if (run_boot) {
+        run_boot(context);
+        /* The boot lane's own task handed a call to the broker. */
+        if (pending && ended_early((const struct smp_user_slice *)context)) {
+            smp_user_cut(timer_ticks() + hz / SMP_CUT_DIVISOR);
+        }
+    }
     bool cancelling = false;
     while (pending) {
         smp_user_kick();
@@ -1196,6 +1220,9 @@ void smp_user_round(
             struct smp_user_slice *s = user_jobs[i].slice;
             if (acquire(&w->reply) == request) {
                 if (!stack_intact(w)) { s->irq_ok = false; }
+                if (pending & ~(1u << i) && acquire(&user_jobs[i].interrupt) != request && ended_early(s)) {
+                    smp_user_cut(timer_ticks() + hz / SMP_CUT_DIVISOR);
+                }
                 user_jobs[i].slice = NULL;
                 pending &= ~(1u << i);
                 continue;

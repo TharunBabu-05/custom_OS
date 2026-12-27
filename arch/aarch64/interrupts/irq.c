@@ -575,6 +575,9 @@ bool irq_dispatch(unsigned *timer_events)
         } else if (serial_active && serial_worker < 0 && id == serial_route.intid) {
             uart_rx_interrupt(false);
             good = true;
+        } else if (id == GIC_WORK_SGI && sgi_ticket) { /* a worker returned early (task 582) */
+            if (timer_events) { *timer_events |= IRQ_ROUND_RETURN; }
+            good = true;
         } else {
             enum irq_work_result result = irq_work_receive(&peripheral, id);
             if (result == IRQ_WORK_QUEUED) {

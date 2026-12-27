@@ -87,6 +87,11 @@ bool smp_resume_io_worker(unsigned slot);
 void smp_user_round(
     struct smp_user_slice *, unsigned worker_mask, uint64_t kernel_root, void (*run_boot)(void *), void *context);
 void smp_user_kick(void);
+/* Task 582: a round is a barrier, so a lane that hands a call to the broker
+ * early would wait for the longest slice. The boot CPU cuts the round at
+ * `at` (earliest wins); smp_user_kick then interrupts the lanes still running. */
+void smp_user_cut(uint64_t at);
+enum { SMP_CUT_DIVISOR = 4000 }; /* the cut comes 250 us after an early return */
 typedef void (*smp_hv_fn)(unsigned slot, void *context);
 unsigned smp_hv_workers(unsigned *mask);
 void smp_hv_round(

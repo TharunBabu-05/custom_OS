@@ -119,6 +119,7 @@ struct oom_state proc_oom;
 bool proc_remote_dispatch;
 
 struct smp_user_slice *proc_boot_slice;
+uint64_t proc_call_ticks;
 
 unsigned proc_current, proc_total;
 
@@ -1361,6 +1362,16 @@ bool process_exception(struct exception_frame *f, unsigned events, bool irq_ok)
         if (process_slice_syscall(proc_boot_slice, f)) { return true; }
         if (arch_frame_trap(f) == ARCH_TRAP_IRQ && irq_ok) {
             if (!events) { return true; }
+            if (events & IRQ_ROUND_RETURN) {
+                /* A worker handed a call to the broker: cut the round soon
+                 * and end this slice at the cut (task 582). */
+                const struct smp_user_slice *s = proc_boot_slice;
+                uint64_t cut = timer_ticks() + timer_frequency() / SMP_CUT_DIVISOR + 1;
+                uint64_t armed = s->precise ? smp_slice_deadline(s, s->begin) : s->deadline;
+                smp_user_cut(cut);
+                irq_process_deadline(armed && armed < cut ? armed : cut);
+                if (!(events & ~(unsigned)IRQ_ROUND_RETURN)) { return true; }
+            }
             smp_user_kick();
             if (!(events & IRQ_PROCESS_DEADLINE) && timer_ticks() - proc_boot_slice->begin < proc_boot_slice->quantum) {
                 return true;

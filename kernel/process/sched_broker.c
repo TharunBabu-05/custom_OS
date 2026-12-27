@@ -1846,7 +1846,9 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
                     ++p->calls;
                 } else {
                     if (i >= boot_count && arch_frame_trap(&frames[i]) == ARCH_TRAP_SYSCALL) { ++worker_traps; }
+                    proc_call_ticks = slices[i].end;
                     (void)proc_dispatch_exception(&frames[i], false, true);
+                    proc_call_ticks = 0;
                 }
                 if (proc_poll_tables) { proc_poll_observe_all(timer_ticks()); }
                 if (proc_live(p)) {

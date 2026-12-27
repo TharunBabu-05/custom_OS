@@ -546,7 +546,8 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
             ++proc_yields;
             return proc_schedule(f, false);
         }
-        if (!proc_wait_arm(p, SLEEPING, timer_ticks() + (hz * duration + units - 1) / units)) {
+        uint64_t now = timer_ticks(), base = proc_call_ticks && proc_call_ticks <= now ? proc_call_ticks : now;
+        if (!proc_wait_arm(p, SLEEPING, base + (hz * duration + units - 1) / units)) {
             ARCH_SYSCALL_RESULT(f) = (uint64_t)UOS_ERROR;
             return true;
         }

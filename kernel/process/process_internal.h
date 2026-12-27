@@ -782,6 +782,9 @@ extern struct oom_state proc_oom;
 extern bool proc_remote_dispatch;
 
 extern struct smp_user_slice *proc_boot_slice;
+/* When the call the broker is handling was made: the end of the slice that
+ * trapped, so a sleep counts from the call, not from the round end (task 582). */
+extern uint64_t proc_call_ticks;
 
 extern unsigned proc_current, proc_total;
 

@@ -117,6 +117,7 @@ uint64_t timer_frequency(void) { return 1; }
 unsigned smp_current_slot(void) { return 0; }
 struct smp_worker_counts smp_count_workers(void) { return (struct smp_worker_counts){0}; }
 void smp_user_kick(void) {}
+void smp_user_cut(uint64_t at) { (void)at; }
 void smp_user_round(
     struct smp_user_slice *slices, unsigned worker_mask, uint64_t kernel_root, void (*run_boot)(void *), void *context)
 {

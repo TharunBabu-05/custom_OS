@@ -5,7 +5,9 @@
 #include "gic.h"
 void irq_setup(const char *board, uintptr_t dtb);
 bool irq_command(const char *line);
-enum { IRQ_PERIODIC_TICK = 1, IRQ_PROCESS_DEADLINE = 2 };
+/* IRQ_ROUND_RETURN: a worker ended its user slice early and the round
+ * should be cut (task 582). */
+enum { IRQ_PERIODIC_TICK = 1, IRQ_PROCESS_DEADLINE = 2, IRQ_ROUND_RETURN = 4 };
 bool irq_dispatch(unsigned *timer_events);
 /* Foreground only, with no kernel lock or masked interrupt held. */
 void irq_run_deferred(void);
