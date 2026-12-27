@@ -197,8 +197,23 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 27 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 28 of 60. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **582 (2026-12-27): done except the 90 % busy floor; QEMU verified
+  locally, CI pending.** Multicore rounds give fair tasks equal 20 ms
+  slices, take the lowest virtual runtime across CPUs (`fair_global`), cut
+  a round 250 us after a CPU hands a call to the broker, count sleeps from
+  the call, and unpin only the ASIDs a round pinned (it cleared a 4 KiB
+  array every round). `/proc/cpuidle` reports per-CPU busy time.
+  `test-fair-smp-qemu.py` (CI kernel-sched group): weights 1-4 on four CPUs
+  within 1 % of their shares; eight interactive processes wake within 2 ms
+  at p99 beside eight CPU-bound ones (540 us, under `-icount`, since the
+  Windows host's timer resolution distorts real-time QEMU timers). Open:
+  every CPU stays only 80 to 93 % busy under that load (55 to 78 % before), not
+  reliably above 90 %, because a round is a barrier and the workers idle
+  while the broker works; the check fails below 75 %. Lifting it needs lanes refilled
+  without waiting for the whole round (syscalls on any CPU, task 587).
 
 - **615 (2026-12-27): done; QEMU verified locally, CI pending.** `sysfuzz`
   (app 185) generates syscall sequences from the ABI's IDs with typed

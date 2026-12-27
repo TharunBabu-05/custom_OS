@@ -14,4 +14,7 @@ bool cpu_idle_suspend_available(void);
 void cpu_idle_enter(unsigned cpu, enum idle_state state);
 void cpu_idle_leave(unsigned cpu);
 bool cpu_idle_command(const char *);
+/* Time a CPU spent running and idle since boot (task 582); false when the
+ * CPU is offline or out of range. */
+bool cpu_idle_usage(unsigned cpu, uint64_t *active_us, uint64_t *idle_us);
 #endif

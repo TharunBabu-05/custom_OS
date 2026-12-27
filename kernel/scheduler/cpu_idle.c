@@ -92,6 +92,57 @@ void cpu_idle_leave(unsigned cpu)
 }
 static uint64_t microseconds(uint64_t ticks, uint64_t hz)
 { return hz ? ticks / hz * 1000000 + (ticks % hz) * 1000000 / hz : 0; }
+struct idle_reading {
+    bool online;
+    uint64_t nonidle, wfi, wfe, suspend, wfi_entries, wfe_entries, suspends;
+};
+/* A consistent sample of one CPU's lane, in counter ticks. */
+static struct idle_reading read_sample(unsigned cpu)
+{
+    const struct idle_sample *s = &cpu_samples[cpu];
+    unsigned mode, version;
+    uint64_t active, since, now, wfi, wfe, online, wfi_entries, wfe_entries, suspend, suspends;
+    do {
+        version = __atomic_load_n(&s->version, __ATOMIC_ACQUIRE);
+        active = load(&s->online_since);
+        since = load(&s->began);
+        now = timer_ticks();
+        mode = __atomic_load_n(&s->mode, __ATOMIC_ACQUIRE);
+        wfi = load(&s->wfi);
+        wfe = load(&s->wfe);
+        online = load(&s->online);
+        wfi_entries = load(&s->entries);
+        wfe_entries = load(&s->events);
+        suspend = load(&s->suspend);
+        suspends = load(&s->suspends);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    } while ((version & 1) || version != __atomic_load_n(&s->version, __ATOMIC_RELAXED));
+    if (mode == IDLE_WFI + 1 && since <= now) { wfi += now - since; }
+    if (mode == IDLE_WFE + 1 && since <= now) { wfe += now - since; }
+    if (mode == IDLE_SUSPEND + 1 && since <= now) { suspend += now - since; }
+    if (active && active <= now) { online += now - active; }
+    uint64_t idle = wfi + wfe + suspend;
+    return (struct idle_reading){
+        .online = active != 0,
+        .nonidle = online > idle ? online - idle : 0,
+        .wfi = wfi,
+        .wfe = wfe,
+        .suspend = suspend,
+        .wfi_entries = wfi_entries,
+        .wfe_entries = wfe_entries,
+        .suspends = suspends};
+}
+
+bool cpu_idle_usage(unsigned cpu, uint64_t *active_us, uint64_t *idle_us)
+{
+    if (cpu >= RUN_QUEUE_CPUS) { return false; }
+    struct idle_reading r = read_sample(cpu);
+    uint64_t hz = timer_frequency();
+    *active_us = microseconds(r.nonidle, hz);
+    *idle_us = microseconds(r.wfi + r.wfe + r.suspend, hz);
+    return r.online;
+}
+
 bool cpu_idle_command(const char *line)
 {
     const char *name = "cpuidle";
@@ -102,46 +153,24 @@ bool cpu_idle_command(const char *line)
     if (*name || *line) { return false; }
     uint64_t hz = timer_frequency();
     for (unsigned i = 0; i < RUN_QUEUE_CPUS; ++i) {
-        const struct idle_sample *s = &cpu_samples[i];
-        unsigned mode, version;
-        uint64_t active, since, now, wfi, wfe, online, wfi_entries, wfe_entries, suspend, suspends;
-        do {
-            version = __atomic_load_n(&s->version, __ATOMIC_ACQUIRE);
-            active = load(&s->online_since);
-            since = load(&s->began);
-            now = timer_ticks();
-            mode = __atomic_load_n(&s->mode, __ATOMIC_ACQUIRE);
-            wfi = load(&s->wfi);
-            wfe = load(&s->wfe);
-            online = load(&s->online);
-            wfi_entries = load(&s->entries);
-            wfe_entries = load(&s->events);
-            suspend = load(&s->suspend);
-            suspends = load(&s->suspends);
-            __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        } while ((version & 1) || version != __atomic_load_n(&s->version, __ATOMIC_RELAXED));
-        if (mode == IDLE_WFI + 1 && since <= now) { wfi += now - since; }
-        if (mode == IDLE_WFE + 1 && since <= now) { wfe += now - since; }
-        if (mode == IDLE_SUSPEND + 1 && since <= now) { suspend += now - since; }
-        if (active && active <= now) { online += now - active; }
-        uint64_t idle = wfi + wfe + suspend, nonidle = online > idle ? online - idle : 0;
+        struct idle_reading r = read_sample(i);
         console_write("CPU ");
         console_u64(i);
-        console_write(active ? " online" : " offline");
+        console_write(r.online ? " online" : " offline");
         console_write(" active_us=");
-        console_u64(microseconds(nonidle, hz));
+        console_u64(microseconds(r.nonidle, hz));
         console_write(" wfi_us=");
-        console_u64(microseconds(wfi, hz));
+        console_u64(microseconds(r.wfi, hz));
         console_write(" wfe_us=");
-        console_u64(microseconds(wfe, hz));
+        console_u64(microseconds(r.wfe, hz));
         console_write(" wfi_entries=");
-        console_u64(wfi_entries);
+        console_u64(r.wfi_entries);
         console_write(" wfe_entries=");
-        console_u64(wfe_entries);
+        console_u64(r.wfe_entries);
         console_write(" suspend_us=");
-        console_u64(microseconds(suspend, hz));
+        console_u64(microseconds(r.suspend, hz));
         console_write(" suspend_entries=");
-        console_u64(suspends);
+        console_u64(r.suspends);
         console_write("\n");
     }
     return true;
