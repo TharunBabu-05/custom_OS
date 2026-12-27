@@ -320,6 +320,12 @@ static inline int64_t uos_word_wait(const volatile uint32_t *word, uint32_t expe
 static inline int64_t uos_word_wake(volatile uint32_t *word, unsigned count) { return uos_futex_wake(word, count); }
 static inline int64_t uos_child_fault(uint64_t child, struct uos_fault_info *out)
 { return uos_call2(UOS_SYS_CHILD_FAULT, child, (uintptr_t)out); }
+/* Task 579: write a stopped child to a checkpoint file (see UOS_CHILD_CHECKPOINT). */
+static inline int64_t uos_checkpoint(uint64_t child, const char *path, struct uos_checkpoint_report *report)
+{
+    return uos_call(
+        UOS_SYS_CHILD_CORE, child, (uintptr_t)path, uos_length(path), UOS_CHILD_CHECKPOINT, (uintptr_t)report, 0);
+}
 static inline int64_t uos_child_core(uint64_t child, struct uos_child_core *out)
 { return uos_call4(UOS_SYS_CHILD_CORE, child, (uintptr_t)out, sizeof(*out), 0); }
 /* Query self with PID zero, or query a direct child until it is collected. */

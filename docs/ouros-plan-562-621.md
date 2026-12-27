@@ -197,9 +197,23 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 22 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 23 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **579 (2026-12-27): done; QEMU verified locally, CI pending.** A stopped
+  job's writable memory, registers, FP state, signal state, open files,
+  pipes held at both ends and timers are saved by the shell's `checkpoint
+  PID FILE` (`UOS_SYS_CHILD_CORE` with `UOS_CHILD_CHECKPOINT`) and run again
+  by `restore FILE` (`UOS_SPAWN_RESTORE`). Restore reloads the unchanged
+  image through the normal loader, rebuilds the frame with the new
+  `arch_frame_restore_user`, validates addresses and the heap, and uses the
+  restorer's identity and limits. `ckcount` (app 182);
+  `test-checkpoint-qemu.py`: saved at 1000 (7 pages, 34 KB), a socket
+  holder, a stranger and a damaged file refused, restored after a reboot,
+  resumed with memory, pipe, timer and file intact, counted to 2000.
+  Open: PIE programs, threads, children, sockets, pipe contents and file
+  mappings are refused rather than saved; pending timer expirations are
+  not kept; restore is AArch64-tested only.
 - **607 (2026-12-27): done; QEMU verified locally, CI pending.** The
   package manager already had versioned releases, exact-version
   dependency resolution with conflict and cycle checks, signed catalogs

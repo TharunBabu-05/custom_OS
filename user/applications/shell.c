@@ -95,7 +95,9 @@ enum shell_command {
     CMD_ALIAS,
     CMD_UNALIAS,
     CMD_REFLINK,
-    CMD_SNAPSHOT
+    CMD_SNAPSHOT,
+    CMD_CHECKPOINT,
+    CMD_RESTORE
 };
 static const char command_names[] = "jobs\0"
                                     "stop\0"
@@ -143,7 +145,9 @@ static const char command_names[] = "jobs\0"
                                     "alias\0"
                                     "unalias\0"
                                     "reflink\0"
-                                    "snapshot\0";
+                                    "snapshot\0"
+                                    "checkpoint\0"
+                                    "restore\0";
 _Static_assert(sizeof(command_names) <= UOS_LINE_COMMAND_MAX, "shell completion table fits the terminal ABI");
 static unsigned command_kind(const char *cmd)
 {
@@ -686,6 +690,52 @@ struct shell_state {
     unsigned script_count, script_next;
 };
 
+/* Task 579: save a stopped job of this shell. */
+static SHELL_NOINLINE void checkpoint_job(struct shell_state *state, const char *pid_text, const char *path)
+{
+    static const char *const reasons[] = {
+        "",
+        "the job is running; stop it with Ctrl+Z first",
+        "the process has threads",
+        "the process has children",
+        "the process holds a socket, which cannot be saved",
+        "a descriptor of this kind cannot be saved",
+        "a pipe holds unread data",
+        "file-backed, shared or swapped memory cannot be saved",
+        "redirected or piped streams cannot be saved",
+        "the process is in a signal handler",
+        "position-independent programs cannot be restored",
+        "the process is too large to save"};
+    uint64_t pid = job_pid(pid_text);
+    struct uos_checkpoint_report report = {0};
+    int64_t r = pid && job_slot(state->jobs, pid) != JOB_LIMIT ? uos_checkpoint(pid, path, &report) : UOS_ECHILD;
+    state->status = r != 0;
+    if (!r) {
+        print("checkpoint saved pid=");
+        number(pid);
+        print(" pages=");
+        number(report.pages);
+        print(" bytes=");
+        number(report.bytes);
+        print("\n");
+        return;
+    }
+    print("checkpoint: ");
+    if (r == UOS_ECHILD) {
+        print("not a job of this shell\n");
+    } else if (report.reason && report.reason < sizeof(reasons) / sizeof(*reasons)) {
+        print(reasons[report.reason]);
+        if (report.reason == UOS_CKPT_SOCKET || report.reason == UOS_CKPT_DESCRIPTOR ||
+            report.reason == UOS_CKPT_PIPE_DATA) {
+            print(" (descriptor ");
+            number(report.slot);
+            print(")");
+        }
+        print("\n");
+    } else {
+        print("failed\n");
+    }
+}
 static void copy_line(char *out, const char *text)
 {
     while ((*out++ = *text++)) {}
@@ -1443,6 +1493,7 @@ static bool execute_line(struct shell_state *state, char *line)
                 "runio IN OUT PROGRAM | pipe PROGRAM -- PROGRAM\n"
                 "pipeio | bg SECONDS PROGRAM [args] | bgio\n"
                 "jobs fg [PID] bg [PID] stop waitall stopall | Ctrl+Z suspends\n"
+                "checkpoint PID FILE saves a stopped job | restore FILE runs it again\n"
                 "env getenv setenv unsetenv export NAME=VALUE | profile save|load\n"
                 "alias NAME=WORDS | unalias NAME | * ? | $(COMMAND) | ( COMMAND )\n");
             print(
@@ -1616,6 +1667,24 @@ static bool execute_line(struct shell_state *state, char *line)
             result = uos_reflink(p, args.bytes + args.offset[2]) < 0;
         } else if (kind == CMD_SNAPSHOT && args.count == 3) {
             result = uos_snapshot(p, args.bytes + args.offset[2]) < 0;
+        } else if (kind == CMD_CHECKPOINT && args.count == 3) {
+            checkpoint_job(state, p, args.bytes + args.offset[2]);
+        } else if (kind == CMD_RESTORE && args.count == 2) {
+            struct app_args saved;
+            words(&saved, &args, 1, 2);
+            int64_t pid = uos_spawn_ex(&saved, UOS_SPAWN_TIMEOUT_MAX, 0, UOS_SPAWN_RESTORE | job_flags(false));
+            if (pid < 0) {
+                state->status = 1;
+                print(
+                    pid == UOS_ENOENT       ? "restore: no such checkpoint, or a file it had open is gone\n"
+                        : pid == UOS_EACCES ? "restore: the program changed since the checkpoint\n"
+                        : pid == UOS_EIO    ? "restore: the checkpoint is damaged or does not fit this program\n"
+                                            : "restore: failed\n");
+            } else {
+                int64_t code = foreground_wait(pid, state->jobs);
+                terminal_back();
+                job_result(code, 0, &state->status);
+            }
         } else if (((kind == CMD_MV) || (kind == CMD_REPLACE)) && args.count == 3) {
             int64_t r = (kind == CMD_REPLACE) ? uos_publish(p, args.bytes + args.offset[2])
                                               : uos_rename(p, args.bytes + args.offset[2]);

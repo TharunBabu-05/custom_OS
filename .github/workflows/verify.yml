@@ -612,6 +612,9 @@ jobs:
           # Runtime security monitor: twelve attacks, no false alarm (task 597).
           python scripts/test-secmon-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Process checkpoint and restore across a reboot (task 579).
+          python scripts/test-checkpoint-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # POSIX thread conformance and stress on four CPUs (task 575).
           python scripts/test-pthchk-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

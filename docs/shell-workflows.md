@@ -425,6 +425,40 @@ the group, session and CPU time. `scripts/test-jobctl-qemu.py` runs
 `jobs` and `ps -j`, brings it back with `fg` to read a typed line, and
 checks `top`'s columns.
 
+### Checkpoint and restore
+
+`checkpoint PID FILE` saves a stopped job of the shell (task 579,
+[kernel/process/checkpoint.c](../kernel/process/checkpoint.c)); `restore
+FILE` starts it again as a foreground job, in the same boot or after a
+reboot. A checkpoint holds the job's writable memory (data, stack, heap
+pages and private anonymous mappings), registers and FP state, signal
+actions, mask and stack, its working directory, arguments and
+environment, and its open files (path, access and offset), pipes held at
+both ends (empty) and timers (time left and interval). A call the job was
+blocked in returns `EINTR` once restored, so it simply retries.
+
+```text
+/boot/CKCOUNT.ELF                 # counts to 1000, then waits for a line
+^Z                                # job pid=3 stopped
+checkpoint 3 /data/count.ck       # checkpoint saved pid=3 pages=7 bytes=34296
+restore /data/count.ck            # later, or after a reboot
+```
+
+A job is refused, with the reason, when it is running, has threads or
+children, holds a socket or another kind of descriptor, has unread data
+in a pipe, maps files or shared memory or has pages swapped out, uses
+redirected streams, is in a signal handler, is a position-independent
+program, or exceeds 1 MiB. Restore trusts nothing in the file for
+privilege: it reloads the program through the normal loader (and its
+signature check), refuses it if the program changed, rebuilds the user
+frame from the saved registers alone, checks every address and the heap,
+and runs the job with the restoring shell's user, permissions and limits.
+A SHA-256 over the file catches damage. The kernel interface is
+`UOS_SYS_CHILD_CORE` with `UOS_CHILD_CHECKPOINT` and a spawn with
+`UOS_SPAWN_RESTORE`. `scripts/test-checkpoint-qemu.py` saves CKCOUNT at
+1000, refuses one that holds a socket, a stranger PID and a damaged file,
+reboots, and restores it to count on to 2000.
+
 ## Command lists and scripts
 
 | Operator | Runs the next command when |

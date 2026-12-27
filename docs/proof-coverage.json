@@ -89,7 +89,7 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "fdd2742266ac74690e42d60d1a100572def755bb7c6218d3ef8c01b2d7cadf6d",
+      "source_sha256": "0d477be25c5794b2887d182a91992ab71c397a3d72a417ca03f38f762f5612e6",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -122,7 +122,7 @@
     },
     "ELF runtime and native tools": {
       "maturity": "partial",
-      "source_sha256": "9614126acb0ef2bdeb734b887373b120b09d67bae215822da7b62f3f0e1db2f7",
+      "source_sha256": "467dd606bbb5380fa4bc5eca87d1174b9aa8e72905d7bff7432401da9ac1c39b",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
