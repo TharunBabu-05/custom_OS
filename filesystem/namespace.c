@@ -1,5 +1,6 @@
 #include "fb_desktop.h"
 #include "namespace.h"
+#include "kcov.h"
 #include "arm_platform.h"
 #include "console.h"
 #include "cpu.h"
@@ -68,7 +69,7 @@ enum {
 };
 #define FUSE_DEVICE (sizeof(devices) / sizeof(*devices) - 1)
 static const char *const proc_files[] = {"uptime", "meminfo",      "cpuinfo", "mounts",  "processes", "processes-long",
-                                         "net",    "desktop-apps", "abi",     "storage", "vmstat"};
+                                         "net",    "desktop-apps", "abi",     "storage", "vmstat",    "kcov"};
 enum {
     UPTIME,
     MEMINFO,
@@ -81,6 +82,7 @@ enum {
     ABI,
     STORAGE,
     VMSTAT,
+    KCOV,
     TCP,
     PID_DIR,
     STATUS,
@@ -371,6 +373,7 @@ static enum fs_result generate(const char *path, struct proc_output *out)
             break;
         case PROCESSES: process_proc_table(false, out); break;
         case VMSTAT: process_proc_vmstat(out); break;
+        case KCOV: kcov_proc(out); break;
         case PROCESSES_LONG: process_proc_table(true, out); break;
         case DESKTOP_APPS: package_desktop_entries(out); break;
         case STORAGE: {

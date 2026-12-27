@@ -13,4 +13,9 @@ enum { KCOV_TEXT_MAX = 4u << 20 };
 extern uint8_t kcov_map[];
 void kcov_enable(void);
 bool kcov_command(const char *line);
+/* Blocks reached since boot, counted as their bits are first set (0 when
+ * coverage is not built in), and /proc/kcov: "blocks N" and "enabled 0|1". */
+uint64_t kcov_blocks(void);
+struct proc_output;
+void kcov_proc(struct proc_output *out);
 #endif
