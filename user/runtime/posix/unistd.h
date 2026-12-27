@@ -44,6 +44,14 @@ int setgroups(size_t, const gid_t *);
 int getgroups(int, gid_t *);
 int unlink(const char *);
 pid_t getpid(void);
+/* Sessions and process groups (task 574). */
+pid_t setsid(void);
+int setpgid(pid_t pid, pid_t pgid);
+pid_t getpgid(pid_t pid);
+pid_t getpgrp(void);
+pid_t getsid(pid_t pid);
+int tcsetpgrp(int fd, pid_t pgrp);
+pid_t tcgetpgrp(int fd);
 pid_t fork(void);
 int execve(const char *, char *const[], char *const[]);
 _Noreturn void _exit(int);

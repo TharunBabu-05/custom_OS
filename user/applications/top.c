@@ -21,7 +21,8 @@ static bool draw(const struct uos_cpu_time *previous, const struct uos_cpu_time 
     struct uos_system_stats memory;
     if (uos_system_stats(&memory) ||
         printf(
-            "\033[K\r\nMemory %llu/%llu pages  heap %u pages\033[K\r\nPID  PPID  STATE  PAGES  PROGRAM\033[K\r\n",
+            "\033[K\r\nMemory %llu/%llu pages  heap %u pages\033[K\r\n"
+            "PID  PPID  PGID  SID  STATE  CPU_MS  PAGES  PROGRAM\033[K\r\n",
             (unsigned long long)memory.allocated_pages, (unsigned long long)memory.managed_pages,
             memory.heap_pages) < 0) {
         return false;
@@ -33,12 +34,21 @@ static bool draw(const struct uos_cpu_time *previous, const struct uos_cpu_time 
         if (uos_processes_page(&page, cursor) || page.count > UOS_PROCESS_PAGE_MAX) { return false; }
         for (unsigned i = 0; i < page.count && lines < rows - 1; ++i, ++lines) {
             const struct uos_process_entry *p = &page.entries[i].process;
-            if (printf(
-                    "%llu  %llu  %u  %llu  %.*s\033[K\r\n", (unsigned long long)p->pid,
-                    (unsigned long long)p->parent_pid, p->state, (unsigned long long)p->heap_pages, (int)(columns - 24),
-                    p->path) < 0) {
-                return false;
+            /* Task 574: group, session and CPU time; "-" once a process is gone. */
+            struct uos_job_info job;
+            int width = (int)(columns > 44 ? columns - 44 : 1), shown;
+            if (!uos_job_info(p->pid, &job)) {
+                shown = printf(
+                    "%llu  %llu  %llu  %llu  %u  %llu  %llu  %.*s\033[K\r\n", (unsigned long long)p->pid,
+                    (unsigned long long)p->parent_pid, (unsigned long long)job.pgid, (unsigned long long)job.sid,
+                    p->state, (unsigned long long)((job.user_us + job.system_us) / 1000),
+                    (unsigned long long)p->heap_pages, width, p->path);
+            } else {
+                shown = printf(
+                    "%llu  %llu  -  -  %u  -  %llu  %.*s\033[K\r\n", (unsigned long long)p->pid,
+                    (unsigned long long)p->parent_pid, p->state, (unsigned long long)p->heap_pages, width, p->path);
             }
+            if (shown < 0) { return false; }
         }
         cursor = page.next_cursor;
     } while (cursor && lines < rows - 1);

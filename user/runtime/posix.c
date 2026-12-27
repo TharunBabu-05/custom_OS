@@ -105,6 +105,7 @@ static int64_t result(int64_t value)
         case UOS_ETIMEDOUT: errno = ETIMEDOUT; break;
         case UOS_EOWNERDEAD: errno = EOWNERDEAD; break;
         case UOS_ESTOPPED: errno = ECANCELED; break;
+        case UOS_EIO: errno = EIO; break;
         default: errno = EINVAL; break;
     }
     return -1;
@@ -969,6 +970,51 @@ void rewinddir(DIR *dir)
     if (dir) { dir->index = 0; }
 }
 pid_t getpid(void) { return (pid_t)uos_getpid(); }
+static pid_t job_result(int64_t value)
+{
+    if (value == UOS_ECHILD) {
+        errno = ESRCH;
+        return -1;
+    }
+    if (value == UOS_EACCES) {
+        errno = EPERM;
+        return -1;
+    }
+    if (value == UOS_ERROR) {
+        errno = EINVAL;
+        return -1;
+    }
+    return (pid_t)result(value);
+}
+pid_t setsid(void) { return job_result(uos_setsid()); }
+int setpgid(pid_t pid, pid_t pgid)
+{
+    if (pid < 0 || pgid < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return (int)job_result(uos_setpgid((uint64_t)pid, (uint64_t)pgid));
+}
+pid_t getpgid(pid_t pid) { return pid < 0 ? (errno = ESRCH, -1) : job_result(uos_getpgid((uint64_t)pid)); }
+pid_t getpgrp(void) { return job_result(uos_getpgid(0)); }
+pid_t getsid(pid_t pid) { return pid < 0 ? (errno = ESRCH, -1) : job_result(uos_getsid((uint64_t)pid)); }
+/* The controlling terminal is the caller's standard input. */
+int tcsetpgrp(int fd, pid_t pgrp)
+{
+    if (fd != 0 || pgrp <= 0) {
+        errno = fd != 0 ? ENOTTY : EINVAL;
+        return -1;
+    }
+    return (int)job_result(uos_tcsetpgrp((uint64_t)pgrp));
+}
+pid_t tcgetpgrp(int fd)
+{
+    if (fd != 0) {
+        errno = ENOTTY;
+        return -1;
+    }
+    return job_result(uos_tcgetpgrp());
+}
 pid_t fork(void) { return result(uos_fork()); }
 pid_t waitpid(pid_t pid, int *status, int options)
 { return result(uos_call4(UOS_SYS_WAITPID, (uint64_t)pid, (uintptr_t)status, (unsigned)options, 0)); }

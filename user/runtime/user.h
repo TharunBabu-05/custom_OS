@@ -366,6 +366,17 @@ static inline int64_t uos_readkey(uint64_t milliseconds) { return uos_call2(UOS_
 static inline int64_t uos_terminal_info(struct uos_terminal_info *info)
 { return uos_call2(UOS_SYS_TERMINAL, UOS_TERMINAL_INFO, (uintptr_t)info); }
 static inline int64_t uos_terminal_clear(void) { return uos_call2(UOS_SYS_TERMINAL, UOS_TERMINAL_CLEAR, 0); }
+/* Sessions and process groups (task 574); a PID of 0 names the caller. */
+static inline int64_t uos_setsid(void) { return uos_call4(UOS_SYS_TERMINAL, UOS_TERMINAL_SETSID, 0, 0, 0); }
+static inline int64_t uos_setpgid(uint64_t pid, uint64_t pgid)
+{ return uos_call4(UOS_SYS_TERMINAL, UOS_TERMINAL_SETPGID, pid, pgid, 0); }
+static inline int64_t uos_getpgid(uint64_t pid) { return uos_call4(UOS_SYS_TERMINAL, UOS_TERMINAL_GETPGID, pid, 0, 0); }
+static inline int64_t uos_getsid(uint64_t pid) { return uos_call4(UOS_SYS_TERMINAL, UOS_TERMINAL_GETSID, pid, 0, 0); }
+static inline int64_t uos_tcsetpgrp(uint64_t pgid)
+{ return uos_call4(UOS_SYS_TERMINAL, UOS_TERMINAL_TCSETPGRP, pgid, 0, 0); }
+static inline int64_t uos_tcgetpgrp(void) { return uos_call4(UOS_SYS_TERMINAL, UOS_TERMINAL_TCGETPGRP, 0, 0, 0); }
+static inline int64_t uos_job_info(uint64_t pid, struct uos_job_info *out)
+{ return uos_call4(UOS_SYS_TERMINAL, UOS_TERMINAL_JOB_INFO, pid, (uintptr_t)out, sizeof(*out)); }
 static inline int64_t uos_terminal_mode(void) { return uos_call2(UOS_SYS_TERMINAL, UOS_TERMINAL_GET_MODE, 0); }
 static inline int64_t uos_terminal_set_mode(unsigned mode)
 { return uos_call2(UOS_SYS_TERMINAL, UOS_TERMINAL_SET_MODE, mode); }

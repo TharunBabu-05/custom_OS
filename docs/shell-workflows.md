@@ -396,6 +396,35 @@ Use `fg` with the second PID to collect its timeout, code 124. `jobs` can
 still show the first PID as pending. Use `stop` with its PID to collect it.
 Before the 30-second deadline, `stop` returns code 130.
 
+### Sessions, process groups and the terminal
+
+Each VT's root shell leads a session (task 574,
+[kernel/process/job_control.c](../kernel/process/job_control.c)). The
+interactive shell starts every command and background job in a process
+group of its own (`UOS_SPAWN_PGROUP`), gives a foreground command's group
+the terminal as it starts (`UOS_SPAWN_FOREGROUND`), and takes the terminal
+back when the command exits or stops. `fg PID` hands the terminal to the
+job's group before resuming it.
+
+A process in the session but outside the foreground group that reads the
+terminal gets SIGTTIN (signal 29 here; 21 and 22 are real-time signals).
+By default that stops its whole group, and the read runs again once the
+group continues, so `jobs` shows the job as stopped and `fg` lets it read.
+With a handler the read returns `EINTR`; with SIGTTIN blocked or ignored it
+fails with `EIO`. This applies only once the shell has set a foreground
+group, so other programs that read the terminal behave as before.
+
+libc has `setsid`, `setpgid`, `getpgid`, `getpgrp`, `getsid`, `tcsetpgrp`
+and `tcgetpgrp` (operations of `UOS_SYS_TERMINAL`). A group leader cannot
+start a session; a new session has no controlling terminal, so its reads
+return `ENOTTY`. `ps -j` lists each process's group, session, VT, flags
+(`s` session leader, `g` group leader, `t` controlling terminal, `+`
+foreground), user and system CPU time and resource limits; `top` shows
+the group, session and CPU time. `scripts/test-jobctl-qemu.py` runs
+`JOBCHK.ELF`'s 14 cases, stops a background reader with SIGTTIN, checks
+`jobs` and `ps -j`, brings it back with `fg` to read a typed line, and
+checks `top`'s columns.
+
 ## Command lists and scripts
 
 | Operator | Runs the next command when |

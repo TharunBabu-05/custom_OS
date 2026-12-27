@@ -58,6 +58,10 @@ struct sigaction {
 #define SIGCONT 18
 #define SIGTSTP 20
 #define SIGWINCH 28
+/* Task 574: background terminal reads. Not Linux's numbers: 21 and 22 are
+ * real-time signals here. */
+#define SIGTTIN 29
+#define SIGTTOU 30
 #define SIGRTMIN 21
 #define SIGRTMAX 27
 int sigemptyset(sigset_t *);

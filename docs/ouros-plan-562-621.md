@@ -197,9 +197,23 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 19 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 20 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **574 (2026-12-27): done; QEMU verified locally, CI pending.** Processes
+  gain a process group and session (0 meaning the VT's session), set with
+  new `UOS_SYS_TERMINAL` operations behind `setsid`, `setpgid`, `getpgid`,
+  `getsid`, `tcsetpgrp` and `tcgetpgrp`, plus `UOS_TERMINAL_JOB_INFO`.
+  The shell gives each job its own group and the foreground job the
+  terminal; a background reader gets SIGTTIN (29), which stops its group
+  and restarts the read on continue, returns `EINTR` to a handler, or
+  `EIO` when ignored. `ps -j` and `top` show groups, sessions, limits and
+  CPU times; new error `UOS_EIO` appended to the ABI table. `jobchk` (app
+  180); `test-jobctl-qemu.py`: 14 cases, a stopped background reader,
+  `jobs`, `ps -j`, `fg` with typed input, `top`. Open: SIGTTOU is not
+  raised; `kill` cannot address a group; IDs are global PIDs even inside
+  PID namespaces; the non-CI ShellJobs mode still expects a message the
+  shell dropped in 8603feb.
 - **578 (2026-12-27): done; QEMU verified locally, CI pending.** Shared
   memory objects behind numbered descriptors (`UOS_NFD_SHM_OPEN`,
   `SHM_UNLINK`, `MEMFD`, `SHM_TRUNCATE`; libc `shm_open`, `shm_unlink`,

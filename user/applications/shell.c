@@ -465,6 +465,16 @@ usage:
     print("Usage: sched [PID [low|normal|high]]\n");
     return 2;
 }
+/* Task 574: with a controlling terminal, every job leads its own process
+ * group, and the terminal belongs to the foreground job's group while it
+ * runs; a background job that reads the terminal stops with SIGTTIN. */
+static bool job_control;
+static unsigned job_flags(bool background)
+{ return job_control ? UOS_SPAWN_PGROUP | (background ? 0 : UOS_SPAWN_FOREGROUND) : 0; }
+static void terminal_back(void)
+{
+    if (job_control) { (void)uos_tcsetpgrp((uint64_t)uos_getpgid(0)); }
+}
 static int64_t collect_job(uint64_t *pid)
 {
     int64_t result = uos_wait(*pid);
@@ -553,16 +563,19 @@ static void job_command(unsigned kind, uint64_t jobs[JOB_LIMIT], const char *sel
         print("shell: job error\n");
         return;
     }
+    if (kind == CMD_FG && job_control) { (void)uos_tcsetpgrp(*pid); }
     if (kind == CMD_FG || kind == CMD_BG) {
         struct uos_child_info info;
         if (uos_child_poll(*pid, &info) || (info.state == UOS_PROCESS_STOPPED && uos_signal_send(*pid, UOS_SIGCONT))) {
             *status = 1;
             print("shell: cannot resume job\n");
+            terminal_back();
             return;
         }
         if (kind == CMD_BG) { return; }
     }
     int64_t result = collect_job(pid);
+    terminal_back();
     if (result == UOS_ESTOPPED) {
         print("job pid=");
         number(*pid);
@@ -1585,7 +1598,7 @@ static bool execute_line(struct shell_state *state, char *line)
             } else {
                 if (kind == CMD_RUN && first == 1) { launch_flags = terminal_tool(child.bytes); }
                 if (command_mode()) { launch_flags = UOS_SPAWN_INHERIT_STREAMS; }
-                int64_t pid = uos_spawn_ex(&child, seconds, redirected ? &io : 0, launch_flags);
+                int64_t pid = uos_spawn_ex(&child, seconds, redirected ? &io : 0, launch_flags | job_flags(background));
                 if (background && pid >= 0) {
                     state->jobs[slot] = (uint64_t)pid;
                     print("job pid=");
@@ -1594,6 +1607,7 @@ static bool execute_line(struct shell_state *state, char *line)
                     continue;
                 }
                 code = foreground_wait(pid, state->jobs);
+                terminal_back();
             }
             job_result(code, piping, &state->status);
         } else if ((kind == CMD_CP) && args.count == 3) {
@@ -1731,8 +1745,10 @@ static bool execute_line(struct shell_state *state, char *line)
                 continue;
             }
             unsigned flags = command_mode() ? UOS_SPAWN_INHERIT_STREAMS : terminal_tool(args.bytes);
-            int64_t pid = uos_spawn_ex(&args, 10, 0, flags);
-            job_result(foreground_wait(pid, state->jobs), 0, &state->status);
+            int64_t pid = uos_spawn_ex(&args, 10, 0, flags | job_flags(false));
+            int64_t code = foreground_wait(pid, state->jobs);
+            terminal_back();
+            job_result(code, 0, &state->status);
         }
         if (result) {
             state->status = 1;
@@ -1854,6 +1870,9 @@ int app_main(void)
 #else
     print("OurOS EL0 shell. Type help; exit returns to monitor.\n");
 #endif
+    /* Task 574: take the terminal for this shell's group; job control is on
+     * when that works, which needs a controlling terminal. */
+    job_control = !uos_tcsetpgrp((uint64_t)uos_getpgid(0));
     /* Leave the fixed user stack available for nested source/launch frames. */
     int64_t page = uos_alloc_pages(1);
     if (page > 0) { state.history.lines = (void *)(uintptr_t)page; }

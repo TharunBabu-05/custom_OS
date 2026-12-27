@@ -1,3 +1,4 @@
+#include "libc.h"
 /* Process viewer and bounded ownership/lifecycle acceptance tool. */
 #include "text_io.h"
 static int same(const char *a, const char *b)
@@ -389,12 +390,51 @@ static int demo(void)
         }
     }
 }
+/* Task 574: groups, sessions, limits and CPU times. Flags: s session leader,
+ * g group leader, t controlling terminal, + foreground group. Limits of 0
+ * are unlimited and print as "-". */
+static void limit(uint64_t value)
+{
+    if (value) {
+        printf(" %llu", (unsigned long long)value);
+    } else {
+        uos_puts(" -");
+    }
+}
+static int job_view(void)
+{
+    static struct uos_process_page page;
+    uint64_t cursor = 0;
+    uos_puts("PID PPID PGID SID VT FLAGS USER_MS SYS_MS NOFILE AS CPU NPROC STACK PROGRAM\n");
+    do {
+        if (uos_processes_page(&page, cursor) || page.count > UOS_PROCESS_PAGE_MAX) { return 1; }
+        for (unsigned i = 0; i < page.count; ++i) {
+            const struct uos_process_entry *e = &page.entries[i].process;
+            struct uos_job_info j;
+            if (uos_job_info(e->pid, &j)) { continue; } /* gone since the snapshot */
+            char flags[5] = "----";
+            if (j.flags & UOS_JOB_SESSION_LEADER) { flags[0] = 's'; }
+            if (j.flags & UOS_JOB_GROUP_LEADER) { flags[1] = 'g'; }
+            if (j.flags & UOS_JOB_TERMINAL) { flags[2] = 't'; }
+            if (j.flags & UOS_JOB_FOREGROUND) { flags[3] = '+'; }
+            printf(
+                "%llu %llu %llu %llu %u %s %llu %llu", (unsigned long long)e->pid, (unsigned long long)e->parent_pid,
+                (unsigned long long)j.pgid, (unsigned long long)j.sid, j.vt, flags,
+                (unsigned long long)(j.user_us / 1000), (unsigned long long)(j.system_us / 1000));
+            for (unsigned r = 0; r < UOS_RLIMIT_COUNT; ++r) { limit(j.limits[r]); }
+            printf(" %s\n", e->path);
+        }
+        cursor = page.next_cursor;
+    } while (cursor);
+    return 0;
+}
 int app_main(void)
 {
     if (uos_argc() == 1) { return show(false); }
     char mode[24];
     if (uos_arg(1, mode, sizeof(mode)) < 0) { return 2; }
     if (same(mode, "-l")) { return show(true); }
+    if (same(mode, "-j")) { return job_view(); }
     if (same(mode, "check")) { return checks(); }
     if (same(mode, "demo")) { return demo(); }
     if (same(mode, "terminal")) { return terminal_check(); }
@@ -412,6 +452,6 @@ int app_main(void)
         same(mode, "exec") || same(mode, "after")) {
         return worker(mode);
     }
-    uos_puts("Usage: ps [-l|check|demo]\n");
+    uos_puts("Usage: ps [-l|-j|check|demo]\n");
     return 2;
 }

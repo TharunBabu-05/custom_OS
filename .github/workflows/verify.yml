@@ -603,6 +603,9 @@ jobs:
           # Shared memory, robust mutexes and a 1 GiB ring (task 578).
           python scripts/test-shm-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Sessions, process groups and SIGTTIN (task 574).
+          python scripts/test-jobctl-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # POSIX thread conformance and stress on four CPUs (task 575).
           python scripts/test-pthchk-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
