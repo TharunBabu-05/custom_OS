@@ -1298,6 +1298,22 @@ static bool dispatch_user_exception(struct exception_frame *f, unsigned events, 
             return true;
         }
     }
+    /* Two threads of one process can fault on the same page in one multicore
+     * round. The broker maps the page, or breaks its copy-on-write, for the
+     * first, and the second then finds a mapping that allows its access:
+     * retry. Translation faults are never cached, so that retry walks the
+     * tables again; a write permission fault first drops the ASID's TLB
+     * entries, in case this CPU still holds the read-only one. */
+    if ((data_abort || code_abort) && translation_fault && user_mmu_lookup(&space->tables, page, &existing) &&
+        (code_abort ? existing.kind == USER_PAGE_RX
+                    : !fault.write || existing.kind == USER_PAGE_RW || existing.kind == USER_PAGE_COW)) {
+        return true;
+    }
+    if (data_abort && store && fault.kind == ARCH_FAULT_PERMISSION && fault.level == 3 &&
+        user_mmu_lookup(&space->tables, page, &existing) && existing.kind == USER_PAGE_RW) {
+        if (space->asid) { mmu_invalidate_asid(space->asid); }
+        return true;
+    }
     /* A SIGSEGV handler gets the fault before the process is stopped. */
     if ((data_abort || code_abort) && fault.address_valid && proc_fault_signal(p, f, fault.address)) { return true; }
     p->has_exception = true;
