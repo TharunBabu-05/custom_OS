@@ -242,8 +242,34 @@ enum {
     /* Per-process resource limits and CPU times (task 551). */
     UOS_CGROUP_RLIMIT_GET = 8,
     UOS_CGROUP_RLIMIT_SET = 9,
-    UOS_CGROUP_TIMES = 10
+    UOS_CGROUP_TIMES = 10,
+    /* Task 583: one control of the caller's group (struct uos_cgroup_control). */
+    UOS_CGROUP_SET = 11,
+    UOS_CGROUP_GET = 12
 };
+/* Weights run 1..10000 (default 100). memory.high (pages, 0 none) makes
+ * faults above it reclaim within the group when swap is on; memory.max
+ * (pages) refuses with ENOMEM; pids.max (0 none) refuses fork, spawn and
+ * thread creation with EAGAIN. Only EUID 0 raises a limit or a weight.
+ * The *_CURRENT, *_EVENTS and *_REFUSALS controls are read-only. */
+enum {
+    UOS_CG_CPU_WEIGHT = 1,
+    UOS_CG_MEMORY_MAX,
+    UOS_CG_MEMORY_HIGH,
+    UOS_CG_PIDS_MAX,
+    UOS_CG_IO_WEIGHT,
+    UOS_CG_PIDS_CURRENT,
+    UOS_CG_MEMORY_CURRENT,
+    UOS_CG_MEMORY_HIGH_EVENTS,
+    UOS_CG_PIDS_REFUSALS,
+    UOS_CG_IO_COMPLETED,
+    UOS_CG_CONTROLS
+};
+struct uos_cgroup_control {
+    uint32_t control, reserved;
+    uint64_t value;
+};
+_Static_assert(sizeof(struct uos_cgroup_control) == 16, "cgroup control ABI size");
 enum {
     UOS_PRESSURE_WATERMARK = 1,
     UOS_PRESSURE_LOCAL,

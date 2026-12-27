@@ -256,6 +256,7 @@ int64_t proc_fork_process(struct process *p, const struct exception_frame *f, un
     /* Free task slots (proclimits) and RLIMIT_NPROC bound the children; the
      * shell's job table (UOS_JOB_MAX) does not limit fork. */
     if (slot == NO_TASK || proc_pid_sequence >= (1ULL << 60) - 1) { return UOS_ENOSPC; }
+    if (!proc_group_admit(p)) { return UOS_EAGAIN; } /* pids.max (task 583) */
     struct process *child = proc_allocate_task(slot);
     if (!child) { return UOS_ENOMEM; }
     child->owner = (1ULL << 63) | ++proc_pid_sequence;
@@ -435,6 +436,7 @@ int64_t proc_thread_create(struct process *p, const struct exception_frame *f)
     if (slot == NO_TASK || proc_thread_count(p) >= UOS_THREADS_MAX || proc_pid_sequence >= (1ULL << 60) - 1) {
         return UOS_ENOSPC;
     }
+    if (!proc_group_admit(p)) { return UOS_EAGAIN; } /* pids.max (task 583) */
     struct process *thread = proc_allocate_task(slot);
     if (!thread) { return UOS_ENOMEM; }
     proc_inherit_group(thread, p);

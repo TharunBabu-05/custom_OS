@@ -17,7 +17,7 @@ struct run_queue proc_runnable;
 
 enum { WRITEBACK_LIMIT = 16 };
 static struct uos_cgroup_writeback_info ungrouped_writeback;
-static uint64_t writeback_ticket, writeback_turn, ungrouped_turn;
+static uint64_t writeback_ticket, writeback_turn, ungrouped_turn, ungrouped_active;
 static unsigned writeback_depth;
 
 static struct uos_cgroup_writeback_info *writeback_info(const struct process *p)
@@ -25,6 +25,11 @@ static struct uos_cgroup_writeback_info *writeback_info(const struct process *p)
 
 static uint64_t *writeback_last_turn(const struct process *p)
 { return p->group ? &p->group->writeback_turn : &ungrouped_turn; }
+/* When the group last queued or completed a writeback (task 583). */
+static uint64_t *writeback_active(const struct process *p)
+{ return p->group ? &p->group->io_active : &ungrouped_active; }
+static unsigned writeback_weight(const struct process *p)
+{ return p->group && p->group->io_weight ? p->group->io_weight : 100; }
 
 void proc_group_writeback_info(const struct resource_group *group, struct uos_cgroup_writeback_info *info)
 {
@@ -37,13 +42,16 @@ int64_t proc_queue_writeback(struct process *p, uint64_t owner, uint64_t handle)
 {
     if (writeback_depth == WRITEBACK_LIMIT) { return UOS_EAGAIN; }
     struct uos_cgroup_writeback_info *info = writeback_info(p);
-    if (!info->queued) { *writeback_last_turn(p) = writeback_turn; }
+    /* A group that starts queueing joins at the current virtual time: idle
+     * groups bank no credit (task 583 io.weight). */
+    if (!info->queued && *writeback_last_turn(p) < writeback_turn) { *writeback_last_turn(p) = writeback_turn; }
     ++info->queued;
     ++writeback_depth;
     if (info->peak < info->queued) { info->peak = info->queued; }
     p->writeback_owner = owner;
     p->writeback_handle = handle;
     p->writeback_queued = timer_ticks();
+    *writeback_active(p) = p->writeback_queued;
     p->writeback_ticket = ++writeback_ticket;
     proc_set_status(p, WRITEBACK_WAIT);
     return 0;
@@ -72,7 +80,21 @@ static void service_writeback(unsigned first, unsigned slots)
         }
     }
     if (!next) { return; }
-    *writeback_last_turn(next) = ++writeback_turn;
+    /* io.weight (task 583): a completion costs 10000 / io.weight of virtual
+     * time. Each writer usually has one request out, so a group ahead in
+     * virtual time also waits while another group that wrote in the last
+     * 50 ms is behind it: weight 400 then completes four times as often as
+     * weight 100. An idle group stops counting after 50 ms. */
+    uint64_t now = timer_ticks(), window = timer_frequency() / 20 + 1, mine = *writeback_last_turn(next);
+    for (unsigned i = 0; i < proc_scheduled_slots(); ++i) {
+        struct process *p = proc_task_at(proc_scheduled_slot(i));
+        if (!p || !proc_live(p) || p->group == next->group || now - *writeback_active(p) > window) { continue; }
+        if (*writeback_last_turn(p) + 10000 / writeback_weight(p) <= mine) { return; }
+    }
+    writeback_turn = mine;
+    *writeback_last_turn(next) += 10000 / writeback_weight(next);
+    *writeback_active(next) = now;
+    if (next->group) { ++next->group->io_completed; }
     uint64_t start = timer_ticks(), hz = timer_frequency();
     unsigned uid, gid;
     fs_get_identity(&uid, &gid);
@@ -117,7 +139,12 @@ unsigned proc_effective_rt(const struct process *p)
 
 void proc_fair_charge(struct process *p, uint64_t elapsed)
 {
-    unsigned weight = p->quantum_ticks ? p->quantum_ticks : UOS_SCHED_NORMAL;
+    uint64_t weight = p->quantum_ticks ? p->quantum_ticks : UOS_SCHED_NORMAL;
+    /* cpu.weight (task 583) scales the share at every level of the group tree. */
+    for (const struct resource_group *g = p->group; g; g = g->parent) {
+        weight = weight * (g->cpu_weight ? g->cpu_weight : 100) / 100;
+    }
+    if (!weight) { weight = 1; }
     if (proc_fair_clock < p->vruntime) { proc_fair_clock = p->vruntime; }
     p->vruntime += elapsed * UOS_SCHED_NORMAL / weight;
 }
@@ -173,6 +200,26 @@ void proc_inherit_group(struct process *child, const struct process *parent)
 {
     child->group = parent->group;
     if (child->group) { ++child->group->refs; }
+    for (struct resource_group *g = child->group; g; g = g->parent) { ++g->pids; }
+}
+
+bool proc_group_admit(const struct process *parent)
+{
+    for (struct resource_group *g = parent->group; g; g = g->parent) {
+        if (g->pids_max && g->pids >= g->pids_max) {
+            for (struct resource_group *h = parent->group; h; h = h->parent) { ++h->pids_refused; }
+            return false;
+        }
+    }
+    return true;
+}
+
+void proc_group_leave(struct resource_group *group)
+{
+    for (struct resource_group *g = group; g; g = g->parent) {
+        if (g->pids) { --g->pids; }
+    }
+    proc_drop_group(group);
 }
 
 void proc_drop_group(struct resource_group *group)

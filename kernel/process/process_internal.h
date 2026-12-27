@@ -230,7 +230,15 @@ struct resource_group {
     uint64_t period, quota, start, used, reserved, proc_total, throttled, reclaimed;
     unsigned refs, depth;
     bool exhausted;
+    /* Task 583: weights (1..10000), memory.high in pages, and live
+     * processes in this group and its children against pids.max. */
+    unsigned cpu_weight, io_weight, memory_high, pids, pids_max;
+    uint64_t high_events, pids_refused, io_completed, io_active;
 };
+/* Room for one more process in parent's groups; counts the refusal if not. */
+bool proc_group_admit(const struct process *parent);
+/* A process leaves its groups: they stop counting it, then lose its reference. */
+void proc_group_leave(struct resource_group *group);
 
 struct pending_io_ring {
     struct uos_ioring ring;

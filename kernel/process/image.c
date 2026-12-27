@@ -615,6 +615,7 @@ int64_t proc_spawn(struct process *p, const struct exception_frame *f)
         if (result) { return result; }
     }
     unsigned flags = KFILE_WRITE | KFILE_CREATE | (append ? KFILE_APPEND : KFILE_EXCL);
+    if (!proc_group_admit(p)) { return UOS_EAGAIN; } /* pids.max (task 583) */
     struct process *child = proc_allocate_task(slot);
     if (!child) { return UOS_ENOMEM; }
     child->namespaces = p->namespaces;
@@ -705,6 +706,10 @@ int64_t proc_pipeline_start(struct process *p, struct exception_frame *f)
     unsigned prepared = 0;
     int64_t error = UOS_ERROR;
     for (unsigned i = 0; i < count; ++i) {
+        if (!proc_group_admit(p)) {
+            error = UOS_EAGAIN;
+            goto fail;
+        }
         struct process *stage = proc_allocate_task(slots[i]);
         if (!stage) {
             error = UOS_ENOMEM;

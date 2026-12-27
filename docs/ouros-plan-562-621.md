@@ -197,9 +197,21 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 16 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 17 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **583 (2026-12-27): done; QEMU verified locally, CI pending.** Groups
+  gain `cpu.weight`, `memory.high`, `pids.max` and `io.weight` beside the
+  existing `memory.max` and CPU quota, read and set through
+  `UOS_CGROUP_SET`/`GET` and run by `cgctl` (app 176).
+  `test-cgroup-qemu.py`: pids.max 4 let 2 of 8 forks through (EAGAIN for
+  6), memory.max 400 pages stopped a process at 1280 KiB, memory.high 200
+  counted 32 events while the allocation completed, invalid controls were
+  refused, cpu.weight 300:100 gave 2.36x the CPU on one CPU, io.weight
+  400:100 gave 2.13x the fsyncs, and GOVCHK's group cases still pass.
+  Open: weights are relative, not exact (fair-class catch-up and
+  one-request writers); memory.high reclaims only with swap on; io.weight
+  orders fsync writeback, not the block queue.
 - **575 (2026-12-27): done; QEMU verified locally, CI pending.** The
   POSIX thread runtime gains attributes, error-checking and recursive
   mutexes, timed condition waits on either clock, read-write try locks,

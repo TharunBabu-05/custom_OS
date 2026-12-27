@@ -22,6 +22,35 @@ unused time at the end of the round. An exhausted group becomes eligible when
 its next period provides enough budget. Time spent beyond a late timer deadline
 is charged against subsequent periods.
 
+### Controls and cgctl
+
+`UOS_CGROUP_SET` and `UOS_CGROUP_GET` read or change one control of the
+caller's own group (`struct uos_cgroup_control`):
+
+| Control | Effect |
+| --- | --- |
+| `cpu.weight` (1–10000, default 100) | scales the fair-class share at every level of the tree |
+| `memory.max` (pages) | a process touching past it is stopped (exit 125, out of memory); lowering it below current use is `EBUSY` |
+| `memory.high` (pages, 0 none) | each fault above it reclaims a page within the group when swap is on, and counts an event |
+| `pids.max` (0 none) | fork, spawn, pipeline stages and thread creation past it return `EAGAIN` |
+| `io.weight` (1–10000, default 100) | weighted fair queueing of writeback (fsync); a group ahead in virtual time waits while another group that wrote in the last 50 ms is behind |
+
+`pids.current`, `memory.current`, the `memory.high` event count, pid
+refusals and completed writebacks are read-only. Only EUID 0 raises a
+limit or a weight. Weights are relative, not exact: on one CPU, weights
+300 and 100 gave 2.36× the CPU time (the fair class lets a waking task
+start at most two quanta behind), and io.weight 400 and 100 gave 2.13×
+the fsyncs, because each writer has only one request outstanding.
+
+```text
+cgctl [cpu.weight=N] [memory.max=PAGES] [memory.high=PAGES] [pids.max=N] [io.weight=N] [--] PROGRAM [ARGS...]
+cgctl pids.max=4 /boot/CGCTL.ELF hold 8      # 2 started, 6 refused
+```
+
+`cgctl` creates a group for itself, applies the controls, runs the program
+as its child and prints the group's counters; `burn`, `hold`, `alloc` and
+`sync` are workloads for `scripts/test-cgroup-qemu.py`.
+
 ## Syscall filters
 
 `uos_filter_restrict` extends `UOS_SYS_POLICY_RESTRICT` with one rule per syscall.

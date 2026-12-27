@@ -594,6 +594,9 @@ jobs:
           # Local time across DST changes (task 591).
           python scripts/test-date-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Resource group controls through cgctl (task 583).
+          python scripts/test-cgroup-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # POSIX thread conformance and stress on four CPUs (task 575).
           python scripts/test-pthchk-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

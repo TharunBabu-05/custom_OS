@@ -192,10 +192,52 @@ static int64_t limit_call(struct process *p, uint64_t action, uint64_t address, 
     return 0;
 }
 
+/* Task 583: read or change one control of the caller's own group. */
+static int64_t group_control(struct process *p, struct resource_group *g, bool set, uint64_t address, uint64_t bytes)
+{
+    struct uos_cgroup_control c;
+    if (!g) { return UOS_ENOENT; }
+    if (bytes != sizeof(c)) { return UOS_ERROR; }
+    if (!proc_user_range(p, address, sizeof(c), set ? false : true)) { return UOS_EFAULT; }
+    proc_user_copy(p, address, &c, sizeof(c), false);
+    if (c.reserved || !c.control || c.control >= UOS_CG_CONTROLS) { return UOS_ERROR; }
+    unsigned *field = c.control == UOS_CG_CPU_WEIGHT ? &g->cpu_weight
+        : c.control == UOS_CG_MEMORY_MAX             ? &g->memory.limit
+        : c.control == UOS_CG_MEMORY_HIGH            ? &g->memory_high
+        : c.control == UOS_CG_PIDS_MAX               ? &g->pids_max
+        : c.control == UOS_CG_IO_WEIGHT              ? &g->io_weight
+                                                     : NULL;
+    if (!set) {
+        c.value = field                              ? *field
+            : c.control == UOS_CG_PIDS_CURRENT       ? g->pids
+            : c.control == UOS_CG_MEMORY_CURRENT     ? g->memory.used
+            : c.control == UOS_CG_MEMORY_HIGH_EVENTS ? g->high_events
+            : c.control == UOS_CG_PIDS_REFUSALS      ? g->pids_refused
+                                                     : g->io_completed;
+        if (!proc_user_range(p, address, sizeof(c), true)) { return UOS_EFAULT; }
+        proc_user_copy(p, address, &c, sizeof(c), true);
+        return 0;
+    }
+    if (!field) { return UOS_EACCES; }
+    bool weight = c.control == UOS_CG_CPU_WEIGHT || c.control == UOS_CG_IO_WEIGHT;
+    if (weight ? !c.value || c.value > 10000 : c.value > UINT32_MAX) { return UOS_ERROR; }
+    if (c.control == UOS_CG_MEMORY_MAX && (!c.value || c.value < g->memory.used)) { return UOS_EBUSY; }
+    /* Raising needs EUID 0; zero means none for memory.high and pids.max. */
+    bool raises =
+        weight || c.control == UOS_CG_MEMORY_MAX ? c.value > *field : !c.value || (*field && c.value > *field);
+    if (raises && p->uid) { return UOS_EACCES; }
+    *field = (unsigned)c.value;
+    if (c.control == UOS_CG_MEMORY_MAX) { g->limits.pages = (uint32_t)c.value; }
+    return 0;
+}
+
 static int64_t group_call(struct process *p, uint64_t action, uint64_t address, uint64_t bytes)
 {
     if (action >= UOS_CGROUP_RLIMIT_GET && action <= UOS_CGROUP_TIMES) { return limit_call(p, action, address, bytes); }
     struct resource_group *group = p->group;
+    if (action == UOS_CGROUP_SET || action == UOS_CGROUP_GET) {
+        return group_control(p, group, action == UOS_CGROUP_SET, address, bytes);
+    }
     if (action == UOS_CGROUP_PRESSURE_INFO || action == UOS_CGROUP_WRITEBACK_INFO) {
         if (!group) { return UOS_ENOENT; }
         struct uos_cgroup_writeback_info writeback;
@@ -273,7 +315,10 @@ static int64_t group_call(struct process *p, uint64_t action, uint64_t address, 
         .quota = quota,
         .start = timer_ticks(),
         .refs = 1,
-        .depth = group ? group->depth + 1 : 1};
+        .depth = group ? group->depth + 1 : 1,
+        .cpu_weight = 100,
+        .io_weight = 100,
+        .pids = 1};
     p->group = child;
     return 0;
 }

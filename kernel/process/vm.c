@@ -261,6 +261,19 @@ enum user_vm_fault_result proc_general_fault_whole(struct process *p, uint64_t v
 enum user_vm_fault_result proc_general_fault(struct process *p, uint64_t va, bool write, bool reclaim)
 {
     struct process *space = proc_address_space(p);
+    /* memory.high (task 583): above it, a fault first reclaims a page
+     * within the group (with swap on), and the event is counted. THP faults
+     * fill 2 MiB blocks, so this does not wait for a new 4 KiB page. */
+    if (reclaim && space->group) {
+        for (struct resource_group *g = space->group; g; g = g->parent) {
+            if (g->memory_high && g->memory.used >= g->memory_high) {
+                ++g->high_events;
+                group_pressure(g, UOS_PRESSURE_LOCAL, 0);
+                if (page_swap_available()) { (void)reclaim_page(space, va, false); }
+                break;
+            }
+        }
+    }
     if (reclaim && page_swap_available() && user_vm_new_anon_page(&space->vm, va, write)) {
         uint64_t free = pages_stats().free_pages;
         if (free < proc_vm_low) {
