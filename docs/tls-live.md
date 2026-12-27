@@ -24,10 +24,12 @@ printed. The TLS client erases its ephemeral scalars and traffic keys.
 
 The client offers P-256 and X25519 key shares with
 `TLS_AES_128_GCM_SHA256` and `TLS_AES_256_GCM_SHA384`. CA mode accepts ordered
-P-256 and RSA chains anchored in an explicitly provided DER certificate.
-RSA support covers 2,048–4,096-bit, byte-aligned RSA keys, SHA-256 with
-PKCS#1 v1.5 for certificate signatures, and RSA-PSS SHA-256 for TLS
-CertificateVerify. Pinned mode uses a single self-signed P-256 leaf and
+chains anchored in an explicitly provided DER certificate, with P-256,
+P-384, RSA (2,048–4,096-bit, byte-aligned) and Ed25519 keys. Certificate
+signatures may be ECDSA with SHA-256, SHA-384 or SHA-512, RSA PKCS#1 v1.5 or
+RSASSA-PSS with those hashes, or Ed25519. TLS CertificateVerify accepts
+`ecdsa_secp256r1_sha256`, `ecdsa_secp384r1_sha384`, `rsa_pss_rsae_sha256`,
+`_sha384`, `_sha512` and `ed25519`. Pinned mode uses a single self-signed P-256 leaf and
 asks the kernel to verify the enrolled fingerprint and the UTC interval.
 Both modes require usable time. The existing OurOS server profile uses
 P-256, ECDSA and AES-128-GCM.
@@ -37,8 +39,44 @@ P-256, ECDSA and AES-128-GCM.
 [X.509](https://www.rfc-editor.org/rfc/rfc5280.html)
 
 Certificates have bounded DER size, a bounded ordered chain, exact DNS SAN
-matching, and a 4,096-byte handshake buffer. General public-Web PKIX
-coverage and public root distribution remain open.
+matching, and a 4,096-byte handshake buffer.
+
+### Path validation, revocation and client certificates
+
+Path validation follows RFC 5280. A CA needs `cA` and, when it has key
+usage, `keyCertSign`. The path length is enforced. An EKU on a CA limits
+what it may issue for. A leaf with key usage needs `digitalSignature`. A
+leaf with an EKU needs `serverAuth` (or `clientAuth` for client
+certificates) or `anyExtendedKeyUsage`. Unknown non-critical extensions,
+such as AIA, CRL distribution points, policies and SCTs, are ignored.
+Unknown critical extensions are refused. dNSName name constraints apply to
+every DNS name of the leaf. A wildcard that could stand for an excluded
+name is refused. Other name forms are not checked, because only DNS names
+are authenticated. Failures are reported as expired, constraint, revoked,
+name or signature.
+
+Revocation uses CRLs supplied locally; nothing is fetched. A CRL counts when
+its issuer signed it (with `cRLSign` when it has key usage). Once a CRL for
+an issuer is supplied, it must be current, and a listed serial is refused.
+Set `export HTTPGET_CRL=/boot/CA.CRL` before `httpget`.
+
+Mutual TLS works both ways. With `export HTTPGET_IDENTITY=/boot/ID.BIN`
+(certificate DER, then the 32-byte P-256 key, the uhttpd identity format),
+`httpget` answers a CertificateRequest with an ECDSA P-256 CertificateVerify.
+Without it, `httpget` sends an empty certificate. With
+`export UHTTPD_CLIENTS=/boot/CA.DER`, `uhttpd https` requires a client
+certificate that chains to that CA, checked against UTC at each connection.
+
+Open:
+- OCSP, and fetching CRLs;
+- policy processing;
+- non-DNS name constraints;
+- trust stores beyond four anchors, so no public root bundle ships;
+- server identities other than P-256.
+
+[Path cases](../scripts/x509-path-cases.py) ·
+[Client certificate cases](../scripts/tls-client-cert-cases.py) ·
+[QEMU acceptance](../scripts/test-pkix-qemu.py)
 
 ### Persistent trust and HTTP
 
@@ -77,7 +115,13 @@ and compares the negotiated cipher, group, and signature scheme. It checks
 reference vectors, both sides of the original profile, RSA and ECDSA
 certificate chains, unsupported negotiation, invalid CA and hostname
 inputs, future, expired and unset UTC, and record authentication failure.
-The `-Qemu` switch also runs AArch64 `HTTPGET.ELF` against three forced
+The suite also runs client certificates in both directions against Python's
+OpenSSL. `scripts/test-x509-path.ps1` checks 26 path verdicts over a
+throwaway PKI. `python scripts/test-pkix-qemu.py` runs `HTTPGET.ELF` and
+`UHTTPD.ELF` in QEMU against Python TLS peers with real OpenSSL chains. It
+accepts four CertificateVerify schemes and refuses revoked, misissued,
+wrong-host and expired chains. It also checks client certificates both
+ways. The `-Qemu` switch also runs AArch64 `HTTPGET.ELF` against three forced
 reference-peer profiles. The RV64 network suite checks HTTPS and hostname
 rejection with the same TLS client source.
 [Host and QEMU driver](../scripts/test-tls13-stream.ps1) ·

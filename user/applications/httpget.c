@@ -11,11 +11,20 @@ static unsigned char anchors[TLS13_BUNDLE_MAX], record[TLS13_LARGE_RECORD_BYTES]
 static unsigned char crl_bytes[2 * PINNED_CERT_MAX];
 static struct tls13_certificate crl;
 static struct tls_net_server client_identity;
+/* An environment value: true with value set, true and empty when unset,
+ * false when it cannot be read (fail closed). */
+static bool option(const char *name, char value[APP_ENV_VALUE_BYTES])
+{
+    int64_t n = uos_getenv(name, value, APP_ENV_VALUE_BYTES);
+    if (n == UOS_ENOENT) { value[0] = 0; }
+    return n > 0 || n == UOS_ENOENT;
+}
 static bool tls_options(struct tls13_roots *roots)
 {
-    char path[256];
+    char path[APP_ENV_VALUE_BYTES];
     size_t bytes;
-    if (uos_getenv("HTTPGET_CRL", path, sizeof(path)) > 0 && path[0]) {
+    if (!option("HTTPGET_CRL", path)) { return false; }
+    if (path[0]) {
         if (!tls_file(path, crl_bytes, sizeof(crl_bytes), &bytes)) {
             uos_puts("httpget: cannot read HTTPGET_CRL.\n");
             return false;
@@ -24,7 +33,8 @@ static bool tls_options(struct tls13_roots *roots)
         roots->crls = &crl;
         roots->crl_count = 1;
     }
-    if (uos_getenv("HTTPGET_IDENTITY", path, sizeof(path)) > 0 && path[0]) {
+    if (!option("HTTPGET_IDENTITY", path)) { return false; }
+    if (path[0]) {
         if (!tls_net_identity_bundle(&client_identity, path)) {
             uos_puts("httpget: cannot read HTTPGET_IDENTITY.\n");
             return false;
@@ -33,6 +43,7 @@ static bool tls_options(struct tls13_roots *roots)
     }
     return true;
 }
+
 static struct tls13_session session;
 enum { DOWNLOAD_LIMIT = 256 * 1024 };
 static unsigned char download_bytes[DOWNLOAD_LIMIT];

@@ -784,6 +784,9 @@ jobs:
           # Remote attestation over HTTPS and five tampering cases (task 595).
           python scripts/test-attest-qemu.py --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # PKIX chains, CRLs, misissuance and client certificates (task 590).
+          python scripts/test-pkix-qemu.py --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $tlsOutput = @(& scripts/test-tls13-stream.ps1 -HostCompiler $env:OUROS_HOST_CC -Qemu -KeepFixture)
           $tlsOutput | Write-Output
           $tlsFixture = ($tlsOutput | Where-Object { $_ -like 'FIXTURE: *' } | Select-Object -Last 1) -replace '^FIXTURE: ', ''

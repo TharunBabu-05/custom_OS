@@ -362,9 +362,14 @@ int app_main(void)
             uos_puts("uhttpd: invalid TLS identity or key within document root\n");
             return 1;
         }
-        char ca_path[DEV_PATH];
+        char ca_path[APP_ENV_VALUE_BYTES];
         size_t ca_bytes;
-        if (uos_getenv("UHTTPD_CLIENTS", ca_path, sizeof(ca_path)) > 0 && ca_path[0]) {
+        int64_t found = uos_getenv("UHTTPD_CLIENTS", ca_path, sizeof(ca_path));
+        if (found < 0 && found != UOS_ENOENT) {
+            uos_puts("uhttpd: cannot read UHTTPD_CLIENTS\n");
+            return 1;
+        }
+        if (found > 0 && ca_path[0]) {
             if (!tls_file(ca_path, client_ca, sizeof(client_ca), &ca_bytes)) {
                 uos_puts("uhttpd: cannot read UHTTPD_CLIENTS\n");
                 return 1;

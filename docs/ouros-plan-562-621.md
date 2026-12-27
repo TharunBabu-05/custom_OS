@@ -197,8 +197,24 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 30 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 31 of 60. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **590 (2026-12-28): done except a public root bundle; QEMU verified
+  locally, CI pending.** `lib/sigverify.c` adds ECDSA P-384, Ed25519 and RSA
+  PKCS#1/PSS with SHA-384 and SHA-512. `x509_verify_path` does RFC 5280
+  validation (CA flags, path length, key usage, purpose, unknown critical
+  extensions, dNSName name constraints) and checks locally supplied CRLs.
+  TLS 1.3 gains client certificates in both directions (`HTTPGET_CRL`,
+  `HTTPGET_IDENTITY`, `UHTTPD_CLIENTS`). Tests: `test-x509-path.ps1` (host
+  suite, 26 verdicts); client certificates against Python's OpenSSL in
+  `test-tls13-stream.ps1`; an appended x509 fuzz target; and
+  `test-pkix-qemu.py` (CI network group). In QEMU, httpget accepts a real
+  OpenSSL chain for four CertificateVerify schemes, and refuses revoked,
+  misissued, wrong-host and expired chains. Client certificates are
+  checked both ways. Open: the trust store holds four anchors, so no public
+  root bundle ships; OCSP and CRL fetching; policy processing; non-DNS name
+  constraints; server identities other than P-256.
 
 - **595 (2026-12-27): done; QEMU verified locally, CI pending.**
   `attest provision` creates a P-256 device key under `/data/.attest` and
@@ -212,7 +228,9 @@ what is still open.
   arguments, a changed kernel and a re-provisioned key. Open: no hardware
   root of trust; the key file is readable by local programs on volumes
   without file modes (OurFS v5); documents are refused once the boot
-  events leave the 64-event log; not run on a Pi.
+  events leave the 64-event log; the DTB digest is not compared because
+  firmware writes a fresh rng-seed into it (measuring it without that
+  property would close this); not run on a Pi.
 
 - **605 (2026-12-27): done; QEMU verified locally, CI pending.**
   `user/runtime/dwarf.c` reads DWARF 2-5 line tables, `.debug_frame` CFI and
