@@ -16,6 +16,13 @@ try {
     if ($LASTEXITCODE) { throw 'ChaCha20-Poly1305 vector failed to compile' }
     & ./build/net-protocols/chacha.exe
     if ($LASTEXITCODE) { throw 'ChaCha20-Poly1305 vector failed' }
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Wmissing-prototypes -Iinclude tests/wireguard_host.c `
+        lib/wireguard.c lib/blake2s.c lib/x25519.c lib/chacha_aead.c lib/crypto.c lib/sha256.c -o build/net-protocols/wireguard.exe
+    if ($LASTEXITCODE) { throw 'WireGuard host tests failed to compile' }
+    & ./build/net-protocols/wireguard.exe
+    if ($LASTEXITCODE) { throw 'WireGuard host tests failed' }
+    & python scripts/wireguard-reference.py --check tests/wireguard_host.c
+    if ($LASTEXITCODE) { throw 'WireGuard vectors differ from the Python reference' }
     & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/hv_nat_host.c `
         network/hv_nat.c -o build/net-protocols/hvnat.exe
     if ($LASTEXITCODE) { throw 'OurHV NAT host tests failed to compile' }
