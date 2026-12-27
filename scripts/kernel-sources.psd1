@@ -214,6 +214,7 @@
         'lib/password.c'
         'kernel/core/flight.c'
         'kernel/core/secmon.c'
+        'kernel/core/kcov.c'
         'lib/probe_vm.c'
         'lib/trace_script.c'
         'lib/secmon.c'

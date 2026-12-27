@@ -2,7 +2,7 @@
 param([ValidateSet('check','virt','rpi5','rpi_zero2w','handoff-test')][string]$Target = 'check',
       [ValidateSet('debug','header')][string]$Console = 'debug',[switch]$KeepBuildFiles,[switch]$Rebuild,
       [ValidateSet('Gcc','Clang')][string]$Compiler='Gcc',[string]$ClangDirectory,
-      [switch]$DebugMemory,[switch]$DataRaces,[string[]]$ExecPublicKey,[string[]]$PackageTrustPin,
+      [switch]$DebugMemory,[switch]$DataRaces,[switch]$KernelCoverage,[string[]]$ExecPublicKey,[string[]]$PackageTrustPin,
       [ValidateSet('diagnostic','release')][string]$KernelProfile='diagnostic',
       [ValidateSet('auto','on','off')][string]$ThreadKernelStacks='auto',
       [ValidateSet('auto','on','off')][string]$Asid16='auto',
@@ -42,6 +42,11 @@ if ($Console -eq 'header' -and $Target -ne 'rpi5') { throw '-Console header requ
 # -DataRaces (task 566) is a -DebugMemory kernel with the data race detector
 # instead of the address sanitizer: GCC cannot combine the two.
 if ($DataRaces) { $DebugMemory=$true }
+# -KernelCoverage (task 618) records every basic block the kernel runs in
+# kcov_map; QEMU tests save it through QMP (scripts/kcov/sitecustomize.py).
+if ($KernelCoverage -and ($Target -notin @('virt','handoff-test') -or $Compiler -ne 'Gcc' -or $DebugMemory)) {
+    throw '-KernelCoverage requires the GCC QEMU virt or handoff-test target without -DebugMemory.'
+}
 if ($DebugMemory -and ($Target -notin @('virt','handoff-test') -or $Compiler -ne 'Gcc')) {
     throw '-DebugMemory requires the GCC QEMU virt or handoff-test target.'
 }
@@ -126,6 +131,10 @@ try {
         }
         if ($Compiler -eq 'Clang') { $out=$out.Replace('build/','build/clang/') }
         $kasanFull=$DebugMemory -and !$DataRaces -and $Target -in @('virt','handoff-test')
+        if ($KernelCoverage) {
+            $out=$out.Replace('build/','build/kcov/')
+            $common+='-DOUROS_KCOV'
+        }
         if ($DebugMemory) {
             $out=$out.Replace('build/',$(if ($DataRaces) { 'build/debug-races/' } else { 'build/debug-memory/' }))
             $common+='-DOUROS_DEBUG_MEMORY'
@@ -289,6 +298,15 @@ try {
                     }
                 }
             }
+            # Only the kernel's own code is instrumented: lib/ is shared with user
+            # programs and measured by the host suites (and its crypto would run
+            # several times slower). A coverage call at the start of a block
+            # clobbers argument registers, so reset.c, which loads x0-x3 for PSCI
+            # before a branch and its asm, stays uninstrumented.
+            if ($KernelCoverage -and $source.EndsWith('.c') -and !$source.StartsWith('lib/') -and
+                $source -notin @('kernel/core/kcov.c','arch/aarch64/boot/reset.c')) {
+                $optimize=@($optimize)+@('-fsanitize-coverage=trace-pc')
+            }
             # Keep shared CPU paths on the Armv8.0 baseline for the A53 and A76 profiles.
             $sourceCpu=if ($source -in $lists.BaselineCpu) { 'cortex-a53' } else { $cpu }
             $seed=if ($Compiler -eq 'Gcc') { @("-frandom-seed=$source") } else { @() }
@@ -296,7 +314,7 @@ try {
             if ($pacBti -and $source.EndsWith('.c')) {
                 # The sanitizer hooks run on every memory access: landing pads
                 # only, no return signing (QEMU emulates each PAC in software).
-                $branch=if ($source -in @('kernel/memory/hardening.c','kernel/memory/races.c')) {
+                $branch=if ($source -in @('kernel/memory/hardening.c','kernel/memory/races.c','kernel/core/kcov.c')) {
                     @('-mbranch-protection=bti') } else { @('-mbranch-protection=standard') }
             }
             $arguments=$common + $optimize + $seed + $branch + @("-mcpu=$sourceCpu",'-c',$source,'-o',$object)

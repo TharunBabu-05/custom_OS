@@ -1,5 +1,6 @@
 #include "virtio_mmio.h"
 #include "secmon_kernel.h"
+#include "kcov.h"
 #include "platform_boot.h"
 #include "fb_desktop.h"
 #include "board.h"
@@ -918,7 +919,7 @@ static void command(const char *line)
                                 : "TCP congestion control for new sockets=NewReno\n");
         return;
     }
-    if (crash_command(line) || flight_command(line) || secmon_command(line)) { return; }
+    if (crash_command(line) || flight_command(line) || secmon_command(line) || kcov_command(line)) { return; }
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (equal(line, "blkdiag read")) {
         console_write(
@@ -1461,6 +1462,7 @@ __attribute__((target("branch-protection=bti")))
 #endif
 void kernel_main(uintptr_t dtb, unsigned long boot_el)
 {
+    kcov_enable(); /* -KernelCoverage only: start recording blocks */
     /* Before any EL0 code runs or a secondary CPU starts. */
     speculation_init();
     boot_entry_ticks = timer_ticks();
