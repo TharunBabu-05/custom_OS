@@ -162,10 +162,16 @@ static bool display_stop(void)
 
 static bool display_start(unsigned width, unsigned height)
 {
-    if (display.dev.base || display.pages || !mmu_enabled() || !timer_frequency() ||
-        !virtio_mmio_attach(&display.dev, VIRTIO_GPU_DEVICE_ID, 1, 0, 0, "desktop-gpu")) {
-        return false;
-    }
+    if (display.dev.base || display.pages || !mmu_enabled() || !timer_frequency()) { return false; }
+    /* The framebuffer needs most of the 128-page DMA pool as one run. Take
+     * it before the device's queues: those can land mid-pool and leave two
+     * 64-page halves, too short for 320x240 (75 pages). */
+    unsigned bytes = width * height * 4, pages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
+    uint64_t base;
+    if (!page_pool_alloc(PAGE_POOL_DMA, pages, (struct memory_range){0, PMM_ADDRESS_LIMIT}, &base)) { return false; }
+    display.mode = (struct fb_mode){base, bytes, width, height, width * 4, FB_XRGB8888};
+    display.pages = pages;
+    if (!virtio_mmio_attach(&display.dev, VIRTIO_GPU_DEVICE_ID, 1, 0, 0, "desktop-gpu")) { goto fail; }
     struct virtio_gpu_ctrl_hdr request = {.type = VIRTIO_GPU_CMD_GET_DISPLAY_INFO};
     struct virtio_gpu_resp_display_info response = {0};
     struct virtio_gpu_scanout_summary info = {0};
@@ -174,11 +180,6 @@ static bool display_start(unsigned width, unsigned height)
         !virtio_gpu_parse_display_info(&response, &info)) {
         goto fail;
     }
-    unsigned bytes = width * height * 4, pages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
-    uint64_t base;
-    if (!page_pool_alloc(PAGE_POOL_DMA, pages, (struct memory_range){0, PMM_ADDRESS_LIMIT}, &base)) { goto fail; }
-    display.mode = (struct fb_mode){base, bytes, width, height, width * 4, FB_XRGB8888};
-    display.pages = pages;
     const struct resource_range range = {RESOURCE_DMA_MEMORY, 0, base, (uint64_t)pages * PAGE_SIZE};
     display.ticket = mmu_dma_buffer(base, pages * PAGE_SIZE) ? resource_acquire("desktop-gpu-fb", &range, 1) : 0;
     if (!display.ticket) { goto fail; }
