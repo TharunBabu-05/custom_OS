@@ -74,6 +74,7 @@ char *strerror(int error)
         case ETIMEDOUT: return "Operation timed out";
         case ECANCELED: return "Operation canceled";
         case EOWNERDEAD: return "Owner died";
+        case ENOTRECOVERABLE: return "State not recoverable";
         default: return "Unknown error";
     }
 }
@@ -292,9 +293,21 @@ void *mmap(void *address, size_t bytes, int protection, int flags, int fd, off_t
         return MAP_FAILED;
     }
     if (!bytes || offset < 0 || (protection & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) ||
-        ((flags & MAP_ANONYMOUS) && (offset || native != UOS_MAP_PRIVATE))) {
+        ((flags & MAP_ANONYMOUS) && offset)) {
         errno = EINVAL;
         return MAP_FAILED;
+    }
+    if ((flags & MAP_ANONYMOUS) && native == UOS_MAP_SHARED) {
+        /* Shared anonymous memory is an unnamed shared memory object that
+         * lives as long as some process maps it (task 578). */
+        int object = memfd_create("anonymous", MFD_CLOEXEC);
+        if (object < 0) { return MAP_FAILED; }
+        void *mapped =
+            ftruncate(object, (off_t)bytes) ? MAP_FAILED : mmap(address, bytes, protection, MAP_SHARED, object, 0);
+        int saved = errno;
+        (void)close(object);
+        errno = saved;
+        return mapped;
     }
     if (!(flags & MAP_ANONYMOUS) && fd < 0) {
         errno = EBADF;
@@ -317,6 +330,83 @@ void *mmap(void *address, size_t bytes, int protection, int flags, int fd, off_t
     return status < 0 ? ((void)result(status), MAP_FAILED) : (void *)(uintptr_t)status;
 }
 int munmap(void *address, size_t bytes) { return (int)result(uos_munmap(address, bytes)); }
+int shm_open(const char *name, int flags, mode_t mode)
+{
+    (void)mode;
+    if (!name) {
+        errno = EFAULT;
+        return -1;
+    }
+    unsigned access = (unsigned)(flags & O_ACCMODE);
+    if ((flags & ~(O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC)) || access == O_WRONLY || access == O_ACCMODE) {
+        errno = EINVAL;
+        return -1;
+    }
+    unsigned native = UOS_READ | (access == O_RDWR ? UOS_WRITE : 0) | (flags & O_CREAT ? UOS_CREATE : 0) |
+        (flags & O_EXCL ? UOS_EXCL : 0) | (flags & O_TRUNC ? UOS_TRUNC : 0) | UOS_CLOEXEC;
+    int64_t status = uos_shm_open(name, native);
+    if (status == UOS_ERROR) {
+        errno = EINVAL;
+        return -1;
+    }
+    return (int)result(status);
+}
+int shm_unlink(const char *name)
+{
+    if (!name) {
+        errno = EFAULT;
+        return -1;
+    }
+    int64_t status = uos_shm_unlink(name);
+    if (status == UOS_ERROR) {
+        errno = EINVAL;
+        return -1;
+    }
+    return (int)result(status);
+}
+int memfd_create(const char *name, unsigned flags)
+{
+    (void)name; /* names are for debugging on Linux; objects here have none */
+    if (flags & ~MFD_CLOEXEC) {
+        errno = EINVAL;
+        return -1;
+    }
+    return (int)result(uos_memfd(flags & MFD_CLOEXEC ? UOS_CLOEXEC : 0));
+}
+int ftruncate(int fd, off_t length)
+{
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
+    if (length < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    int64_t status = uos_shm_truncate((unsigned)fd, (uint64_t)length);
+    if (status == UOS_EBADF || status == UOS_ERROR) {
+        errno = status == UOS_EBADF && uos_nfd_fstat((unsigned)fd, &(struct uos_file_info){0}) ? EBADF : EINVAL;
+        return -1;
+    }
+    return (int)result(status);
+}
+int fstat(int fd, struct stat *out)
+{
+    struct uos_file_info info;
+    if (!out) {
+        errno = EFAULT;
+        return -1;
+    }
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
+    int64_t status = uos_nfd_fstat((unsigned)fd, &info);
+    if (status) { return (int)result(status); }
+    *out = (struct stat){
+        .st_mode = S_IFREG | (info.flags & UOS_WRITE ? 0600 : 0400), .st_size = (off_t)info.bytes, .st_nlink = 1};
+    return 0;
+}
 int mprotect(void *address, size_t bytes, int protection)
 {
     if (protection & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) {

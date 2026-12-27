@@ -490,6 +490,46 @@ mapping. If it encounters pinned pages or cannot reserve the destinations,
 it leaves the original mappings in place. Release the reserved run with
 `pagefree <slot>`. `compacttest` exercises relocation and data preservation.
 
+## Shared memory objects
+
+Processes share memory through shared memory objects (task 578,
+[kernel/process/shm.c](../kernel/process/shm.c) and the object code in
+[kernel/process/user_vm.c](../kernel/process/user_vm.c)). An object is a
+set of zero-filled pages behind a numbered descriptor:
+
+| Call | libc | Effect |
+| --- | --- | --- |
+| `UOS_NFD_SHM_OPEN` | `shm_open` | Open or create (`UOS_CREATE`, `UOS_EXCL`, `UOS_TRUNC`) a named object |
+| `UOS_NFD_SHM_UNLINK` | `shm_unlink` | Remove a name; mappings and descriptors keep the object |
+| `UOS_NFD_MEMFD` | `memfd_create` | Make an unnamed object |
+| `UOS_NFD_SHM_TRUNCATE` | `ftruncate` | Set the size, up to 64 MiB |
+| `UOS_NFD_FSTAT` | `fstat` | Report the size |
+
+Names are `/` and up to 30 printable characters without another `/`, and
+belong to their creator's user. There are 32 names. Map an object with
+`mmap` (`UOS_MAP_NUMBERED`): every `MAP_SHARED` mapping, in any process
+and across fork, uses the same physical page for an offset and never
+copies it; `MAP_PRIVATE` copies on write. A read-only descriptor maps
+only for reading. Touching a mapped page past the object's size stops the
+process, and shrinking an object that is mapped returns `EBUSY`. libc
+turns `MAP_SHARED | MAP_ANONYMOUS` into an unnamed object, so memory
+mapped that way before `fork` is shared with the child.
+
+Futex words in an object are keyed by the object and offset, so
+process-shared mutexes and condition variables work between processes. A
+robust mutex (`pthread_mutexattr_setrobust`) uses the kernel's PI mutex,
+which now also works inside shared memory objects: when the owning process
+exits, a waiter gets `EOWNERDEAD`, or, with nobody waiting, the next
+locker does. The new owner calls `pthread_mutex_consistent` before
+unlocking; otherwise the mutex becomes `ENOTRECOVERABLE`.
+
+`scripts/test-shm-qemu.py` runs `SHMCHK.ELF` on four CPUs: 18 cases for
+names, sizes, bounds, private copies, read-only descriptors, unlink,
+memfd and shared anonymous memory, a shared condition variable and robust
+mutexes with and without a waiter; then a child streams 1 GiB through a
+1 MiB ring to its parent (2.2 s, 459 MiB/s locally), with about 12,500
+futex calls and no data copied by the kernel.
+
 ## Shared word waits
 
 `uos_futex_wait` and `uos_futex_wake` are the runtime names for the

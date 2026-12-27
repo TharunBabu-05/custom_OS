@@ -88,6 +88,8 @@ static void fd_object_close(uint64_t owner, uint64_t token, unsigned kind)
         vfs_watch_close((void *)(uintptr_t)token);
     } else if (kind == FD_PRESSURE) {
         (void)token; /* nothing outside the reference */
+    } else if (kind == FD_SHM) {
+        (void)user_shm_put((struct user_shm *)(uintptr_t)token);
     } else {
         (void)tcp_close(owner, token, proc_ticks_ms(timer_ticks(), timer_frequency()));
     }
@@ -443,6 +445,19 @@ static int64_t numbered_install_object(struct process *p, unsigned slot, unsigne
     return slot;
 }
 
+/* Install an object in the lowest free slot; on failure the token is closed. */
+int64_t proc_numbered_object(struct process *p, unsigned kind, uint64_t token, unsigned flags)
+{
+    unsigned slot = numbered_free(p);
+    if (slot == UOS_NUMBERED_FD_MAX) {
+        fd_object_close(p->owner, token, kind);
+        return UOS_ENOSPC;
+    }
+    int64_t result = numbered_install_object(p, slot, kind, (int64_t)token, p->owner);
+    if (result >= 0) { p->numbered[slot].flags = flags; }
+    return result;
+}
+
 static int64_t numbered_pair(struct process *p, uint64_t output, uint64_t flags, bool terminal)
 {
     if (flags && flags != UOS_CLOEXEC) { return UOS_ERROR; }
@@ -585,6 +600,9 @@ int64_t proc_numbered_control(struct process *p, const struct exception_frame *f
         return result;
     }
     if (operation == UOS_NFD_OPEN || operation == UOS_NFD_OPEN_MODE) { return numbered_open(p, slot, arg, flags); }
+    if (operation >= UOS_NFD_SHM_OPEN && operation <= UOS_NFD_SHM_TRUNCATE) {
+        return proc_shm_call(p, operation, slot, arg, flags);
+    }
     if (operation == UOS_NFD_PIPE || operation == UOS_NFD_PTY) {
         return numbered_pair(p, slot, arg, operation == UOS_NFD_PTY);
     }
@@ -597,6 +615,15 @@ int64_t proc_numbered_control(struct process *p, const struct exception_frame *f
     slot = nospec_index(slot, UOS_NUMBERED_FD_MAX);
     if (!p->numbered[slot].kind) { return UOS_EBADF; }
     struct numbered_fd fd = p->numbered[slot];
+    if (operation == UOS_NFD_FSTAT && fd.kind == FD_SHM) {
+        struct uos_file_info info = {
+            .bytes = user_shm_bytes((const struct user_shm *)(uintptr_t)fd.token),
+            .flags = UOS_READ | (fd.flags & NUMBERED_NO_WRITE ? 0 : UOS_WRITE)};
+        if (flags) { return UOS_ERROR; }
+        if (!proc_user_range(p, arg, sizeof(info), true)) { return UOS_EFAULT; }
+        proc_user_copy(p, arg, &info, sizeof(info), true);
+        return 0;
+    }
     if (operation == UOS_NFD_FSTAT) {
         uint64_t owner, handle = proc_descriptor_file(p, fd, &owner);
         if (fd.kind != FD_FILE || !handle) { return UOS_EBADF; }
@@ -1086,7 +1113,8 @@ static const struct descriptor_ops fd_ops[FD_KIND_COUNT] = {
     [FD_IPC_CHANNEL] = {ipc_fd_transfer, proc_ipc_fd_ready, ipc_fd_close},
     [FD_LOCAL] = {proc_local_fd_transfer, local_fd_ready, NULL},
     [FD_WATCH] = {watch_fd_read, watch_fd_ready, NULL},
-    [FD_PRESSURE] = {pressure_fd_read, pressure_fd_ready, NULL}};
+    [FD_PRESSURE] = {pressure_fd_read, pressure_fd_ready, NULL},
+    [FD_SHM] = {NULL, NULL, NULL}};
 
 int64_t
 proc_descriptor_transfer(struct process *p, uint64_t slot, uint64_t address, uint64_t bytes, bool reading, bool legacy)

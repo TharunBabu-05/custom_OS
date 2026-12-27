@@ -1554,15 +1554,25 @@ int64_t proc_general_vm_call(struct process *p, const struct exception_frame *f)
         case UOS_SYS_MMAP: {
             uint64_t flags = ARCH_SYSCALL_ARG(f, 3), owner = p->owner, handle = ARCH_SYSCALL_ARG(f, 4);
             if ((flags & UOS_MAP_JIT) && exec_signature_required()) { return UOS_EACCES; }
+            struct numbered_fd shm = {0};
             if (flags & UOS_MAP_NUMBERED) {
                 if (flags & UOS_MAP_ANON) { return UOS_ERROR; }
                 if (handle >= UOS_NUMBERED_FD_MAX) { return UOS_EBADF; }
-                handle = proc_descriptor_file(p, p->numbered[nospec_index(handle, UOS_NUMBERED_FD_MAX)], &owner);
-                if (!handle) { return UOS_EBADF; }
+                struct numbered_fd fd = p->numbered[nospec_index(handle, UOS_NUMBERED_FD_MAX)];
+                if (fd.kind == FD_SHM) {
+                    shm = fd;
+                } else if (!(handle = proc_descriptor_file(p, fd, &owner))) {
+                    return UOS_EBADF;
+                }
                 flags &= ~(uint64_t)UOS_MAP_NUMBERED;
             }
             uint64_t as = p->limits[UOS_RLIMIT_AS];
             if (as && (bytes > as || user_vm_mapped_bytes(&p->vm) > as - bytes)) { return UOS_ENOMEM; }
+            if (shm.kind) { /* task 578 */
+                return user_vm_map_shm(
+                    &p->vm, p->tables.root.entries, address, bytes, ARCH_SYSCALL_ARG(f, 2), flags,
+                    (struct user_shm *)(uintptr_t)shm.token, ARCH_SYSCALL_ARG(f, 5), !(shm.flags & NUMBERED_NO_WRITE));
+            }
             return user_vm_map(
                 &p->vm, p->tables.root.entries, address, bytes, ARCH_SYSCALL_ARG(f, 2), flags, owner, handle,
                 ARCH_SYSCALL_ARG(f, 5), (p->permissions & UOS_ALLOW_FILE_WRITE) != 0);

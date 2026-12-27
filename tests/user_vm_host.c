@@ -317,6 +317,66 @@ static void files(void)
         "PASS: file alias identity, private CoW across fork, failed writeback retains mapping, rights and pin cleanup.");
 }
 
+static unsigned shm_releases;
+static void note_shm_release(const void *identity)
+{
+    (void)identity;
+    ++shm_releases;
+}
+
+/* Task 578: shared memory objects share pages across mappings and fork,
+ * never copy MAP_SHARED pages, copy MAP_PRIVATE ones, and free everything
+ * once the last mapping and reference are gone. */
+static void shared_objects(void)
+{
+    struct user_vm_space vm = {0}, child = {0};
+    const unsigned rw = UOS_READ | UOS_WRITE;
+    const uint64_t a = USER_MMAP_BASE, b = a + 4 * PAGE_SIZE, c = b + PAGE_SIZE;
+    user_shm_set_release(note_shm_release);
+    struct user_shm *shm = user_shm_create();
+    assert(shm && !user_shm_resize(shm, 2 * PAGE_SIZE + 5) && user_shm_bytes(shm) == 2 * PAGE_SIZE + 5);
+    assert(user_shm_resize(shm, USER_SHM_MAX_BYTES + 1) == UOS_ENOSPC);
+    assert(user_vm_map_shm(&vm, root, a, 4 * PAGE_SIZE, rw, UOS_MAP_SHARED, shm, 0, true) == (int64_t)a);
+    assert(user_vm_map_shm(&vm, root, b, PAGE_SIZE, rw, UOS_MAP_SHARED, shm, PAGE_SIZE, true) == (int64_t)b);
+    assert(user_vm_map_shm(&vm, root, c, PAGE_SIZE, rw, UOS_MAP_PRIVATE, shm, PAGE_SIZE, true) == (int64_t)c);
+    assert(user_vm_map_shm(&vm, root, 0, PAGE_SIZE, rw, UOS_MAP_SHARED, shm, 0, false) == UOS_EACCES);
+    assert(user_vm_map_shm(&vm, root, 0, PAGE_SIZE, rw, UOS_MAP_SHARED, shm, 7, true) == UOS_ERROR);
+    assert(user_vm_map_shm(&vm, root, 0, PAGE_SIZE, rw, UOS_MAP_SHARED | UOS_MAP_ANON, shm, 0, true) == UOS_ERROR);
+    assert(user_shm_resize(shm, PAGE_SIZE) == UOS_EBUSY && user_shm_bytes(shm) == 2 * PAGE_SIZE + 5);
+    assert(!live);
+    assert(user_vm_fault(&vm, root, 1, a + PAGE_SIZE, true, 3) == USER_VM_FAULT_OK);
+    const unsigned tables = live - 1; /* the middle table and one leaf */
+    assert(user_vm_fault(&vm, root, 1, b, true, 3) == USER_VM_FAULT_OK && live == tables + 1);
+    assert(user_vm_fault(&vm, root, 1, a + 2 * PAGE_SIZE, false, 3) == USER_VM_FAULT_OK && live == tables + 2);
+    assert(user_vm_fault(&vm, root, 1, a + 3 * PAGE_SIZE, false, 3) == USER_VM_FAULT_DENIED);
+    struct user_translation one, alias, copy;
+    assert(user_vm_lookup(&vm, a + PAGE_SIZE, &one) && user_vm_lookup(&vm, b, &alias));
+    assert(one.physical == alias.physical && one.kind == USER_PAGE_RW);
+    *(char *)(uintptr_t)one.physical = 's';
+    assert(user_vm_fault(&vm, root, 1, c, false, 3) == USER_VM_FAULT_OK && user_vm_lookup(&vm, c, &copy));
+    assert(copy.physical == one.physical && copy.kind == USER_PAGE_RO);
+    assert(user_vm_fault(&vm, root, 1, c, true, 3) == USER_VM_FAULT_OK && user_vm_lookup(&vm, c, &copy));
+    assert(copy.physical != one.physical && *(const char *)(uintptr_t)copy.physical == 's' && live == tables + 3);
+    struct shared_word word;
+    assert(user_vm_shm_word(&vm, b, true, &word) && word.object == (const void *)shm && word.offset == PAGE_SIZE);
+    assert(user_vm_shm_word(&vm, a + PAGE_SIZE + 4, false, &word) && word.offset == PAGE_SIZE + 4);
+    assert(!user_vm_shm_word(&vm, c, false, &word) && !user_vm_shm_word(&vm, a + 2 * PAGE_SIZE + 4, false, &word));
+    assert(user_vm_clone(&child, child_root, &vm));
+    user_vm_cow_parent(&vm, 1);
+    assert(user_vm_fault(&child, child_root, 2, b, true, 3) == USER_VM_FAULT_OK && user_vm_lookup(&child, b, &alias));
+    assert(alias.physical == one.physical);
+    *(char *)(uintptr_t)alias.physical = 'c';
+    assert(user_vm_lookup(&vm, b, &one) && *(const char *)(uintptr_t)one.physical == 'c');
+    assert(!user_vm_unmap(&child, child_root, 2, a, 6 * PAGE_SIZE) && !child_root[ROOT_INDEX]);
+    assert(!user_vm_unmap(&vm, root, 1, a, 6 * PAGE_SIZE) && !root[ROOT_INDEX]);
+    assert(live == 2 && !shm_releases); /* the object still holds its pages */
+    assert(!user_shm_resize(shm, PAGE_SIZE) && !live && user_shm_bytes(shm) == PAGE_SIZE);
+    assert(user_shm_put(shm) && !live && shm_releases == 1 && !objects);
+    puts(
+        "PASS: shared memory objects: one page per offset across mappings and fork, private copies, size bounds, "
+        "EBUSY on shrinking while mapped, futex words keyed by the object, teardown frees every page.");
+}
+
 static void batched_writeback(void)
 {
     fail_write = false;
@@ -714,6 +774,7 @@ int main(void)
     user_vm_set_thp(false); /* the older cases count 4 KiB pages */
     sparse();
     files();
+    shared_objects();
     batched_writeback();
     reclaim_cursor();
     immutable_image_pages();

@@ -133,6 +133,7 @@ enum descriptor_kind {
     FD_LOCAL,
     FD_WATCH,
     FD_PRESSURE,
+    FD_SHM, /* task 578: token is a struct user_shm */
     FD_KIND_COUNT
 };
 
@@ -459,6 +460,9 @@ enum { PI_MUTEX_LIMIT = 32 };
 struct process_pi_mutex {
     struct shared_word word;
     struct process *owner;
+    /* Task 578: a mutex in a shared memory object stays "died" when its
+     * owner exits with nobody waiting, so the next locker gets EOWNERDEAD. */
+    bool shared, died;
 };
 
 enum { ALL_CPUS = (1u << RUN_QUEUE_CPUS) - 1 };
@@ -1204,6 +1208,11 @@ void proc_pi_priorities(void);
 void proc_pi_revoke(const struct process *space, uint64_t start, uint64_t bytes);
 
 void proc_pi_cleanup(struct process *p);
+/* A shared memory object is gone: drop its mutexes (task 578). */
+void proc_pi_forget(const void *identity);
+/* Shared memory descriptors (task 578): UOS_NFD_SHM_* operations. */
+int64_t proc_shm_call(struct process *p, uint64_t operation, uint64_t a, uint64_t b, uint64_t flags);
+int64_t proc_numbered_object(struct process *p, unsigned kind, uint64_t token, unsigned flags);
 
 int64_t proc_word_call(struct process *p, const struct exception_frame *f);
 

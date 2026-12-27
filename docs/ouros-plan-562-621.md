@@ -197,9 +197,21 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 18 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 19 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **578 (2026-12-27): done; QEMU verified locally, CI pending.** Shared
+  memory objects behind numbered descriptors (`UOS_NFD_SHM_OPEN`,
+  `SHM_UNLINK`, `MEMFD`, `SHM_TRUNCATE`; libc `shm_open`, `shm_unlink`,
+  `memfd_create`, `ftruncate`, `fstat`, and `MAP_SHARED | MAP_ANONYMOUS`)
+  whose pages every shared mapping uses directly. Kernel PI mutexes work
+  in shared memory and stay "died" for the next locker, which gives
+  robust and process-shared pthread mutexes; condition variables already
+  key futex words by object. `shmchk` (app 179); `test-shm-qemu.py`: 18
+  cases, then 1 GiB through a 1 MiB ring between two processes in 2.2 s
+  with 12,511 futex calls; the user VM host test covers the object.
+  Open: 64 MiB per object and 32 names; robust mutexes owned by a thread
+  that exits inside one process are not sticky (only shared ones are).
 - **577 (2026-12-27): done; QEMU verified locally, CI pending.**
   Processes gain an unveil list (`UOS_POLICY_UNVEIL`, rights r/w/c/x,
   locked for children, checked on resolved paths) and an exec-time syscall

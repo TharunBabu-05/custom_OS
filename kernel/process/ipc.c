@@ -541,10 +541,25 @@ static void pi_handoff(struct process_pi_mutex *lock, bool died)
     lock->owner = best;
     if (best) {
         proc_wait_complete(best, died ? UOS_EOWNERDEAD : 0);
+    } else if (died && lock->shared) {
+        lock->died = true;
+        proc_pi_priorities();
     } else {
         lock->word = (struct shared_word){0};
         proc_pi_priorities();
     }
+}
+
+void proc_pi_forget(const void *identity)
+{
+    for (unsigned i = 0; i < PI_MUTEX_LIMIT; ++i) {
+        struct process_pi_mutex *lock = &proc_pi_mutexes[i];
+        if (lock->word.object != identity) { continue; }
+        struct futex_link *link;
+        while ((link = futex_first(&proc_pi_waits, lock->word))) { proc_wait_complete(futex_waiter(link), UOS_EFAULT); }
+        *lock = (struct process_pi_mutex){0};
+    }
+    proc_pi_priorities();
 }
 
 void proc_pi_revoke(const struct process *space, uint64_t start, uint64_t bytes)
@@ -566,10 +581,9 @@ void proc_pi_cleanup(struct process *p)
         p->pi_wait = NULL;
         proc_pi_priorities();
     }
-    if (!p->thread_stack) {
-        proc_pi_revoke(p, 0, UINT64_MAX);
-        return;
-    }
+    /* A departing process drops its private mutexes; those in shared memory
+     * pass to a waiter, or stay died for the next locker (task 578). */
+    if (!p->thread_stack) { proc_pi_revoke(p, 0, UINT64_MAX); }
     for (unsigned i = 0; i < PI_MUTEX_LIMIT; ++i) {
         if (proc_pi_mutexes[i].owner == p) { pi_handoff(&proc_pi_mutexes[i], true); }
     }
@@ -579,16 +593,20 @@ static int64_t pi_call(struct process *p, uint64_t address, uint64_t timeout, bo
 {
     if (address % sizeof(uint32_t) || !proc_user_range(p, address, sizeof(uint32_t), true)) { return UOS_EFAULT; }
     const struct process *space = proc_address_space(p);
-    if (user_mmap_address(address) && !user_vm_private_word(&space->vm, address, true)) { return UOS_EFAULT; }
     struct shared_word word = {space, address};
+    bool shared = false;
+    if (user_mmap_address(address)) {
+        shared = user_vm_shm_word(&space->vm, address, true, &word);
+        if (!shared && !user_vm_private_word(&space->vm, address, true)) { return UOS_EFAULT; }
+    }
     struct process_pi_mutex *lock = NULL, *free = NULL;
     for (unsigned i = 0; i < PI_MUTEX_LIMIT; ++i) {
         struct process_pi_mutex *entry = &proc_pi_mutexes[i];
-        if (entry->word.object == space && entry->word.offset == address) {
+        if ((entry->owner || entry->died) && entry->word.object == word.object && entry->word.offset == word.offset) {
             lock = entry;
             break;
         }
-        if (!entry->owner && !free) { free = entry; }
+        if (!entry->owner && !entry->died && !free) { free = entry; }
     }
     if (unlock) {
         if (!lock || lock->owner != p) { return UOS_EACCES; }
@@ -599,8 +617,13 @@ static int64_t pi_call(struct process *p, uint64_t address, uint64_t timeout, bo
     if (timeout > UOS_WAIT_MAX_MS) { return UOS_ERROR; }
     if (!lock) {
         if (!free) { return UOS_ENOSPC; }
-        *free = (struct process_pi_mutex){word, p};
+        *free = (struct process_pi_mutex){word, p, shared, false};
         return 0;
+    }
+    if (!lock->owner) { /* died with nobody waiting */
+        lock->owner = p;
+        lock->died = false;
+        return UOS_EOWNERDEAD;
     }
     if (p->slot >= SERVICE_SLOT_BASE) { return UOS_EBUSY; }
     for (const struct process *owner = lock->owner; owner; owner = owner->pi_wait ? owner->pi_wait->owner : NULL) {

@@ -101,6 +101,23 @@ unsigned user_vm_mark_owned(const struct user_vm_space *, bool mark);
  * live user frame. Returns the pages checked and adds mismatches to *bad. */
 unsigned user_vm_audit_frames(const struct user_vm_space *, unsigned *bad);
 
+/* Shared memory objects (task 578). An object starts empty with one
+ * reference; every mapping takes another. Shrinking a mapped object is
+ * refused with EBUSY. The release hook hears each object's destruction. */
+struct user_shm;
+#define USER_SHM_MAX_BYTES (64ULL << 20)
+struct user_shm *user_shm_create(void);
+bool user_shm_get(struct user_shm *);
+bool user_shm_put(struct user_shm *);
+uint64_t user_shm_bytes(const struct user_shm *);
+int64_t user_shm_resize(struct user_shm *, uint64_t bytes);
+void user_shm_set_release(void (*)(const void *identity));
+int64_t user_vm_map_shm(
+    struct user_vm_space *, uint64_t *root, uint64_t address, uint64_t bytes, uint64_t protection, uint64_t flags,
+    struct user_shm *, uint64_t offset, bool writable);
+/* As user_vm_shared_word, but only inside a shared memory object. */
+bool user_vm_shm_word(const struct user_vm_space *, uint64_t address, bool write, struct shared_word *);
+
 static inline bool user_mmap_address(uint64_t va)
 { return va >= USER_MMAP_BASE && va - USER_MMAP_BASE < USER_MMAP_SIZE; }
 #endif

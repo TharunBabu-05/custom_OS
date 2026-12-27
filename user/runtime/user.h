@@ -129,6 +129,14 @@ static inline int64_t uos_nfd_read(unsigned fd, void *bytes, size_t count)
 static inline int64_t uos_nfd_write(unsigned fd, const void *bytes, size_t count)
 { return uos_call4(UOS_SYS_NUMBERED_FD, UOS_NFD_WRITE, fd, (uintptr_t)bytes, count); }
 static inline int64_t uos_nfd_close(unsigned fd) { return uos_call2(UOS_SYS_NUMBERED_FD, UOS_NFD_CLOSE, fd); }
+/* Shared memory objects (task 578); flags as UOS_NFD_SHM_OPEN documents. */
+static inline int64_t uos_shm_open(const char *name, unsigned flags)
+{ return uos_call4(UOS_SYS_NUMBERED_FD, UOS_NFD_SHM_OPEN, (uintptr_t)name, uos_length(name), flags); }
+static inline int64_t uos_shm_unlink(const char *name)
+{ return uos_call4(UOS_SYS_NUMBERED_FD, UOS_NFD_SHM_UNLINK, (uintptr_t)name, uos_length(name), 0); }
+static inline int64_t uos_memfd(unsigned flags) { return uos_call4(UOS_SYS_NUMBERED_FD, UOS_NFD_MEMFD, 0, 0, flags); }
+static inline int64_t uos_shm_truncate(unsigned fd, uint64_t bytes)
+{ return uos_call4(UOS_SYS_NUMBERED_FD, UOS_NFD_SHM_TRUNCATE, fd, bytes, 0); }
 static inline int64_t uos_nfd_fstat(unsigned fd, struct uos_file_info *info)
 { return uos_call4(UOS_SYS_NUMBERED_FD, UOS_NFD_FSTAT, fd, (uintptr_t)info, 0); }
 static inline int64_t uos_nfd_sync(unsigned fd) { return uos_call4(UOS_SYS_NUMBERED_FD, UOS_NFD_SYNC, fd, 0, 0); }

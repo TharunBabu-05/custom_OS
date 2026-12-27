@@ -33,4 +33,5 @@ int *__uos_errno_location(void);
 #define ETIMEDOUT 110
 #define ECANCELED 125
 #define EOWNERDEAD 130
+#define ENOTRECOVERABLE 131
 #endif

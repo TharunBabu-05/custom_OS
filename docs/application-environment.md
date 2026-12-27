@@ -213,7 +213,9 @@ so a larger `pthread_attr_setstacksize` is refused), join, detach,
 recursive types, condition variables with `pthread_cond_timedwait` on the
 realtime or monotonic clock (`pthread_condattr_setclock`), read-write locks
 with try variants, barriers, spin locks, and 64 thread-specific keys whose
-destructors run at thread exit (up to four rounds).
+destructors run at thread exit (up to four rounds). Mutexes and condition
+variables can be process-shared, and mutexes robust, in memory that
+processes share (see [shared memory objects](user-memory.md#shared-memory-objects)).
 
 Cancellation is deferred only: `pthread_cancel` marks the thread, which
 stops at its next cancellation point (`pthread_testcancel`, `pthread_join`

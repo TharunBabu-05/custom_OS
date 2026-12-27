@@ -9,6 +9,7 @@ typedef struct {
     int type;
     unsigned count;
     pthread_t owner;
+    unsigned flags; /* robust state (task 578) */
 } pthread_mutex_t;
 typedef struct {
     uint32_t sequence, waiters;
@@ -36,11 +37,16 @@ typedef struct {
     int detachstate;
     size_t stacksize;
 } pthread_attr_t;
+/* Task 578: a process-shared mutex or condition variable works in memory
+ * that processes share (shm_open, memfd_create or MAP_SHARED anonymous
+ * memory). A robust mutex is owned by the kernel: when its owner exits, the
+ * next locker gets EOWNERDEAD, and must call pthread_mutex_consistent()
+ * before unlocking, or the mutex becomes ENOTRECOVERABLE. */
 typedef struct {
-    int type;
+    int type, pshared, robust;
 } pthread_mutexattr_t;
 typedef struct {
-    int clock;
+    int clock, pshared;
 } pthread_condattr_t;
 typedef struct {
     unsigned reserved;
@@ -49,7 +55,7 @@ typedef struct {
     unsigned reserved;
 } pthread_barrierattr_t;
 
-#define PTHREAD_MUTEX_INITIALIZER {{0}, 0, 0, 0}
+#define PTHREAD_MUTEX_INITIALIZER {{0}, 0, 0, 0, 0}
 #define PTHREAD_COND_INITIALIZER {0, 0, 0}
 #define PTHREAD_RWLOCK_INITIALIZER {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0}
 #define PTHREAD_ONCE_INIT {0}
@@ -58,6 +64,7 @@ enum { PTHREAD_CREATE_JOINABLE, PTHREAD_CREATE_DETACHED };
 enum { PTHREAD_CANCEL_ENABLE, PTHREAD_CANCEL_DISABLE };
 enum { PTHREAD_CANCEL_DEFERRED, PTHREAD_CANCEL_ASYNCHRONOUS };
 enum { PTHREAD_PROCESS_PRIVATE, PTHREAD_PROCESS_SHARED };
+enum { PTHREAD_MUTEX_STALLED, PTHREAD_MUTEX_ROBUST };
 enum { PTHREAD_KEYS_MAX = 64, PTHREAD_DESTRUCTOR_ITERATIONS = 4, PTHREAD_STACK_MIN = 4096 };
 #define PTHREAD_BARRIER_SERIAL_THREAD (-1)
 #define PTHREAD_CANCELED ((void *)-1)
@@ -78,6 +85,13 @@ int pthread_attr_getstacksize(const pthread_attr_t *, size_t *);
 int pthread_mutexattr_init(pthread_mutexattr_t *);
 int pthread_mutexattr_destroy(pthread_mutexattr_t *);
 int pthread_mutexattr_settype(pthread_mutexattr_t *, int);
+int pthread_mutexattr_setpshared(pthread_mutexattr_t *, int);
+int pthread_mutexattr_getpshared(const pthread_mutexattr_t *, int *);
+int pthread_mutexattr_setrobust(pthread_mutexattr_t *, int);
+int pthread_mutexattr_getrobust(const pthread_mutexattr_t *, int *);
+int pthread_mutex_consistent(pthread_mutex_t *);
+int pthread_condattr_setpshared(pthread_condattr_t *, int);
+int pthread_condattr_getpshared(const pthread_condattr_t *, int *);
 int pthread_mutexattr_gettype(const pthread_mutexattr_t *, int *);
 int pthread_mutex_init(pthread_mutex_t *, const pthread_mutexattr_t *);
 int pthread_mutex_destroy(pthread_mutex_t *);

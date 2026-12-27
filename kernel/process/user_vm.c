@@ -24,10 +24,19 @@ struct elf_backing {
     bool share;
     unsigned char data[];
 };
+/* A shared memory object (task 578): zero-filled pages shared by every
+ * mapping. The object holds one reference on each page it has handed out;
+ * MAP_SHARED areas never copy on write, MAP_PRIVATE ones copy as usual. */
+struct user_shm {
+    unsigned refs, mappings, capacity;
+    uint64_t bytes;
+    struct vm_page **page;
+};
 struct user_vma {
     struct user_vma *next, *left, *right; /* sorted list, and AVL index by first */
     int height;
     struct mapped_file *file;
+    struct user_shm *shm;
     struct elf_backing *image;
     uint64_t first, end, offset;
     unsigned protection, ceiling;
@@ -337,10 +346,16 @@ bool user_vm_shared_word(const struct user_vm_space *vm, uint64_t address, bool 
     const struct user_vma *area = area_at(vm, address);
     if (!area || !area->shared || !(area->protection & (write ? UOS_WRITE : UOS_READ))) { return false; }
     uint64_t offset = area->offset + address - area->first;
-    uint32_t size = current_file_bytes(area->file);
+    uint64_t size = area->shm ? area->shm->bytes : current_file_bytes(area->file);
     if (offset > size || size - offset < sizeof(uint32_t)) { return false; }
-    *word = (struct shared_word){area->file->identity, offset};
+    *word = (struct shared_word){area->shm ? (const void *)area->shm : area->file->identity, offset};
     return true;
+}
+
+bool user_vm_shm_word(const struct user_vm_space *vm, uint64_t address, bool write, struct shared_word *word)
+{
+    const struct user_vma *area = area_at(vm, address);
+    return area && area->shm && user_vm_shared_word(vm, address, write, word);
 }
 
 bool user_vm_private_word(const struct user_vm_space *vm, uint64_t address, bool write)
@@ -397,11 +412,35 @@ static int64_t file_error(enum fs_result result)
     }
 }
 
+/* Find room for length bytes at address (or anywhere, when zero). */
+static int64_t place(
+    struct user_vm_space *vm, uint64_t *address, uint64_t bytes, uint64_t length, uint64_t alignment,
+    struct user_vma ***out, uint64_t *end)
+{
+    const uint64_t limit = USER_MMAP_BASE + USER_MMAP_SIZE;
+    struct user_vma **link = &vm->areas;
+    if (*address) {
+        if (!extent(*address, bytes, end)) { return UOS_ERROR; }
+        while (*link && (*link)->end <= *address) { link = &(*link)->next; }
+        if (*link && (*link)->first < *end) { return UOS_EEXIST; }
+    } else {
+        uint64_t at = USER_MMAP_BASE;
+        while (*link && ((*link)->first < at || length > (*link)->first - at)) {
+            if ((*link)->end > at) { at = ((*link)->end + alignment - 1) & ~(alignment - 1); }
+            link = &(*link)->next;
+        }
+        if (length > limit - at) { return UOS_ENOSPC; }
+        *address = at;
+        *end = at + length;
+    }
+    *out = link;
+    return 0;
+}
+
 int64_t user_vm_map(
     struct user_vm_space *vm, uint64_t *root, uint64_t address, uint64_t bytes, uint64_t protection, uint64_t flags,
     uint64_t owner, uint64_t handle, uint64_t offset, bool allow_write)
 {
-    const uint64_t limit = USER_MMAP_BASE + USER_MMAP_SIZE;
     uint64_t length, end;
     bool anon = (flags & UOS_MAP_ANON) != 0, shared = (flags & UOS_MAP_SHARED) != 0,
          huge = (flags & UOS_MAP_HUGETLB) != 0;
@@ -420,20 +459,9 @@ int64_t user_vm_map(
         (root[ROOT_SLOT] != (vm->middle ? ((uintptr_t)vm->middle | 3) : 0))) {
         return UOS_ERROR;
     }
-    struct user_vma **link = &vm->areas;
-    if (address) {
-        if (!extent(address, bytes, &end)) { return UOS_ERROR; }
-        while (*link && (*link)->end <= address) { link = &(*link)->next; }
-        if (*link && (*link)->first < end) { return UOS_EEXIST; }
-    } else {
-        address = USER_MMAP_BASE;
-        while (*link && ((*link)->first < address || length > (*link)->first - address)) {
-            if ((*link)->end > address) { address = ((*link)->end + alignment - 1) & ~(alignment - 1); }
-            link = &(*link)->next;
-        }
-        if (length > limit - address) { return UOS_ENOSPC; }
-        end = address + length;
-    }
+    struct user_vma **link;
+    int64_t placed = place(vm, &address, bytes, length, alignment, &link, &end);
+    if (placed) { return placed; }
     struct user_vma *area = kmalloc(sizeof(*area));
     if (!area) { return UOS_ENOMEM; }
     unsigned ceiling = UOS_READ | UOS_WRITE;
@@ -534,8 +562,22 @@ static size_t file_bytes(const struct mapped_file *file, uint64_t offset)
     return remaining < PAGE_SIZE ? (size_t)remaining : PAGE_SIZE;
 }
 
+static struct vm_page *shm_page(const struct user_vma *area, uint64_t address, enum user_vm_fault_result *result)
+{
+    struct user_shm *shm = area->shm;
+    uint64_t index = (area->offset + address - area->first) / PAGE_SIZE;
+    struct vm_page *page = shm->page[index];
+    if (!page) {
+        if (!(page = new_page(result))) { return NULL; }
+        shm->page[index] = page; /* the object's reference */
+    }
+    ++page->refs;
+    return page;
+}
+
 static struct vm_page *read_page(const struct user_vma *area, uint64_t address, enum user_vm_fault_result *result)
 {
+    if (area->shm) { return shm_page(area, address, result); }
     if (!area->file) { return new_page(result); }
     struct mapped_file *file = area->file;
     uint64_t offset = area->offset + address - area->first;
@@ -743,6 +785,9 @@ enum user_vm_fault_result user_vm_fault_accounted(
     if (area->file && area->offset + (address & ~(PAGE_SIZE - 1)) - area->first >= current_file_bytes(area->file)) {
         return USER_VM_FAULT_DENIED;
     }
+    if (area->shm && area->offset + (address & ~(PAGE_SIZE - 1)) - area->first >= area->shm->bytes) {
+        return USER_VM_FAULT_DENIED;
+    }
     struct user_vm_leaf *leaf = leaf_at(vm, index), *fresh = NULL;
     struct vm_page *old = leaf ? leaf->pages[slot] : NULL;
     uint64_t *middle = vm->middle;
@@ -779,7 +824,7 @@ enum user_vm_fault_result user_vm_fault_accounted(
         if (!old) { (void)put_page(page); }
         page = private;
     }
-    if (write && area->shared && !page->dirty) {
+    if (write && area->shared && area->file && !page->dirty) {
         if (dirty_file_pages == DIRTY_FILE_PAGE_LIMIT) {
             const struct mapped_file *file = area->file;
             enum fs_result flushed = sync_file_pages(file->identity, file->owner, file->pin, current_file_bytes(file));
@@ -1189,6 +1234,10 @@ static void split_area(struct user_vma *area, uint64_t cut, struct user_vma *rig
     area->next = right;
     if (area->file) { ++area->file->refs; }
     if (area->image) { ++area->image->refs; }
+    if (area->shm) {
+        ++area->shm->refs;
+        ++area->shm->mappings;
+    }
 }
 
 static bool split_range(struct user_vm_space *vm, uint64_t first, uint64_t end)
@@ -1446,6 +1495,10 @@ static bool free_area(struct user_vma *area)
         clean = kfree(file) && clean;
     }
     clean = release_image_backing(area->image) && clean;
+    if (area->shm) {
+        --area->shm->mappings;
+        clean = user_shm_put(area->shm) && clean;
+    }
     return kfree(area) && clean;
 }
 
@@ -1599,6 +1652,10 @@ bool user_vm_clone(struct user_vm_space *target, uint64_t *root, const struct us
         copy->next = NULL;
         if (copy->file) { ++copy->file->refs; }
         if (copy->image) { ++copy->image->refs; }
+        if (copy->shm) {
+            ++copy->shm->refs;
+            ++copy->shm->mappings;
+        }
         *link = copy;
         link = &copy->next;
         target->index = index_insert(target->index, copy);
@@ -1754,4 +1811,111 @@ unsigned user_vm_merge(struct user_vm_space *a, uint16_t asid_a, struct user_vm_
     }
     (void)kfree(buckets);
     return merged;
+}
+
+/* ---- shared memory objects (task 578) ---- */
+static void (*shm_released)(const void *identity);
+
+void user_shm_set_release(void (*released)(const void *identity)) { shm_released = released; }
+
+struct user_shm *user_shm_create(void)
+{
+    struct user_shm *shm = kmalloc(sizeof(*shm));
+    if (shm) { *shm = (struct user_shm){.refs = 1}; }
+    return shm;
+}
+
+bool user_shm_get(struct user_shm *shm)
+{
+    if (shm->refs == UINT32_MAX) { return false; }
+    ++shm->refs;
+    return true;
+}
+
+bool user_shm_put(struct user_shm *shm)
+{
+    if (--shm->refs) { return true; }
+    bool clean = true;
+    for (unsigned i = 0; i < shm->capacity; ++i) {
+        if (shm->page[i]) { clean = put_page(shm->page[i]) && clean; }
+    }
+    if (shm_released) { shm_released(shm); }
+    if (shm->page) { clean = kfree(shm->page) && clean; }
+    return kfree(shm) && clean;
+}
+
+uint64_t user_shm_bytes(const struct user_shm *shm) { return shm->bytes; }
+
+int64_t user_shm_resize(struct user_shm *shm, uint64_t bytes)
+{
+    if (bytes > USER_SHM_MAX_BYTES) { return UOS_ENOSPC; }
+    uint64_t pages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
+    if (bytes < shm->bytes && shm->mappings) { return UOS_EBUSY; }
+    if (pages > shm->capacity) {
+        struct vm_page **grown = kvmalloc(pages * sizeof(*grown));
+        if (!grown) { return UOS_ENOMEM; }
+        if (shm->page) {
+            memcpy(grown, shm->page, shm->capacity * sizeof(*grown));
+            (void)kfree(shm->page);
+        }
+        shm->page = grown;
+        shm->capacity = (unsigned)pages;
+    }
+    for (uint64_t i = pages; i < shm->capacity; ++i) {
+        if (shm->page[i]) {
+            (void)put_page(shm->page[i]);
+            shm->page[i] = NULL;
+        }
+    }
+    /* Bytes past a shrunken end read as zero if the object grows again. */
+    if (bytes < shm->bytes && bytes % PAGE_SIZE && shm->page[bytes / PAGE_SIZE]) {
+        memset(
+            (unsigned char *)(uintptr_t)shm->page[bytes / PAGE_SIZE]->physical + bytes % PAGE_SIZE, 0,
+            PAGE_SIZE - bytes % PAGE_SIZE);
+    }
+    shm->bytes = bytes;
+    return 0;
+}
+
+int64_t user_vm_map_shm(
+    struct user_vm_space *vm, uint64_t *root, uint64_t address, uint64_t bytes, uint64_t protection, uint64_t flags,
+    struct user_shm *shm, uint64_t offset, bool writable)
+{
+    uint64_t length, end;
+    bool shared = flags == UOS_MAP_SHARED;
+    if (!rights(protection) || !rounded(bytes, &length) || (!shared && flags != UOS_MAP_PRIVATE) ||
+        offset % PAGE_SIZE || offset > USER_SHM_MAX_BYTES || length > USER_SHM_MAX_BYTES - offset ||
+        (root[ROOT_SLOT] != (vm->middle ? ((uintptr_t)vm->middle | 3) : 0))) {
+        return UOS_ERROR;
+    }
+    unsigned ceiling = shared && !writable ? UOS_READ : UOS_READ | UOS_WRITE;
+    if (protection & ~(uint64_t)ceiling) { return UOS_EACCES; }
+    /* Pages are indexed up to the mapped end; faults past the size fail. */
+    if ((offset + length) / PAGE_SIZE > shm->capacity) {
+        uint64_t keep = shm->bytes;
+        int64_t grown = user_shm_resize(shm, offset + length);
+        if (grown) { return grown; }
+        shm->bytes = keep;
+    }
+    struct user_vma **link;
+    int64_t placed = place(vm, &address, bytes, length, PAGE_SIZE, &link, &end);
+    if (placed) { return placed; }
+    struct user_vma *area = kmalloc(sizeof(*area));
+    if (!area || !user_shm_get(shm)) {
+        (void)kfree(area);
+        return UOS_ENOMEM;
+    }
+    ++shm->mappings;
+    *area = (struct user_vma){
+        .next = *link,
+        .shm = shm,
+        .first = address,
+        .end = end,
+        .offset = offset,
+        .protection = (unsigned)protection,
+        .ceiling = ceiling,
+        .shared = shared};
+    *link = area;
+    vm->index = index_insert(vm->index, area);
+    return (int64_t)address;
 }

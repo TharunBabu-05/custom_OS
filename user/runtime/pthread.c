@@ -57,7 +57,29 @@ int pthread_attr_getstacksize(const pthread_attr_t *a, size_t *bytes)
 }
 int pthread_mutexattr_init(pthread_mutexattr_t *a)
 {
-    a->type = PTHREAD_MUTEX_DEFAULT;
+    *a = (pthread_mutexattr_t){PTHREAD_MUTEX_DEFAULT, PTHREAD_PROCESS_PRIVATE, PTHREAD_MUTEX_STALLED};
+    return 0;
+}
+int pthread_mutexattr_setpshared(pthread_mutexattr_t *a, int shared)
+{
+    if (shared != PTHREAD_PROCESS_PRIVATE && shared != PTHREAD_PROCESS_SHARED) { return EINVAL; }
+    a->pshared = shared;
+    return 0;
+}
+int pthread_mutexattr_getpshared(const pthread_mutexattr_t *a, int *shared)
+{
+    *shared = a->pshared;
+    return 0;
+}
+int pthread_mutexattr_setrobust(pthread_mutexattr_t *a, int robust)
+{
+    if (robust != PTHREAD_MUTEX_STALLED && robust != PTHREAD_MUTEX_ROBUST) { return EINVAL; }
+    a->robust = robust;
+    return 0;
+}
+int pthread_mutexattr_getrobust(const pthread_mutexattr_t *a, int *robust)
+{
+    *robust = a->robust;
     return 0;
 }
 int pthread_mutexattr_destroy(pthread_mutexattr_t *a)
@@ -80,7 +102,20 @@ int pthread_mutexattr_gettype(const pthread_mutexattr_t *a, int *type)
 }
 int pthread_condattr_init(pthread_condattr_t *a)
 {
-    a->clock = CLOCK_REALTIME;
+    *a = (pthread_condattr_t){CLOCK_REALTIME, PTHREAD_PROCESS_PRIVATE};
+    return 0;
+}
+/* Condition variables wait on a futex word, which the kernel keys by the
+ * shared object when the memory is shared: both kinds work everywhere. */
+int pthread_condattr_setpshared(pthread_condattr_t *a, int shared)
+{
+    if (shared != PTHREAD_PROCESS_PRIVATE && shared != PTHREAD_PROCESS_SHARED) { return EINVAL; }
+    a->pshared = shared;
+    return 0;
+}
+int pthread_condattr_getpshared(const pthread_condattr_t *a, int *shared)
+{
+    *shared = a->pshared;
     return 0;
 }
 int pthread_condattr_destroy(pthread_condattr_t *a)
@@ -101,16 +136,73 @@ int pthread_condattr_getclock(const pthread_condattr_t *a, clockid_t *clock)
 }
 
 /* ---- mutexes ---- */
+enum { MUTEX_ROBUST = 1, MUTEX_INCONSISTENT = 2, MUTEX_UNRECOVERABLE = 4 };
 int pthread_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attributes)
 {
     *mutex = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
-    if (attributes) { mutex->type = attributes->type; }
+    if (attributes) {
+        mutex->type = attributes->type;
+        if (attributes->robust == PTHREAD_MUTEX_ROBUST) { mutex->flags = MUTEX_ROBUST; }
+    }
     return 0;
 }
 int pthread_mutex_destroy(pthread_mutex_t *mutex)
-{ return __atomic_load_n(&mutex->lock.word, __ATOMIC_RELAXED) ? EBUSY : 0; }
+{
+    if (mutex->flags & MUTEX_ROBUST) { return __atomic_load_n(&mutex->owner, __ATOMIC_RELAXED) ? EBUSY : 0; }
+    return __atomic_load_n(&mutex->lock.word, __ATOMIC_RELAXED) ? EBUSY : 0;
+}
+
+/* Robust mutexes (task 578) are kernel PI mutexes: the kernel tracks the
+ * owner across processes and reports its death as EOWNERDEAD. */
+static int robust_lock(pthread_mutex_t *mutex, bool wait)
+{
+    pthread_t self = pthread_self();
+    if (__atomic_load_n(&mutex->owner, __ATOMIC_RELAXED) == self) {
+        if (mutex->type != PTHREAD_MUTEX_RECURSIVE) { return wait ? EDEADLK : EBUSY; }
+        if (mutex->count == UINT32_MAX) { return EAGAIN; }
+        ++mutex->count;
+        return 0;
+    }
+    if (__atomic_load_n(&mutex->flags, __ATOMIC_ACQUIRE) & MUTEX_UNRECOVERABLE) { return ENOTRECOVERABLE; }
+    int64_t status;
+    do {
+        status = uos_pi_mutex_lock((struct uos_pi_mutex *)&mutex->lock, wait ? UOS_WAIT_MAX_MS : 0);
+    } while (wait && (status == UOS_ETIMEDOUT || status == UOS_EINTR));
+    if (status == UOS_ETIMEDOUT) { return EBUSY; }
+    if (status && status != UOS_EOWNERDEAD) { return thread_error(status); }
+    if (__atomic_load_n(&mutex->flags, __ATOMIC_ACQUIRE) & MUTEX_UNRECOVERABLE) {
+        (void)uos_pi_mutex_unlock((struct uos_pi_mutex *)&mutex->lock);
+        return ENOTRECOVERABLE;
+    }
+    __atomic_store_n(&mutex->owner, self, __ATOMIC_RELAXED);
+    mutex->count = 1;
+    if (status == UOS_EOWNERDEAD) {
+        __atomic_or_fetch(&mutex->flags, MUTEX_INCONSISTENT, __ATOMIC_RELEASE);
+        return EOWNERDEAD;
+    }
+    return 0;
+}
+static int robust_unlock(pthread_mutex_t *mutex)
+{
+    if (__atomic_load_n(&mutex->owner, __ATOMIC_RELAXED) != pthread_self()) { return EPERM; }
+    if (--mutex->count) { return 0; }
+    if (mutex->flags & MUTEX_INCONSISTENT) {
+        __atomic_store_n(&mutex->flags, (mutex->flags & ~MUTEX_INCONSISTENT) | MUTEX_UNRECOVERABLE, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&mutex->owner, 0, __ATOMIC_RELAXED);
+    return thread_error(uos_pi_mutex_unlock((struct uos_pi_mutex *)&mutex->lock));
+}
+int pthread_mutex_consistent(pthread_mutex_t *mutex)
+{
+    if (!(mutex->flags & MUTEX_INCONSISTENT) || __atomic_load_n(&mutex->owner, __ATOMIC_RELAXED) != pthread_self()) {
+        return EINVAL;
+    }
+    __atomic_and_fetch(&mutex->flags, ~(unsigned)MUTEX_INCONSISTENT, __ATOMIC_RELEASE);
+    return 0;
+}
 int pthread_mutex_lock(pthread_mutex_t *mutex)
 {
+    if (mutex->flags & MUTEX_ROBUST) { return robust_lock(mutex, true); }
     pthread_t self = mutex->type ? pthread_self() : 0;
     if (mutex->type && __atomic_load_n(&mutex->owner, __ATOMIC_RELAXED) == self) {
         if (mutex->type == PTHREAD_MUTEX_ERRORCHECK) { return EDEADLK; }
@@ -130,6 +222,7 @@ int pthread_mutex_lock(pthread_mutex_t *mutex)
 }
 int pthread_mutex_trylock(pthread_mutex_t *mutex)
 {
+    if (mutex->flags & MUTEX_ROBUST) { return robust_lock(mutex, false); }
     pthread_t self = mutex->type ? pthread_self() : 0;
     if (mutex->type == PTHREAD_MUTEX_RECURSIVE && __atomic_load_n(&mutex->owner, __ATOMIC_RELAXED) == self) {
         ++mutex->count;
@@ -147,6 +240,7 @@ int pthread_mutex_trylock(pthread_mutex_t *mutex)
 }
 int pthread_mutex_unlock(pthread_mutex_t *mutex)
 {
+    if (mutex->flags & MUTEX_ROBUST) { return robust_unlock(mutex); }
     if (mutex->type) {
         if (__atomic_load_n(&mutex->owner, __ATOMIC_RELAXED) != pthread_self()) { return EPERM; }
         if (--mutex->count) { return 0; }

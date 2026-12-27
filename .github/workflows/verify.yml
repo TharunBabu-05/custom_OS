@@ -600,6 +600,9 @@ jobs:
           # pledge/unveil sandbox escape attempts (task 577).
           python scripts/test-sandbox-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Shared memory, robust mutexes and a 1 GiB ring (task 578).
+          python scripts/test-shm-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # POSIX thread conformance and stress on four CPUs (task 575).
           python scripts/test-pthchk-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

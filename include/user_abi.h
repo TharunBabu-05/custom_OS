@@ -1044,8 +1044,21 @@ enum uos_numbered_fd_op {
     /* Open a memory-pressure descriptor (task 536): readable when reclaim,
      * a refused user allocation or an OOM stop happened since the last read,
      * or while free memory is below the low watermark. Read one notice. */
-    UOS_NFD_PRESSURE_OPEN
+    UOS_NFD_PRESSURE_OPEN,
+    /* Shared memory (task 578). SHM_OPEN(name, length, flags) opens or, with
+     * UOS_CREATE, creates a named object; names are "/" plus up to 30
+     * printable characters without "/". flags take UOS_READ, UOS_WRITE,
+     * UOS_CREATE, UOS_EXCL, UOS_TRUNC and UOS_CLOEXEC. SHM_UNLINK(name,
+     * length) removes a name; MEMFD(0, 0, flags) makes an unnamed object;
+     * SHM_TRUNCATE(fd, bytes) sets the size, at most UOS_SHM_MAX_BYTES, and
+     * refuses to shrink a mapped object with EBUSY. Map with UOS_MAP_NUMBERED;
+     * UOS_NFD_FSTAT reports the size. */
+    UOS_NFD_SHM_OPEN,
+    UOS_NFD_SHM_UNLINK,
+    UOS_NFD_MEMFD,
+    UOS_NFD_SHM_TRUNCATE
 };
+#define UOS_SHM_MAX_BYTES (64ULL << 20)
 enum { UOS_FS_CREATE = 1, UOS_FS_MODIFY = 2, UOS_FS_DELETE = 4, UOS_FS_RENAME = 8, UOS_FS_OVERFLOW = 16 };
 enum { UOS_FS_RECURSIVE = 32 };
 struct uos_fs_event {

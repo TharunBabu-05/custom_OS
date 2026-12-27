@@ -47,4 +47,6 @@ pid_t getpid(void);
 pid_t fork(void);
 int execve(const char *, char *const[], char *const[]);
 _Noreturn void _exit(int);
+/* Sizes shared memory objects (task 578); other descriptors get EINVAL. */
+int ftruncate(int fd, off_t length);
 #endif

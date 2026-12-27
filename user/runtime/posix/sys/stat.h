@@ -21,6 +21,7 @@ struct stat {
 int stat(const char *, struct stat *);
 int lstat(const char *, struct stat *);
 int fstatat(int, const char *, struct stat *, int);
+int fstat(int, struct stat *);
 int chmod(const char *, mode_t);
 mode_t umask(mode_t);
 #endif
