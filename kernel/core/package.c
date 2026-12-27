@@ -1,4 +1,5 @@
 #include "package_catalog.h"
+#include "package_delta.h"
 
 static const char next_index[] = "/data/.pkg/index.next";
 static const char catalog_path[] = "/data/.pkg/catalog";
@@ -321,7 +322,68 @@ static enum fs_result rollback_package(const char *name, char version_out[VERSIO
     if (r == FS_OK && version_out) { package_append(version_out, candidate.apps[at].id.version); }
     return r;
 }
-static enum fs_result stage(const struct release *r, const struct bundle *bundle)
+/* Task 607: the installed member a delta patches, in the active release. */
+static const struct member *
+delta_base(const struct registry *old, const struct release *r, const unsigned char *base, const struct release **from)
+{
+    int at = package_find(old, r->id.name);
+    if (at < 0) { return NULL; }
+    *from = &old->apps[at];
+    for (unsigned i = 0; i < (*from)->file_count; ++i) {
+        if (crypto_equal((*from)->files[i].digest, base, 32)) { return &(*from)->files[i]; }
+    }
+    return NULL;
+}
+
+/* Rebuild a delta member against the active base, then check its digest and,
+ * for main.elf, that it loads. The caller frees *out. */
+static enum fs_result rebuild(
+    const struct registry *old, const struct release *r, const struct bundle *bundle, unsigned i, unsigned char **out)
+{
+    const struct release *from = NULL;
+    const struct member *base = delta_base(old, r, bundle->base[i], &from);
+    if (!base) {
+        console_write("Package delta base missing for ");
+        console_write(r->id.name);
+        console_write("; install the full release first.\n");
+        return FS_NOT_FOUND;
+    }
+    char path[RAMFS_PATH_MAX];
+    package_member_path(path, from, base->name);
+    unsigned char *old_bytes = base->bytes ? kmalloc(base->bytes) : NULL, *made = kmalloc(r->files[i].bytes + 1);
+    size_t got = 0;
+    enum fs_result result = (base->bytes && !old_bytes) || !made ? FS_NO_SPACE : FS_OK;
+    unsigned char hash[32];
+    if (result == FS_OK && base->bytes) { result = vfs_read(path, 0, old_bytes, base->bytes, &got); }
+    if (result == FS_OK && got == base->bytes) {
+        package_digest(old_bytes, base->bytes, hash);
+        if (!crypto_equal(hash, base->digest, 32) ||
+            !package_delta_apply(
+                old_bytes, base->bytes, bundle->payload[i], bundle->payload_bytes[i], made, r->files[i].bytes)) {
+            result = FS_CORRUPT;
+        }
+    } else if (result == FS_OK) {
+        result = FS_CORRUPT;
+    }
+    if (result == FS_OK) {
+        package_digest(made, r->files[i].bytes, hash);
+        struct app_image_plan image;
+        if (!crypto_equal(hash, r->files[i].digest, 32) ||
+            (package_same(r->files[i].name, "main.elf") &&
+             app_elf_plan(made, r->files[i].bytes, &image) != APP_ELF_OK)) {
+            result = FS_CORRUPT;
+        }
+    }
+    if (old_bytes) { (void)kfree(old_bytes); }
+    if (result != FS_OK) {
+        if (made) { (void)kfree(made); }
+        return result;
+    }
+    *out = made;
+    return FS_OK;
+}
+
+static enum fs_result stage(const struct release *r, const struct bundle *bundle, const struct registry *old)
 {
     enum fs_result result = clear_slot(r->id.name, r->slot);
     if (result != FS_OK) { return result; }
@@ -331,8 +393,11 @@ static enum fs_result stage(const struct release *r, const struct bundle *bundle
     if (result != FS_OK) { return result; }
     package_set_private_mode(path, 0700);
     for (unsigned i = 0; i < r->file_count; ++i) {
+        unsigned char *rebuilt = NULL;
+        if (bundle->delta[i] && (result = rebuild(old, r, bundle, i, &rebuilt)) != FS_OK) { return result; }
         package_member_path(path, r, r->files[i].name);
-        result = vfs_write(path, bundle->payload[i], r->files[i].bytes);
+        result = vfs_write(path, rebuilt ? rebuilt : bundle->payload[i], r->files[i].bytes);
+        if (rebuilt) { (void)kfree(rebuilt); }
         if (result != FS_OK) { return result; }
         package_set_private_mode(path, package_same(r->files[i].name, "main.elf") ? 0700 : 0600);
     }
@@ -353,6 +418,16 @@ static enum fs_result plan_catalog(
             result = package_verify_release(s->release);
             if (result != FS_OK) { return result; }
             continue;
+        }
+        /* Task 607: a delta needs its base installed; check before staging. */
+        for (unsigned f = 0; f < s->release->file_count; ++f) {
+            const struct release *from;
+            if (s->bundle->delta[f] && !delta_base(old, s->release, s->bundle->base[f], &from)) {
+                console_write("Package delta base missing for ");
+                console_write(s->release->id.name);
+                console_write("; install the full release first.\n");
+                return FS_NOT_FOUND;
+            }
         }
         int at = package_find(old, s->release->id.name);
         if (at < 0) {
@@ -389,7 +464,7 @@ static enum fs_result install_plan(const struct plan *plan, const struct registr
     for (unsigned i = 0; i < plan->ordered; ++i) {
         const struct selection *s = &plan->selected[plan->order[i]];
         if (!s->bundle) { continue; }
-        result = stage(&next->apps[package_find(next, s->release->id.name)], s->bundle);
+        result = stage(&next->apps[package_find(next, s->release->id.name)], s->bundle, old);
         if (result != FS_OK) { return result; }
     }
     struct rollback_table rb;

@@ -8,6 +8,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Package format test compilation failed' }
     & ./build/app-tests/test-package.exe
     if ($LASTEXITCODE -ne 0) { throw 'Package format tests failed' }
+    # Package deltas (task 607).
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Wmissing-prototypes -Iinclude tests/package_delta_host.c lib/package_delta.c -o build/app-tests/test-package-delta.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Package delta test compilation failed' }
+    & ./build/app-tests/test-package-delta.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Package delta tests failed' }
     python -c @"
 import json, pathlib, runpy, struct, subprocess, sys, tempfile
 signer = runpy.run_path('scripts/sign-elf.py')

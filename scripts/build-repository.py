@@ -81,15 +81,53 @@ def compact_signature(der):
     return b"".join(parts)
 
 
+def encode_delta(base, data, minimum=16):
+    """Task 607: COPY/ADD operations that rebuild data from base."""
+    import difflib
+    out, at = bytearray(), 0
+    matcher = difflib.SequenceMatcher(None, base, data, autojunk=False)
+    for block in matcher.get_matching_blocks():
+        if block.size < minimum and block.size:
+            continue
+        if block.b > at:
+            out += bytes([2]) + struct.pack("<I", block.b - at) + data[at:block.b]
+        if block.size:
+            out += bytes([1]) + struct.pack("<II", block.a, block.size)
+        at = block.b + block.size
+    if at < len(data):
+        out += bytes([2]) + struct.pack("<I", len(data) - at) + data[at:]
+    return bytes(out)
+
+
+def apply_delta(base, delta):
+    """The reference decoder, matching lib/package_delta.c."""
+    out, at = bytearray(), 0
+    while at < len(delta):
+        op = delta[at]
+        if op == 1:
+            offset, length = struct.unpack_from("<II", delta, at + 1)
+            out += base[offset:offset + length]
+            at += 9
+        elif op == 2:
+            (length,) = struct.unpack_from("<I", delta, at + 1)
+            out += delta[at + 5:at + 5 + length]
+            at += 5 + length
+        else:
+            raise ValueError("bad delta")
+    return bytes(out)
+
+
 def build(manifest_path, key, executable, force_v2=False):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     entries = manifest["packages"]
-    v2 = force_v2 or manifest.get("format") == 2 or any("arch" in entry for entry in entries) or len(entries) > 8
+    v3 = manifest.get("format") == 3 or any(isinstance(source, dict) for entry in entries
+                                            for source in entry.get("files", {}).values())
+    v2 = v3 or force_v2 or manifest.get("format") == 2 or any("arch" in entry for entry in entries) or len(entries) > 8
     limit = 16 if v2 else 8
     if not isinstance(entries, list) or not 1 <= len(entries) <= limit:
         raise ValueError(f"A repository contains one to {limit} releases")
     public_key = public_key_xy(key, executable)
-    magic = b"OUROSRP2" if v2 else b"OUROSRP1"
+    magic = b"OUROSRP3" if v3 else b"OUROSRP2" if v2 else b"OUROSRP1"
     body = bytearray(magic + bytes([len(entries)]) + bytes(7) + public_key)
     seen = set()
     for entry in entries:
@@ -113,6 +151,10 @@ def build(manifest_path, key, executable, force_v2=False):
         for dep in deps:
             body.extend(identity(dep))
         for name, source in sorted(files.items()):
+            delta_from = None
+            if isinstance(source, dict):
+                delta_from = source.get("delta_from")
+                source = source["source"]
             member = manifest_path.parent / source
             member_limit = 49152 if v2 else 32768
             if member.stat().st_size > member_limit:
@@ -124,7 +166,20 @@ def build(manifest_path, key, executable, force_v2=False):
                 if len(data) < 64 or data[:7] != b"\x7fELF\x02\x01\x01" or struct.unpack_from("<H", data, 18)[0] != ARCH_MACHINE[arch]:
                     raise ValueError(f"{member} e_machine does not match declared arch")
             body.extend(field(name, FILE, 24) + struct.pack("<I", len(data)))
-            body.extend(hashlib.sha256(data).digest() + data)
+            if not v3:
+                body.extend(hashlib.sha256(data).digest() + data)
+                continue
+            if delta_from:
+                if name == "compat.txt":
+                    raise ValueError("compat.txt cannot be a delta")
+                base = (manifest_path.parent / delta_from).read_bytes()
+                payload = encode_delta(base, data)
+                if apply_delta(base, payload) != data:
+                    raise AssertionError("delta does not rebuild the member")
+                record = bytes([1]) + hashlib.sha256(base).digest() + struct.pack("<I", len(payload))
+            else:
+                payload, record = data, bytes([0]) + bytes(32) + struct.pack("<I", len(data))
+            body.extend(hashlib.sha256(data).digest() + record + payload)
     if len(body) + 64 > 65536:
         raise ValueError("Signed repository exceeds 64 KiB")
     signature = openssl(executable, ["dgst", "-sha256", "-sign", str(key)], body)

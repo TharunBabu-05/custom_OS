@@ -216,6 +216,7 @@
         'lib/probe_vm.c'
         'lib/trace_script.c'
         'lib/secmon.c'
+        'lib/package_delta.c'
         'network/packet_capture.c'
         'arch/aarch64/mmu/heap_vm.c'
         'kernel/process/user_vm.c'

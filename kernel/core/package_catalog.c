@@ -222,7 +222,8 @@ package_verify_index(const char *path, const unsigned char *body, uint32_t bytes
 bool package_verified_catalog(const unsigned char *raw, size_t bytes, struct catalog *repo)
 {
     if (bytes < PACKAGE_HEADER_BYTES + PACKAGE_SIGNATURE_BYTES) { return false; }
-    bool v1 = crypto_equal(raw, PACKAGE_MAGIC, 8), v2 = crypto_equal(raw, PACKAGE_MAGIC_V2, 8);
+    bool v1 = crypto_equal(raw, PACKAGE_MAGIC, 8), v3 = crypto_equal(raw, PACKAGE_MAGIC_V3, 8);
+    bool v2 = v3 || crypto_equal(raw, PACKAGE_MAGIC_V2, 8);
     unsigned limit = v2 ? CATALOG : PACKAGE_RELEASES_V1;
     if ((!v1 && !v2) || !raw[8] || raw[8] > limit) { return false; }
     for (unsigned i = 9; i < 16; ++i) {
@@ -272,8 +273,24 @@ bool package_verified_catalog(const unsigned char *raw, size_t bytes, struct cat
             if (!package_filename(member->name) || member->bytes > (v2 ? PACKAGE_MEMBER_MAX_V2 : PACKAGE_MEMBER_MAX)) {
                 return false;
             }
-            b->payload[j] = take(&c, member->bytes);
+            b->delta[j] = false;
+            b->payload_bytes[j] = member->bytes;
+            if (v3) {
+                p = take(&c, PACKAGE_DELTA_RECORD);
+                if (!p || p[0] > PACKAGE_MEMBER_DELTA) { return false; }
+                b->delta[j] = p[0] == PACKAGE_MEMBER_DELTA;
+                package_copy(b->base[j], p + 1, 32);
+                b->payload_bytes[j] = little32(p + 33);
+                if (b->payload_bytes[j] > PACKAGE_MEMBER_MAX_V2 ||
+                    (!b->delta[j] && b->payload_bytes[j] != member->bytes) ||
+                    (b->delta[j] && package_same(member->name, "compat.txt"))) {
+                    return false;
+                }
+            }
+            b->payload[j] = take(&c, b->payload_bytes[j]);
             if (!b->payload[j]) { return false; }
+            /* A delta is checked once rebuilt against the installed base. */
+            if (b->delta[j]) { continue; }
             package_digest(b->payload[j], member->bytes, hash);
             if (!crypto_equal(hash, member->digest, 32)) { return false; }
             if (package_same(member->name, "main.elf")) {
@@ -673,7 +690,9 @@ void package_preview_config_changes(const struct release *old_r, const struct bu
             console_write(" -> ");
             package_print_short_hash(nm->digest);
             console_write(")\n");
-            if (om->bytes <= 4096 && nm->bytes <= 4096) {
+            if (new_b->delta[i]) {
+                console_write("  (delta update)\n");
+            } else if (om->bytes <= 4096 && nm->bytes <= 4096) {
                 char path[RAMFS_PATH_MAX];
                 package_member_path(path, old_r, om->name);
                 unsigned char *old_buf = om->bytes ? kmalloc(om->bytes) : NULL;

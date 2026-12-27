@@ -197,9 +197,20 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 21 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 22 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **607 (2026-12-27): done; QEMU verified locally, CI pending.** The
+  package manager already had versioned releases, exact-version
+  dependency resolution with conflict and cycle checks, signed catalogs
+  and indexes, crash-atomic installs and rollback. New: v3 catalogs carry
+  members as deltas (lib/package_delta.c) against the installed base,
+  rebuilt and verified at staging, built by `build-repository.py`.
+  `test-package-delta.py`: install 1, delta upgrade to 2 (454-byte catalog
+  instead of 8,377) whose rebuilt ELF runs, delta refused without its
+  base, a dependency conflict refused, rollback to 1; the lifecycle test
+  still passes. Open: deltas need the exact installed base (no chains),
+  and dependencies remain exact versions rather than ranges.
 - **597 (2026-12-27): done; QEMU verified locally, CI pending.** New
   flight tracepoints (exec, file, priv, net) and hooks on process
   creation, sandbox denials, logins and debugger calls feed twelve rules

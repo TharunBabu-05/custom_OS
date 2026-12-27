@@ -469,6 +469,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-package-lifecycle.py $acceptanceZip --output build/package-lifecycle-ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Package delta updates, a conflict and rollback (task 607).
+          python scripts/test-package-delta.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify OurFS and storage checks
         if: matrix.group == 'storage'
         run: |

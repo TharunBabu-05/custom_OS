@@ -389,6 +389,21 @@ reclaims that slot before staging.
 | `pkgrollback <name>` | Verify and atomically roll back an active package to the previous version recorded in `/data/.pkg/rollback` |
 | `pkgremove pkgdemo` | Unregister and reclaim an app's releases |
 
+A v3 catalog (`OUROSRP3`, task 607) can ship a member as a delta: COPY
+and ADD operations ([lib/package_delta.c](../lib/package_delta.c))
+against the installed member whose SHA-256 the record names. The member's
+length and digest still describe the finished file. The installer checks
+that every delta's base is installed before staging, rebuilds the member
+from the active slot, checks its digest (and that `main.elf` loads), and
+then stages it like a full member, so upgrade, rollback and crash
+atomicity are unchanged. Without the base the install stops with
+"Package delta base missing"; install the full release first. In
+`build-repository.py` a file entry `{"source": NEW, "delta_from": OLD}`
+produces a delta; `compat.txt` must stay full.
+`scripts/test-package-delta.py` installs a release, upgrades it through
+deltas (a 454-byte catalog instead of 8,377), refuses the delta without
+its base and a dependency conflict, and rolls back.
+
 Packages use `uos_package_path` to find installed assets. Only the
 monitor installer can modify the package store during normal use.
 Removing a package required by another active release is refused.

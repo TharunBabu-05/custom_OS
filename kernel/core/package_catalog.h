@@ -55,6 +55,11 @@ struct bundle {
     struct release release;
     const unsigned char *payload[FILES];
     unsigned char arch;
+    /* Task 607: a delta member's payload patches the installed member whose
+     * digest is base; payload_bytes is the payload's own length. */
+    bool delta[FILES];
+    uint32_t payload_bytes[FILES];
+    unsigned char base[FILES][32];
 };
 struct catalog {
     struct bundle bundles[CATALOG];

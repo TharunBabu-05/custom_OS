@@ -19,6 +19,11 @@ enum {
 };
 #define PACKAGE_MAGIC "OUROSRP1"
 #define PACKAGE_MAGIC_V2 "OUROSRP2"
+/* Task 607: a v2 catalog whose members each add kind (0 full, 1 delta), the
+ * SHA-256 of the base member a delta patches, and the payload length. A
+ * member's own length and digest always describe the finished file. */
+#define PACKAGE_MAGIC_V3 "OUROSRP3"
+enum { PACKAGE_MEMBER_FULL = 0, PACKAGE_MEMBER_DELTA = 1, PACKAGE_DELTA_RECORD = 37 };
 #define PACKAGE_INDEX_MAGIC "OUROSIX1"
 #define PACKAGE_INDEX_V2_MAGIC "OUROSIX2"
 #define PACKAGE_SANDBOX_MAGIC "OUROSSB1"
