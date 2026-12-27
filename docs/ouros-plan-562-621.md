@@ -197,9 +197,19 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 20 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 21 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **597 (2026-12-27): done; QEMU verified locally, CI pending.** New
+  flight tracepoints (exec, file, priv, net) and hooks on process
+  creation, sandbox denials, logins and debugger calls feed twelve rules
+  (lib/secmon.c); alerts become `alert` audit records and `secmon`
+  counters. `secatk` (app 181) runs twelve attacks; `test-secmon-qemu.py`:
+  ordinary work raises none, each attack raises its alert once, the audit
+  log holds 12 alert records and verifies; `tests/secmon_host.c` adds
+  2,000 rounds of benign events; the kernel soak now fails on any alert.
+  Open: rules are built in, not loadable; a busy rules engine on another
+  CPU drops the event (counted); no Pi run.
 - **574 (2026-12-27): done; QEMU verified locally, CI pending.** Processes
   gain a process group and session (0 meaning the VT's session), set with
   new `UOS_SYS_TERMINAL` operations behind `setsid`, `setpgid`, `getpgid`,

@@ -75,11 +75,15 @@ static int64_t tcp_call(struct process *p, struct exception_frame *f)
     if (call == UOS_SYS_TCP_LISTEN) {
         return handle && handle <= 65535 ? proc_service_listen(p, p->owner, (unsigned)handle, false, 0, 0) : UOS_ERROR;
     }
-    if (call == UOS_SYS_TCP_ACCEPT) { return tcp_accept(p->owner, handle); }
+    if (call == UOS_SYS_TCP_ACCEPT) {
+        proc_address_space(p)->net_server = true; /* task 597 */
+        return tcp_accept(p->owner, handle);
+    }
     if (call == UOS_SYS_TCP_OPEN) {
         struct uos_tcp_peer peer;
         if (!proc_user_range(p, handle, sizeof(peer), false)) { return UOS_EFAULT; }
         proc_user_copy(p, handle, &peer, sizeof(peer), false);
+        proc_secmon(p, SECMON_NET, 0, SECMON_CONNECT, peer.port, NULL); /* task 597 */
         if (!proc_sandbox_tcp(p, &peer)) { return UOS_EACCES; }
         return tcp_open(p->owner, &peer, proc_ticks_ms(timer_ticks(), timer_frequency()));
     }

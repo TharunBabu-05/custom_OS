@@ -1094,7 +1094,10 @@ int64_t proc_ptrace_call(struct process *p, const struct exception_frame *frame)
         return UOS_EACCES;
     }
     struct process *child = proc_child_of(p, ARCH_SYSCALL_ARG(frame, 1));
-    if (!child || !child->debug_child || child->uid != p->uid) { return UOS_ECHILD; }
+    if (!child || !child->debug_child || child->uid != p->uid) {
+        proc_secmon(p, SECMON_DEBUG, SECMON_REFUSED, 0, ARCH_SYSCALL_ARG(frame, 1), NULL); /* task 597 */
+        return UOS_ECHILD;
+    }
     if (op == UOS_PTRACE_STATUS) { return proc_live(child) ? child->debug_stop : UOS_EOF; }
     /* Samples stay readable after the child exits, until it is reaped. */
     if (op == UOS_PTRACE_SAMPLES) { return proc_profile_copy(p, child, arg, value); }

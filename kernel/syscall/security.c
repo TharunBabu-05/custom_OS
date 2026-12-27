@@ -135,8 +135,10 @@ static int64_t set_ids(struct process *p, uint64_t address)
         !id_allowed(next.egid, ids.rgid, ids.egid, ids.sgid, root) ||
         !id_allowed(next.sgid, ids.rgid, ids.egid, ids.sgid, root)) {
         audit_record(UOS_AUDIT_LOGIN, process_pid(p), p->uid, 0);
+        proc_secmon(p, SECMON_PRIV, SECMON_REFUSED, 0, next.euid, NULL); /* task 597 */
         return UOS_EACCES;
     }
+    if (next.euid != UOS_ID_KEEP) { proc_secmon(p, SECMON_PRIV, 0, 0, next.euid, NULL); }
     uint32_t *fields[6] = {&ids.ruid, &ids.euid, &ids.suid, &ids.rgid, &ids.egid, &ids.sgid};
     const uint32_t values[6] = {next.ruid, next.euid, next.suid, next.rgid, next.egid, next.sgid};
     for (unsigned i = 0; i < 6; ++i) {
@@ -206,6 +208,7 @@ static int64_t credential_call(struct process *p, uint64_t action, uint64_t addr
     bool ok = request.bytes && request.bytes <= sizeof(request.password) &&
         accounts_authenticate(request.name, request.password, request.bytes, &result);
     crypto_wipe(&request, sizeof(request));
+    proc_secmon(p, SECMON_AUTH, ok ? 0 : SECMON_REFUSED, 0, 0, NULL); /* task 597 */
     if (!ok) {
         audit_record(UOS_AUDIT_LOGIN, process_pid(p), p->uid, 0);
         return UOS_EACCES;

@@ -70,6 +70,7 @@ bool proc_unveil_allows(const struct process *p, const char *absolute, unsigned 
     }
     if (found && (granted & rights) == rights) { return true; }
     audit_record(UOS_AUDIT_UNVEIL, process_pid(p), p->uid, rights);
+    proc_secmon((struct process *)p, SECMON_DENIAL, 0, 0, rights, NULL); /* task 597 */
     return false;
 }
 

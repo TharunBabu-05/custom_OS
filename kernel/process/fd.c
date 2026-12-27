@@ -510,6 +510,7 @@ static int64_t numbered_open(struct process *p, uint64_t address, uint64_t bytes
     unsigned rights = (flags & UOS_WRITE ? UOS_UNVEIL_WRITE : 0) | (flags & UOS_CREATE ? UOS_UNVEIL_CREATE : 0);
     int64_t veto = proc_unveil_path(p, path, rights ? rights : UOS_UNVEIL_READ); /* task 577 */
     if (veto) { return veto; }
+    proc_secmon_path(p, path, rights ? rights : UOS_UNVEIL_READ); /* task 597: same bits */
     uint64_t token;
     enum fs_result r = kfile_open_in(owner, process_root(p), p->cwd, path, (unsigned)flags & ~UOS_CLOEXEC, &token);
     if (r != FS_OK) { return r == FS_ACCESS ? UOS_EACCES : proc_numbered_error(r); }
@@ -545,6 +546,7 @@ static int64_t numbered_object_open(struct process *p, uint64_t operation, uint6
             struct uos_tcp_peer peer;
             if (!proc_user_range(p, arg, sizeof(peer), false)) { return UOS_EFAULT; }
             proc_user_copy(p, arg, &peer, sizeof(peer), false);
+            proc_secmon(p, SECMON_NET, 0, SECMON_CONNECT, peer.port, NULL); /* task 597 */
             if (!proc_sandbox_tcp(p, &peer)) { return UOS_EACCES; }
             return numbered_install_object(
                 p, slot, FD_TCP, tcp_open(owner, &peer, proc_ticks_ms(timer_ticks(), timer_frequency())), owner);
@@ -560,6 +562,7 @@ static int64_t numbered_object_open(struct process *p, uint64_t operation, uint6
         case UOS_NFD_TCP_ACCEPT:
             if (arg >= UOS_NUMBERED_FD_MAX || p->numbered[arg].kind != FD_TCP_LISTENER) { return UOS_EBADF; }
             owner = proc_fd_owner(p, p->numbered[arg]);
+            proc_address_space(p)->net_server = true; /* task 597 */
             return numbered_install_object(p, slot, FD_TCP, tcp_accept(owner, p->numbered[arg].token), owner);
         case UOS_NFD_TIMER_OPEN: return numbered_install_object(p, slot, FD_TIMER, user_timer_open(owner), owner);
         case UOS_NFD_PRESSURE_OPEN:

@@ -141,6 +141,7 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
     unsigned rule = proc_syscall_rule(space->syscall_filter.rule, f);
     if (rule) {
         audit_record(UOS_AUDIT_FILTER, process_pid(space), space->uid, ARCH_SYSCALL_NUMBER(f) | (uint64_t)rule << 32);
+        proc_secmon(space, SECMON_DENIAL, 0, 0, ARCH_SYSCALL_NUMBER(f), NULL); /* task 597 */
     }
     if (rule == UOS_FILTER_KILL) {
         proc_stop_process(space, CANCELLED, 128 + UOS_SIGSYS, UOS_SIGSYS);
@@ -253,7 +254,10 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
     }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_FORK) {
         int64_t result = proc_fork_process(p, f, 0, NULL);
-        if (result < 0) { ++proc_fork_failures; }
+        if (result < 0) {
+            ++proc_fork_failures;
+            proc_secmon(p, SECMON_SPAWN, SECMON_REFUSED, 0, 0, NULL); /* task 597 */
+        }
         ARCH_SYSCALL_RESULT(f) = (uint64_t)result;
         return true;
     }
@@ -359,7 +363,11 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SPAWN || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SPAWN_IO ||
         ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SPAWN_APPEND || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SPAWN_EX ||
         ARCH_SYSCALL_NUMBER(f) == UOS_SYS_SPAWN_LIMITED) {
-        ARCH_SYSCALL_RESULT(f) = (uint64_t)proc_spawn(p, f);
+        int64_t result = proc_spawn(p, f);
+        if (result == UOS_ERROR || result == UOS_EAGAIN || result == UOS_ENOMEM) {
+            proc_secmon(p, SECMON_SPAWN, SECMON_REFUSED, 0, 0, NULL); /* task 597: out of capacity */
+        }
+        ARCH_SYSCALL_RESULT(f) = (uint64_t)result;
         return true;
     }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_WAIT) {

@@ -34,6 +34,7 @@
 #include "crypto_ce.h"
 #include "user_mmu.h"
 #include "user_vm.h"
+#include "secmon.h"
 #include "user_abi.h"
 #include "memory.h"
 #include "mmu.h"
@@ -345,6 +346,7 @@ struct process {
     bool terminal_idle;
     uint64_t stdin_handle, stdout_handle;
     bool io_failed;
+    bool net_server; /* task 597: listened on or accepted a TCP connection */
     struct numbered_fd numbered[UOS_NUMBERED_FD_MAX];
     uint64_t fd_generation[UOS_NUMBERED_FD_MAX], wait_fd_generation[UOS_NUMBERED_FD_MAX];
     /* Taken by threads changing the table inside a round (fd_table.h). */
@@ -1221,6 +1223,10 @@ bool proc_terminal_read_call(const struct process *p, const struct exception_fra
 int64_t proc_terminal_background(struct process *p);
 void proc_job_foreground(const struct process *caller, const struct process *child);
 int64_t proc_signal_ttin(struct process *p);
+/* Security monitor events (task 597, kernel/process/secmon_events.c). */
+void proc_secmon(struct process *p, unsigned kind, unsigned flags, unsigned detail, uint64_t value, const char *path);
+void proc_secmon_path(struct process *p, const char *requested, unsigned rights);
+void proc_secmon_user_path(struct process *p, uint64_t address, uint64_t length, unsigned rights);
 /* A shared memory object is gone: drop its mutexes (task 578). */
 void proc_pi_forget(const void *identity);
 /* Shared memory descriptors (task 578): UOS_NFD_SHM_* operations. */

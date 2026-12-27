@@ -530,6 +530,7 @@ int64_t proc_replace_image(
     proc_zero(staged, sizeof(*staged));
     if (p->asid) { proc_asid_owners[p->asid] = p; }
     proc_record_event(p, UOS_PROCESS_EVENT_EXEC, 0);
+    proc_secmon(p, SECMON_EXEC, 0, 0, 0, p->args.bytes); /* task 597 */
     mmu_publish_user_code();
     proc_restore_user_registers(p->sp, p->thread_pointer);
     *f = p->context;
@@ -677,6 +678,8 @@ int64_t proc_spawn(struct process *p, const struct exception_frame *f)
     ++proc_children_spawned;
     proc_record_event(child, UOS_PROCESS_EVENT_START, 0);
     mmu_publish_user_code();
+    proc_secmon(p, SECMON_SPAWN, 0, 0, 0, NULL); /* task 597: as the parent, */
+    proc_secmon(p, SECMON_EXEC, 0, 0, 0, args.bytes); /* whose ancestry decides */
     return (int64_t)proc_visible_pid(p, child);
 }
 

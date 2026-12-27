@@ -172,6 +172,13 @@ def run(kernel, disk, output, cycles, duration=None, mixed=False):
                 save()
                 cycle+=1
             guest.expect("datacheck","PASS: OurFS v7 inode reachability")
+            # The runtime security monitor (task 597) must stay quiet all soak.
+            alerts=guest.expect("secmon",r"SECMON on events=(\d+) dropped=\d+ alerts=(\d+)")
+            report["secmon_events"],report["secmon_alerts"]=int(alerts[1]),int(alerts[2])
+            if report["secmon_alerts"]:
+                guest.send("secmon alerts")
+                rows=[guest.wait(r"SECMON alert rule=.*",5).group(0) for _ in range(min(8,report["secmon_alerts"]))]
+                raise RuntimeError(f"Security monitor raised {alerts[2]} alerts during the soak: {rows}")
             guest.poweroff()
             report.update(outcome="PASS",elapsed_seconds=round(time.monotonic()-started,2))
         except Exception as error:

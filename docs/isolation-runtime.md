@@ -111,6 +111,40 @@ renames out, writing its own image, spawn, fork, exec, UDP, TCP, ports,
 environment changes and unveil after lock. The audit log gains `unveil`
 and `syscall-filter` records and its chain still verifies.
 
+## Runtime security monitor
+
+The kernel watches for attack patterns (task 597): tracepoints for exec,
+file access, privilege changes and network connections, plus process
+creation, sandbox denials, logins and debugger calls, feed the rules in
+[lib/secmon.c](../lib/secmon.c). An alert becomes an `alert` record in
+the audit log (argument: rule | detail << 8), and the monitor command
+`secmon` prints the counters; `secmon alerts` also lists the last eight,
+and `secmon off` / `secmon on` switch it. It is on by default.
+
+| Rule | Fires when |
+| --- | --- |
+| net-shell | a shell (SHELL, ULUA, FORTH, UMUX) starts under a process holding a network socket, other than the SSH server |
+| tmp-exec | a program runs from `/tmp` |
+| priv-escalation | a UID change is refused, or a non-root process takes UID 0 |
+| accounts-read | a non-root process, or a network service, touches `/data/.passwd` |
+| boot-write | a non-root process, or a network service, writes or creates under `/boot` |
+| audit-tamper | anything writes, renames or removes `/data/.audit` |
+| foreign-debug | a debugger call names a process that is not the caller's debug child |
+| port-scan | one process connects to 8 different ports within 2 s |
+| fork-bomb | process creation by one process is refused for capacity 5 times within 1 s |
+| low-port | a non-root process listens on a port below 1024 |
+| sandbox-probe | one process gets 5 unveil or syscall-filter refusals within 1 s |
+| login-guess | 3 failed logins within 30 s |
+
+The four new tracepoints are flight kinds `exec`, `file`, `priv` and
+`net`, so tracing scripts can count them too (`trace run exec count by
+code`). Only file calls whose path could name `/boot`, the account file
+or the audit log are resolved for the monitor. `tests/secmon_host.c`
+checks the rules against twelve attacks and 2,000 rounds of ordinary work;
+`scripts/test-secmon-qemu.py` runs `SECATK.ELF`'s twelve attacks in QEMU,
+after ordinary work that must raise no alert, and checks the audit log;
+the kernel soak fails if the monitor raises any alert.
+
 ## OurHV
 
 ### Managed profiles and portable checkpoints

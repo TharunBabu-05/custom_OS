@@ -397,12 +397,41 @@ static int64_t unveil_gate(struct process *p, const struct exception_frame *f)
     }
 }
 
+/* Task 597: report file calls that could touch /boot, the accounts or the
+ * audit log to the security monitor (rights as unveil uses them). */
+static void secmon_gate(struct process *p, const struct exception_frame *f)
+{
+    uint64_t a = ARCH_SYSCALL_ARG(f, 0), b = ARCH_SYSCALL_ARG(f, 1), c = ARCH_SYSCALL_ARG(f, 2),
+             d = ARCH_SYSCALL_ARG(f, 3);
+    switch (ARCH_SYSCALL_NUMBER(f)) {
+        case UOS_SYS_MKDIR:
+        case UOS_SYS_REMOVE: proc_secmon_user_path(p, a, b, UOS_UNVEIL_CREATE); break;
+        case UOS_SYS_REPLACE: proc_secmon_user_path(p, a, b, UOS_UNVEIL_WRITE | UOS_UNVEIL_CREATE); break;
+        case UOS_SYS_OPEN: {
+            unsigned rights = (c & UOS_WRITE ? UOS_UNVEIL_WRITE : 0) | (c & UOS_CREATE ? UOS_UNVEIL_CREATE : 0);
+            proc_secmon_user_path(p, a, b, rights ? rights : UOS_UNVEIL_READ);
+            break;
+        }
+        case UOS_SYS_COPY:
+            proc_secmon_user_path(p, a, b, UOS_UNVEIL_READ);
+            proc_secmon_user_path(p, c, d, UOS_UNVEIL_CREATE);
+            break;
+        case UOS_SYS_RENAME:
+        case UOS_SYS_PUBLISH:
+            proc_secmon_user_path(p, a, b, UOS_UNVEIL_CREATE);
+            proc_secmon_user_path(p, c, d, UOS_UNVEIL_CREATE);
+            break;
+        default: break;
+    }
+}
+
 int64_t syscall_file(struct process *p, struct exception_frame *f)
 {
     uint64_t a = ARCH_SYSCALL_ARG(f, 0), b = ARCH_SYSCALL_ARG(f, 1), c = ARCH_SYSCALL_ARG(f, 2);
     unsigned char buffer[512];
     size_t count = 0;
     enum fs_result r;
+    secmon_gate(p, f);
     int64_t veto = unveil_gate(p, f);
     if (veto) { return veto; }
     switch (ARCH_SYSCALL_NUMBER(f)) {

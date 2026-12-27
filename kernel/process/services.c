@@ -420,7 +420,9 @@ bool proc_sandbox_tcp(const struct process *p, const struct uos_tcp_peer *peer)
 int64_t
 proc_service_listen(struct process *p, uint64_t owner, unsigned port, bool v6, unsigned connections, unsigned bytes)
 {
+    proc_secmon(p, SECMON_NET, 0, SECMON_LISTEN, port, NULL); /* task 597 */
     if (p->namespaces.signed_sandbox) { return UOS_EACCES; }
+    proc_address_space(p)->net_server = true;
     uint64_t predecessor = 0;
     if (p->slot >= SERVICE_SLOT_BASE) {
         for (const struct supervised_service *s = proc_services; s; s = s->next) {
