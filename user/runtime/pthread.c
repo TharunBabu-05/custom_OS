@@ -219,6 +219,7 @@ int pthread_setspecific(pthread_key_t key, const void *value)
     current()->values[key] = value;
     return 0;
 }
+#if defined(__aarch64__)
 static void run_destructors(struct thread_record *t)
 {
     for (unsigned round = 0; round < PTHREAD_DESTRUCTOR_ITERATIONS; ++round) {
@@ -233,6 +234,7 @@ static void run_destructors(struct thread_record *t)
         if (!again) { break; }
     }
 }
+#endif
 
 void __pthread_cleanup_push(struct __pthread_cleanup *c, void (*routine)(void *), void *argument)
 {

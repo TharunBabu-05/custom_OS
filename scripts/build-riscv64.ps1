@@ -140,7 +140,7 @@ try {
     & $clang @flags -Iuser/runtime -c user/runtime/wasm_numeric.c -o $wasmNumeric
     if ($LASTEXITCODE) { throw 'RV64 wasm_numeric build failed' }
     $uwasm="$out/UWASM.ELF"
-    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' user/applications/uwasm.c user/runtime/tcp_io.c $wasmNumeric $runtime -o $uwasm
+    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' user/applications/uwasm.c user/runtime/tcp_io.c user/runtime/wasi_host.c $wasmNumeric $runtime -o $uwasm
     if ($LASTEXITCODE) { throw 'RV64 uwasm build failed' }
     $applications+=$uwasm
     $jitWx="$out/JITWX.ELF"

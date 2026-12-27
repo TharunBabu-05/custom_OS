@@ -168,10 +168,16 @@ jobs:
         uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
-          install: mingw-w64-x86_64-gcc
+          # Clang and lld build the wasm32-wasip1 fixtures (task 608).
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-lld
       - name: Locate native fixture compiler
         shell: msys2 {0}
-        run: echo "OUROS_HOST_CC=$(cygpath -m /mingw64/bin/gcc.exe)" >> "$GITHUB_ENV"
+        run: |
+          echo "OUROS_HOST_CC=$(cygpath -m /mingw64/bin/gcc.exe)" >> "$GITHUB_ENV"
+          echo "OUROS_CLANG=$(cygpath -m /clang64/bin/clang.exe)" >> "$GITHUB_ENV"
       - name: Check documentation and bootstrap target tools
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-doc-sync.ps1
