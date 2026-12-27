@@ -452,3 +452,45 @@ trace run syscall count by caller               where system calls enter
 with known results; `tests/trace_script_host.c` checks the compiler and
 twenty unsafe programs the verifier rejects. Contended acquisitions of
 ticket locks are traced like those of atomic locks.
+
+## Kernel coverage
+
+`scripts/build.ps1 -Target handoff-test -KernelCoverage` (GCC, QEMU only)
+builds into `build/kcov/handoff-test` with `-fsanitize-coverage=trace-pc`:
+every basic block in the kernel's own code calls
+`__sanitizer_cov_trace_pc` ([kernel/core/kcov.c](../kernel/core/kcov.c)),
+which sets the bit for its call site in `kcov_map`, one bit per 4-byte text
+slot. `lib/` is left out (it is shared with user programs and measured by
+the host suites), and so is `arch/aarch64/boot/reset.c`, whose PSCI call
+loads x0 to x3 before a branch that would start an instrumented block. The
+map sits in the retained RAM section, so a warm reset inside one QEMU run
+keeps the earlier boot's blocks. The `kcov` monitor command prints how many
+blocks have run and the map's address.
+
+With `scripts/kcov` on `PYTHONPATH` and `OUROS_KCOV_DIR` set,
+[scripts/kcov/sitecustomize.py](../scripts/kcov/sitecustomize.py) adds a
+QMP socket and `-no-shutdown` to every AArch64 QEMU that boots such a
+kernel, from any test script. It saves the map with `pmemsave` every two
+seconds, before the harness kills QEMU, and when the guest powers off, then
+lets QEMU exit. [scripts/kernel-coverage.py](../scripts/kernel-coverage.py)
+finds each call in the ELF, assigns it to a source and function through the
+linker map, ORs every saved map, writes `build/kernel-coverage/` and holds
+the shared core (`kernel/process`, `kernel/syscall`, `kernel/scheduler`) to
+[docs/kernel-coverage-floor.json](kernel-coverage-floor.json). Floors sit 5
+points per file and 2 in total below the run that set them, because guest
+timing varies; `--update` only raises them.
+
+```text
+python scripts/test-kernel-coverage.py build/ci-fixture/work.img [--update]
+```
+
+That builds the kernel, boots it once to check `kcov`, runs nine process,
+syscall and scheduler suites on it (one retry for a suite that misses a
+timing budget), and merges. The CI `kernel-memory` group runs it. On
+2026-12-27 the shared core reached 39.5% of its 12,501 blocks and the
+kernel 23.1% of 56,460.
+
+The host suites have their own floor: `python scripts/coverage-floor.py`
+measures 19 kernel sources with gcov, including the `ramfs`, `memory`, pipe,
+argument, environment, profile, futex, syscall policy and user heap suites,
+against [docs/coverage-floor.json](coverage-floor.json) (total 88%).

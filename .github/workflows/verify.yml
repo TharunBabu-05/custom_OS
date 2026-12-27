@@ -369,6 +369,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-trace-proc-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Coverage of the real kernel image (task 618): build a -KernelCoverage
+          # kernel, run the process, syscall and scheduler suites on it, merge
+          # the maps QEMU saved and hold the shared core to its floor.
+          python scripts/test-kernel-coverage.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify kernel plan scheduling, process and signal checks (batches 11, 12, 13)
         if: matrix.group == 'kernel-sched'
         run: |
@@ -791,6 +796,7 @@ jobs:
           path: |
             build/ci-checks/*.log
             build/ci-metrics/*.jsonl
+            build/kernel-coverage/
             build/ci-qemu-evidence/
             build/ci-timing/**/*.json
             build/ci-timing/**/*.log
