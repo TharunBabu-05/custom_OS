@@ -494,3 +494,42 @@ The host suites have their own floor: `python scripts/coverage-floor.py`
 measures 19 kernel sources with gcov, including the `ramfs`, `memory`, pipe,
 argument, environment, profile, futex, syscall policy and user heap suites,
 against [docs/coverage-floor.json](coverage-floor.json) (total 88%).
+
+## Syscall fuzzing
+
+`SYSFUZZ.ELF` ([user/applications/sysfuzz.c](../user/applications/sysfuzz.c))
+builds inputs of up to six system calls from the ABI's syscall IDs, leaving
+out the calls that would end it, take the console, sleep or start programs.
+Each argument is a constant, a pointer into a scratch page, a known bad
+pointer, a path, a path's length or an earlier call's result, so handles
+flow from call to call. Every input runs in a forked child that drops to
+uid and gid 4242 (when run as root) and unveils only `/tmp/fz`, `/boot`,
+`/proc` and `/dev`. The fuzzer prints each input before running it, so a
+kernel crash leaves its cause on the console. On a `-KernelCoverage` kernel
+`/proc/kcov` counts the blocks reached, and an input that raised the count
+joins the corpus that later inputs mutate; elsewhere inputs are generated
+without guidance.
+
+```text
+sysfuzz run SECONDS [SEED]   fuzz, then print the corpus
+sysfuzz replay INPUT         one input; prints each call's result
+sysfuzz replay -             inputs from the console, one call per line,
+                             go after each input, end to finish
+```
+
+`scripts/test-syscall-fuzz.py --image IMAGE` boots AArch64, RV64 and x86-64
+guests. On each it replays
+[tests/fuzz/syscall/regressions.txt](../tests/fuzz/syscall/regressions.txt)
+and checks
+[tests/fuzz/syscall/conformance.txt](../tests/fuzz/syscall/conformance.txt),
+where each input lists the results every architecture must return, or the
+result per architecture where the RV64 and x86-64 runtimes still differ (15
+of 25 today, mostly `UOS_ERROR` where the shared core returns `UOS_EFAULT`
+or `UOS_ECHILD`; tasks 613 and 614 should remove them). Then it fuzzes each
+architecture, AArch64 on the coverage kernel when
+`build/kcov/handoff-test` exists. A failed campaign saves the last input to
+`build/syscall-fuzz/crash-ARCH.txt`; once the bug is fixed, that input goes
+into the regressions file. The CI `kernel-memory` group runs 45 seconds per
+architecture. No campaign has crashed a kernel so far: guided runs of
+2,900 to 11,000 inputs reached 1,000 to 2,300 new blocks, and a KASAN
+kernel stayed silent through 3,685 unguided inputs.

@@ -374,6 +374,15 @@ jobs:
           # the maps QEMU saved and hold the shared core to its floor.
           python scripts/test-kernel-coverage.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Syscall fuzzing (task 615): replay the stored inputs and the conformance
+          # set on AArch64, RV64 and x86-64, then fuzz each, AArch64 guided by the
+          # coverage kernel built above.
+          & scripts/build-riscv64.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & scripts/build-x86_64.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-syscall-fuzz.py --image $image --seconds 45
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify kernel plan scheduling, process and signal checks (batches 11, 12, 13)
         if: matrix.group == 'kernel-sched'
         run: |
@@ -797,6 +806,7 @@ jobs:
             build/ci-checks/*.log
             build/ci-metrics/*.jsonl
             build/kernel-coverage/
+            build/syscall-fuzz/
             build/ci-qemu-evidence/
             build/ci-timing/**/*.json
             build/ci-timing/**/*.log

@@ -1,0 +1,18 @@
+# Inputs that once crashed or hung an OurOS kernel, replayed on every
+# architecture by scripts/test-syscall-fuzz.py (task 615). Format: see
+# user/applications/sysfuzz.c. Add the input a failed campaign saved in
+# build/syscall-fuzz/crash-ARCH.txt here once the bug is fixed.
+
+# No campaign has crashed a kernel yet. These ten are corpus entries that
+# reached new AArch64 blocks in a guided run (seed 11), kept so every
+# architecture replays them.
+22:bc43,p9,be59,bbe3,l1,c8000000000000000/46:l3,cfffffffffffffffe,c0,l1,r0,c1/68:p3,c1f,x5,p8,c2e4a9925b580809c,r0
+126:p1,cf555e46b,c100,c0,l8,p7/35:b647,cffffffffffffffff,p7,b219,b334,l1/91:cd90b9410b00df,cffffffffffffffff,x0,r0,x4,l4
+13:c19634f270774c4a,p4,b4fd,p8,p4,b122/91:b60,r0,c7,c3,c7fffffff,p0/90:c100,c1,p8,p4,b2f8,x3/110:l5,c10,l2,c2,c41a2fec9b,bf3d
+98:p4,p7,l7,p7,p5,cffffffffffffffff/113:c0,p4,x0,c0,b35b,c1000000000000007/55:l7,l9,cff,bdbb,x1,c7fffffff/69:bb5d,c10000,c7,r1,c0,l5
+77:c1f,b1be,p1,p7,p6,b2cc/117:p4,b4a8,l5,c8,p0,cfffffffffffffffe/80:c8000000000000000,c0,c1,c703,r1,c0/77:c14dc71fb36ee0d,c100,bb00,l2,c10000,c1c1bf8f005
+84:bafd,c703421a9468c3,b22b,b976,c8,cffffffffffffffff/23:l1,b2b,lb,c0,b1b6,c29ebc06ffc9604/25:c7,b46a,c73106f4,c5453974c21,cff,c0/14:c2,p5,bd8a,x0,b3db,c13484ce3bb5752
+2:b1e,c4448c34f4f,c7fffffff,p3,c7fffffff,x0/71:cfffffffffffffffe,r0,c1,c3baf80d8a2862065,c10,l0/2:b626,x1,c756b5549,c54ea63e9c9,c3e4d55d884c7b6,cff/57:cff,l1,c0,pa,b3bc,l6
+43:cfffffffffffffffe,c7,c40,l0,p2,b58a/50:cffffffff,p5,p8,p2,x0,l2/95:pa,l6,x5,x4,l7,c7/38:x3,p2,l9,x3,bc1a,c8000000000000000/16:c1,c1f,c8000000000000000,l2,p1,c0/112:l9,b10d,p5,c8,c1,c10000
+42:c1000,p8,bacf,baa2,c1dda5177f5577,l0/6:c2,p9,c3,c2eda3243a582b2c3,r0,c40/97:c1,c3,c8,b4ee,l5,c1/57:x0,c0,r2,b4db,p9,b984/103:p7,p0,pb,beed,cd3b5e286a417c5,x4/4:x5,x2,c1f,bbfc,cffffffffffffffff,p3
+129:x4,c29b242db29c2,c12d9dcad9,l7,c7fffffff,c8000000000000000/5:r0,b5bc,c7fffffff,c7e5b6,cff,b25d/115:r1,c32e08cce72,r0,bb74,c1000,cffffffff/58:l3,cff,b8f4,c7fffffff,c1f,c29bf49c3e/46:x0,cff,c1,c8,r3,r2/43:bf0b,c10,bd53,c10000,c11e3dd43943be7,x0

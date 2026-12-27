@@ -1,0 +1,36 @@
+# Syscall conformance across AArch64, RV64 and x86-64 (task 615, closing kernel
+# plan task 561's conformance item). Each line is an input (see
+# user/applications/sysfuzz.c) and the result of each call: one list that all
+# three architectures must return, or ARCH:LIST for each architecture where
+# they differ today. The differences come from the RV64 and x86-64 runtimes
+# that tasks 613 and 614 replace with the shared core; when one converges,
+# scripts/test-syscall-fuzz.py fails until the line is updated.
+
+# The same on all three.
+13:x0,ca,b0,c0,c0,c0 -2
+37:c0,c0,c0,c0,c0,c0 -1
+9:c0,c0,c0,c0,c0,c0 3
+112:c0,c0,c3,c22,cffffffffffffffff,c0 -1
+113:x1,c1000,c0,c0,c0,c0 -1
+92:x0,c0,c0,c0,c0,c0 15
+93:cffffffff,c0,c0,c0,c0,c0 -1
+58:c3e7,b0,c0,c0,c0,c0 -19
+142:c3e7,c0,c0,c0,c0,c0 -14
+97:c63,c0,c0,c0,c0,c0 -1
+
+# Known differences.
+4:x0,c9,c1,c0,c0,c0 aarch64:-2 riscv64:-2 x86_64:-6
+57:x0,c10,c0,c0,c0,c0 aarch64:-2 riscv64:-2 x86_64:-1
+10:c63,b0,c10,c0,c0,c0 aarch64:-1 riscv64:-1 x86_64:-6
+10:c0,x0,c10,c0,c0,c0 aarch64:-1 riscv64:-2 x86_64:-2
+32:x0,c4,b0,c10,c0,c0 aarch64:-2 riscv64:-2 x86_64:-6
+116:x0,c0,c1,c0,c0,c0 aarch64:-2 riscv64:-1 x86_64:-1
+117:x0,c1,c0,c0,c0,c0 aarch64:-2 riscv64:-1 x86_64:-1
+55:x0,c0,c0,c0,c0,c0 aarch64:-2 riscv64:-2 x86_64:-1
+39:x0,c0,c0,c0,c0,c0 aarch64:-2 riscv64:-1 x86_64:-1
+64:c3e7,c0,c0,c0,c0,c0 aarch64:-19 riscv64:-1 x86_64:-1
+125:c3e7,b0,c0,c0,c0,c0 aarch64:-14 riscv64:-1 x86_64:-1
+119:c3e7,c0,c0,c0,c0,c0 aarch64:-14 riscv64:-1 x86_64:-14
+78:c3e7,c0,c0,c0,c0,c0 aarch64:-14 riscv64:-1 x86_64:-14
+77:x0,c0,c0,c0,c0,c0 aarch64:-2 riscv64:-1 x86_64:-2
+118:x0,c0,c0,c0,c0,c0 aarch64:-2 riscv64:-1 x86_64:-2

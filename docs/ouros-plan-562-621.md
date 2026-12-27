@@ -197,8 +197,23 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 26 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 27 of 60. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **615 (2026-12-27): done; QEMU verified locally, CI pending.** `sysfuzz`
+  (app 185) generates syscall sequences from the ABI's IDs with typed
+  arguments and results feeding later calls, runs each in a forked,
+  unprivileged, unveiled child, prints it first, and keeps inputs that
+  raise `/proc/kcov`'s block count on a `-KernelCoverage` kernel.
+  `test-syscall-fuzz.py` (CI kernel-memory group) replays
+  `tests/fuzz/syscall/regressions.txt` and the 25-input conformance set on
+  AArch64, RV64 and x86-64 (10 agree; 15 recorded per architecture, the
+  RV64 and x86-64 runtimes' differences), then fuzzes each for 45 s,
+  AArch64 guided. This closes 561's open conformance and RV64/x86-64
+  fuzzing item. No kernel crash found yet, so the regressions file holds
+  ten kept corpus entries. Open: RV64 and x86-64 are unguided; spawn,
+  fork, exec and sleeps are not fuzzed; x86-64 has no WNOHANG, so a
+  blocking input there waits without a timeout.
 
 - **618 (2026-12-27): done; QEMU verified locally, CI pending.**
   `build.ps1 -KernelCoverage` instruments the kernel's own code with
