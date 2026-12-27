@@ -588,6 +588,9 @@ jobs:
           # Local time across DST changes (task 591).
           python scripts/test-date-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # POSIX thread conformance and stress on four CPUs (task 575).
+          python scripts/test-pthchk-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # WASI preview 1 programs under uwasm (task 608).
           python scripts/test-wasi-qemu.py --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

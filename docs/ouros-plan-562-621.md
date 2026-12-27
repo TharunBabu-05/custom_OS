@@ -197,9 +197,22 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 15 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 16 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **575 (2026-12-27): done; QEMU verified locally, CI pending.** The
+  POSIX thread runtime gains attributes, error-checking and recursive
+  mutexes, timed condition waits on either clock, read-write try locks,
+  barriers, spin locks, 64 thread-specific keys with destructors,
+  `pthread_exit`, cleanup handlers and deferred cancellation (condition
+  waits poll in 50 ms slices so a cancel is seen). A lone thread's timed
+  wait now sleeps instead of failing, since the kernel refuses futex
+  waits in a single-threaded process. `PTHCHK.ELF` (app 175) passes 28
+  cases on four CPUs and an 8-thread malloc, snprintf, sscanf and printf
+  hammer whose 160 printed lines all arrive whole; POSIXCHK threads and
+  THRCHK's 64-thread condition stress still pass (`test-pthchk-qemu.py`).
+  Open: asynchronous cancellation; per-thread stack sizes (fixed 16 KiB);
+  process-shared mutexes are task 578.
 - **608 (2026-12-27): done; QEMU verified locally, CI pending.**
   `uwasm --wasi` implements WASI preview 1 (`user/runtime/wasi_host.c`):
   arguments, environment, realtime and monotonic clocks, `poll_oneoff`

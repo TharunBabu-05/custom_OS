@@ -203,3 +203,24 @@ event-set entry with source `UOS_EVENT_SIGNAL` and that mask as its object
 becomes readable while one of those signals is pending (object zero keeps
 its meaning: any unblocked pending signal). `SIGCHK.ELF` runs 40
 conformance cases (`scripts/test-sigchk-qemu.py`).
+
+### POSIX threads
+
+The POSIX runtime's threads ([user/runtime/pthread.c](../user/runtime/pthread.c))
+cover creation with attributes (detach state; stacks are fixed at 16 KiB,
+so a larger `pthread_attr_setstacksize` is refused), join, detach,
+`pthread_exit`, `pthread_once`, mutexes of the normal, error-checking and
+recursive types, condition variables with `pthread_cond_timedwait` on the
+realtime or monotonic clock (`pthread_condattr_setclock`), read-write locks
+with try variants, barriers, spin locks, and 64 thread-specific keys whose
+destructors run at thread exit (up to four rounds).
+
+Cancellation is deferred only: `pthread_cancel` marks the thread, which
+stops at its next cancellation point (`pthread_testcancel`, `pthread_join`
+and condition waits, which poll in 50 ms slices), runs its cleanup handlers
+last pushed first and its key destructors, and ends with
+`PTHREAD_CANCELED`. `pthread_setcancelstate` defers it;
+`PTHREAD_CANCEL_ASYNCHRONOUS` is refused. malloc and stdio take the
+runtime's heap and stdio locks, so threads can share them.
+`scripts/test-pthchk-qemu.py` runs PTHCHK's cases and an 8-thread malloc
+and stdio hammer on four CPUs.
