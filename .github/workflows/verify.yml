@@ -650,6 +650,9 @@ jobs:
           # Kernel crash dumps from five seeded panics (task 616).
           python scripts/test-crash-dump-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Ten one-line tracing scripts with known results (task 617).
+          python scripts/test-trace-script-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-scheduler.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-ourhv-qemu.py $image

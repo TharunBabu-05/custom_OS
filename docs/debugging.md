@@ -416,3 +416,39 @@ ucrash /data/kernel.core mem=x0         64 bytes of recorded memory at x0
 and checks that `ucrash` reports the exception class, names the probe and
 `crash_panic_test` in the backtrace, lists more than the stack, and shows
 the marker each probe pointed x0 at.
+
+## Tracing scripts
+
+`trace run SCRIPT` compiles a one-line script
+([lib/trace_script.c](../lib/trace_script.c)) to probe bytecode, verifies it
+with the same verifier as loaded probe programs
+([lib/probe_vm.c](../lib/probe_vm.c)), and attaches it to one tracepoint.
+It runs whether or not the trace ring is recording.
+
+```text
+KIND [if FIELD ==|!=|<|> N] count|sum FIELD|hist FIELD [by FIELD]
+
+KIND   syscall irq switch fault rx kswitch reclaim lock
+FIELD  code value cpu elapsed caller
+```
+
+`code`, `value` and `elapsed` are the tracepoint's own fields (for
+`syscall`: the number and its duration in counter ticks; `irq`: the INTID;
+`switch`: the PID; `lock`: the lock address and the wait). `caller` is the
+tracepoint's call site, a stack key that `trace show` names with the
+kernel's symbols. Each CPU keeps a map of up to 32 keys with a count, a sum
+and a log2 histogram (bucket b holds values from 2^(b-1) to 2^b - 1);
+`trace show` merges them and prints the 16 largest rows, `trace off`
+detaches the script. A script that does not compile is refused and the
+active one stays.
+
+```text
+trace run syscall if code == 15 hist elapsed    sleep latency
+trace run lock sum elapsed by code              lock waits per lock
+trace run syscall count by caller               where system calls enter
+```
+
+`scripts/test-trace-script-qemu.py` runs ten scripts against workloads
+with known results; `tests/trace_script_host.c` checks the compiler and
+twenty unsafe programs the verifier rejects. Contended acquisitions of
+ticket locks are traced like those of atomic locks.

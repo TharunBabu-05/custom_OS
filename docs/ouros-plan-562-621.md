@@ -197,9 +197,24 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 13 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 14 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **617 (2026-12-27): done; QEMU verified locally, CI pending.** `trace
+  run KIND [if FIELD OP N] count|sum FIELD|hist FIELD [by FIELD]` compiles
+  in the kernel (`lib/trace_script.c`) to probe bytecode that the existing
+  verifier checks; the VM gained comparisons and map instructions (per-key
+  count, sum and log2 histogram, 32 keys per CPU). Scripts attach to any
+  of the eight flight tracepoints, recording or not, with `caller` as a
+  stack key named by kernel symbols. Ten scripts gave the expected results
+  (`test-trace-script-qemu.py`): 100 forks in a fork storm, a 25 ms sleep
+  in bucket 21, 120 timer interrupts, `exception_dispatch+0xec` as the
+  syscall call site, 857 contended waits on the SMP queue lock; the host
+  test rejects twenty unsafe programs. The ticket-lock path now traces
+  contended acquisitions too. Found and fixed on the way: RCU kept four
+  reader slots while eight CPUs used them (`fix(rcu)`). Open: no
+  file-level tracepoint, so "top files" is not one of the ten; one script
+  at a time.
 - **576 (2026-12-26): done; QEMU verified locally, CI pending.**
   `SA_SIGINFO` handlers get a `siginfo_t` with the sender's PID and UID,
   the code (`SI_USER`, `SI_QUEUE`, `SI_TIMER`, `SEGV_MAPERR`,

@@ -209,6 +209,7 @@
         'lib/password.c'
         'kernel/core/flight.c'
         'lib/probe_vm.c'
+        'lib/trace_script.c'
         'network/packet_capture.c'
         'arch/aarch64/mmu/heap_vm.c'
         'kernel/process/user_vm.c'

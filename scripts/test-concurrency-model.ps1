@@ -11,6 +11,12 @@ try {
     if ($LASTEXITCODE) { throw 'Concurrency replay compilation failed' }
     & $exe
     if ($LASTEXITCODE) { throw 'Concurrency replay failed' }
+    # The tracing language and probe verifier (task 617).
+    $trace=Join-Path $out 'trace-script.exe'
+    & $HostCompiler -std=c11 -O2 -Wall -Wextra -Werror -Wmissing-prototypes -Iinclude tests/trace_script_host.c lib/trace_script.c lib/probe_vm.c -o $trace
+    if ($LASTEXITCODE) { throw 'Tracing script test compilation failed' }
+    & $trace
+    if ($LASTEXITCODE) { throw 'Tracing script tests failed' }
     python scripts/test-concurrency-model.py
     if ($LASTEXITCODE) { throw 'Concurrency model failed' }
 } finally { Pop-Location }

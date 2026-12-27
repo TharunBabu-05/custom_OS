@@ -389,16 +389,26 @@ static bool acquire(struct smp_lock *lock, unsigned slot, uint64_t start, uint64
     uint32_t mine = highest + 1;
     set_ticket(lock, slot, mine);
 
+    uint64_t waited = 0;
     for (unsigned peer = 0; peer < SMP_LOCK_SLOTS; ++peer) {
         if (peer == slot) { continue; }
         for (;;) {
             uint32_t other = ticket(lock, peer);
             if (other != CHOOSING && (!other || other > mine || (other == mine && peer > slot))) { break; }
+            if (!waited) { waited = timer_ticks(); }
             if (timer_ticks() - start >= budget) { goto withdraw; }
             arch_cpu_relax();
         }
     }
-    if (timer_ticks() - start < budget) { return true; }
+    if (timer_ticks() - start < budget) {
+        /* Contended ticket acquisitions are traced like atomic ones (task 617). */
+#if !__STDC_HOSTED__
+        if (waited && flight_active()) {
+            flight_record(FLIGHT_LOCK, waited, (uintptr_t)lock, slot, timer_ticks() - waited);
+        }
+#endif
+        return true;
+    }
 
 withdraw:
     set_ticket(lock, slot, 0);

@@ -11,8 +11,15 @@ enum flight_kind {
     FLIGHT_RECLAIM, /* task 560: code 0 direct, 1 background; value pages freed */
     FLIGHT_LOCK /* task 560: a contended lock; code lock address, value CPU slot */
 };
-extern unsigned flight_recording, flight_probes;
-static inline bool flight_active(void) { return __atomic_load_n(&flight_recording, __ATOMIC_RELAXED) != 0; }
+extern unsigned flight_recording, flight_probes, flight_scripts;
+/* True while the trace ring records or a tracing script watches any
+ * tracepoint (task 617): callers then report their events. */
+static inline bool flight_active(void)
+{
+    return (__atomic_load_n(&flight_recording, __ATOMIC_RELAXED) |
+            __atomic_load_n(&flight_scripts, __ATOMIC_RELAXED)) != 0;
+}
+static inline bool flight_ring_active(void) { return __atomic_load_n(&flight_recording, __ATOMIC_RELAXED) != 0; }
 static inline bool flight_hook_active(unsigned hook)
 { return (__atomic_load_n(&flight_probes, __ATOMIC_RELAXED) & (1u << hook)) != 0; }
 void flight_record(unsigned kind, uint64_t tick, uint64_t code, uint64_t value, uint64_t elapsed);

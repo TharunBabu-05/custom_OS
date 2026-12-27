@@ -8,6 +8,8 @@
 #include "heap.h"
 #include "memory.h"
 #include "user_abi.h"
+#include "crash.h"
+#include "trace_script.h"
 
 enum { FLIGHT_ROWS = 256, FLIGHT_CPUS = SMP_LOCK_SLOTS };
 struct trace_row {
@@ -25,7 +27,20 @@ struct allocator_totals {
     uint64_t heap_alloc, heap_free, buddy_alloc, buddy_free, pcp_alloc, pcp_free;
 };
 static struct allocator_totals first_allocators, last_allocators;
-unsigned flight_recording, flight_probes;
+unsigned flight_recording, flight_probes, flight_scripts;
+
+/* The attached tracing script (task 617) and per-CPU maps. A CPU marks
+ * itself busy while it runs the script; trace run and trace off disarm,
+ * wait for every CPU to leave, and only then change the script. Each map
+ * belongs to one CPU and is reset when its generation is stale. */
+static struct trace_script script;
+static char script_text[96];
+static uint64_t script_generation, script_events;
+static unsigned script_busy[FLIGHT_CPUS];
+static struct {
+    uint64_t generation;
+    struct probe_map map;
+} script_maps[FLIGHT_CPUS];
 
 struct hook_program {
     uint64_t generation;
@@ -47,10 +62,38 @@ static unsigned flight_cpu(void)
     return slot == SMP_LOCK_BOOT ? 0 : slot + 1;
 }
 
-void flight_record(unsigned kind, uint64_t tick, uint64_t code, uint64_t value, uint64_t elapsed)
+static void script_run(unsigned cpu, uint64_t code, uint64_t value, uint64_t elapsed, uint64_t caller)
 {
-    if (!flight_active()) { return; }
+    __atomic_store_n(&script_busy[cpu], 1u, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&flight_scripts, __ATOMIC_SEQ_CST)) {
+        uint64_t generation = __atomic_load_n(&script_generation, __ATOMIC_ACQUIRE);
+        if (script_maps[cpu].generation != generation) {
+            script_maps[cpu].map = (struct probe_map){0};
+            script_maps[cpu].generation = generation;
+        }
+        struct probe_context context = {{0}};
+        context.field[PROBE_CODE] = code;
+        context.field[PROBE_VALUE] = value;
+        context.field[PROBE_CPU] = cpu;
+        context.field[PROBE_ELAPSED] = elapsed;
+        context.field[PROBE_CALLER] = caller;
+        uint64_t counters[PROBE_COUNTERS] = {0};
+        probe_run_map(&script.program, &context, counters, &script_maps[cpu].map);
+        __atomic_fetch_add(&script_events, 1, __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&script_busy[cpu], 0u, __ATOMIC_RELEASE);
+}
+
+static void record(unsigned kind, uint64_t tick, uint64_t code, uint64_t value, uint64_t elapsed, uint64_t caller)
+{
+    bool scripted = (__atomic_load_n(&flight_scripts, __ATOMIC_RELAXED) >> kind) & 1u;
+    if (!scripted && !flight_ring_active()) { return; }
     uint64_t saved = irq_save();
+    if (scripted) { script_run(flight_cpu(), code, value, elapsed, caller); }
+    if (!flight_ring_active()) {
+        irq_restore(saved);
+        return;
+    }
     struct trace_lane *lane = &lanes[flight_cpu()];
     uint64_t next = __atomic_load_n(&lane->head, __ATOMIC_RELAXED) + 1;
     struct trace_row *row = &lane->rows[(next - 1) % FLIGHT_ROWS];
@@ -65,6 +108,9 @@ void flight_record(unsigned kind, uint64_t tick, uint64_t code, uint64_t value, 
     __atomic_store_n(&lane->head, next, __ATOMIC_RELEASE);
     irq_restore(saved);
 }
+
+void flight_record(unsigned kind, uint64_t tick, uint64_t code, uint64_t value, uint64_t elapsed)
+{ record(kind, tick, code, value, elapsed, (uintptr_t)__builtin_return_address(0)); }
 
 static bool read_row(unsigned cpu, uint64_t index, struct trace_row *copy)
 {
@@ -143,7 +189,7 @@ void flight_rx(unsigned type, size_t bytes)
 void flight_syscall(uint64_t code, uint64_t begin)
 {
     uint64_t elapsed = timer_ticks() - begin;
-    flight_record(FLIGHT_SYSCALL, begin, code, 0, elapsed);
+    record(FLIGHT_SYSCALL, begin, code, 0, elapsed, (uintptr_t)__builtin_return_address(0));
     if (flight_hook_active(PROBE_SYSCALL)) {
         flight_sample(PROBE_SYSCALL, code, nanoseconds(elapsed, timer_frequency()));
     }
@@ -151,7 +197,7 @@ void flight_syscall(uint64_t code, uint64_t begin)
 
 void flight_preempt(bool kernel)
 {
-    if (!flight_active()) { return; }
+    if (!flight_ring_active()) { return; }
     uint64_t flags = irq_save();
     uint64_t *counter = &lanes[flight_cpu()].preempt[kernel];
     __atomic_store_n(counter, __atomic_load_n(counter, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
@@ -238,7 +284,7 @@ static void flightview(void)
             }
         }
     }
-    console_write(flight_active() ? "Flight live" : "Flight stopped");
+    console_write(flight_ring_active() ? "Flight live" : "Flight stopped");
     console_write(" calls=");
     console_u64(calls);
     console_write(" overwritten=");
@@ -252,7 +298,7 @@ static void flightview(void)
     console_write(" EL1_switch_samples=");
     console_u64(kernel_switches);
     console_write("\n");
-    struct allocator_totals total = flight_active() ? allocator_totals() : last_allocators;
+    struct allocator_totals total = flight_ring_active() ? allocator_totals() : last_allocators;
     console_write("Heap/slab alloc=");
     console_u64(total.heap_alloc - first_allocators.heap_alloc);
     console_write(" free=");
@@ -426,6 +472,142 @@ static bool probe_command(const char *line)
     return true;
 }
 
+static void script_detach(void)
+{
+    __atomic_store_n(&flight_scripts, 0u, __ATOMIC_SEQ_CST);
+    for (unsigned cpu = 0; cpu < FLIGHT_CPUS; ++cpu) {
+        while (__atomic_load_n(&script_busy[cpu], __ATOMIC_SEQ_CST)) { __asm__ volatile("yield"); }
+    }
+}
+
+static void hex(uint64_t value)
+{
+    static const char digits[] = "0123456789abcdef";
+    char text[19] = "0x";
+    unsigned n = 2, shift = 60;
+    while (shift && !(value >> shift)) { shift -= 4; }
+    for (;; shift -= 4) {
+        text[n++] = digits[(value >> shift) & 15];
+        if (!shift) { break; }
+    }
+    text[n] = 0;
+    console_write(text);
+}
+
+/* Merge the CPUs' maps and print up to 16 rows, the largest first. */
+static struct probe_map merged;
+static void script_show(void)
+{
+    merged = (struct probe_map){0};
+    uint64_t generation = __atomic_load_n(&script_generation, __ATOMIC_ACQUIRE);
+    for (unsigned cpu = 0; cpu < FLIGHT_CPUS; ++cpu) {
+        if (script_maps[cpu].generation != generation) { continue; }
+        const struct probe_map *m = &script_maps[cpu].map;
+        merged.dropped += m->dropped;
+        for (unsigned i = 0; i < PROBE_MAP_KEYS; ++i) {
+            const struct probe_map_entry *e = &m->entry[i];
+            if (!e->used) { continue; }
+            unsigned j = 0;
+            while (j < PROBE_MAP_KEYS && merged.entry[j].used && merged.entry[j].key != e->key) { ++j; }
+            if (j == PROBE_MAP_KEYS) {
+                ++merged.dropped;
+                continue;
+            }
+            struct probe_map_entry *t = &merged.entry[j];
+            t->used = true;
+            t->key = e->key;
+            t->count += e->count;
+            t->sum += e->sum;
+            for (unsigned b = 0; b < PROBE_MAP_BUCKETS; ++b) { t->hist[b] += e->hist[b]; }
+        }
+    }
+    console_write("TRACE script=\"");
+    console_write(script_text);
+    console_write("\" events=");
+    console_u64(__atomic_load_n(&script_events, __ATOMIC_RELAXED));
+    console_write(" dropped=");
+    console_u64(merged.dropped);
+    console_write("\n");
+    bool by_sum = script.action != TRACE_COUNT;
+    for (unsigned shown = 0; shown < 16; ++shown) {
+        struct probe_map_entry *best = NULL;
+        for (unsigned j = 0; j < PROBE_MAP_KEYS; ++j) {
+            struct probe_map_entry *e = &merged.entry[j];
+            if (e->used && (!best || (by_sum ? e->sum > best->sum : e->count > best->count))) { best = e; }
+        }
+        if (!best) { break; }
+        console_write("TRACE key=");
+        hex(best->key);
+        if (script.key_field == PROBE_CALLER) {
+            uint64_t delta;
+            const char *name = crash_kernel_symbol(best->key, &delta);
+            if (name) {
+                console_write(" ");
+                console_write(name);
+                console_write("+");
+                hex(delta);
+            }
+        }
+        console_write(" count=");
+        console_u64(best->count);
+        if (script.action != TRACE_COUNT) {
+            console_write(" sum=");
+            console_u64(best->sum);
+        }
+        if (script.action == TRACE_HIST) {
+            console_write(" hist");
+            for (unsigned b = 0; b < PROBE_MAP_BUCKETS; ++b) {
+                if (!best->hist[b]) { continue; }
+                console_write(" b");
+                console_u64(b);
+                console_write("=");
+                console_u64(best->hist[b]);
+            }
+        }
+        console_write("\n");
+        best->used = false;
+    }
+}
+
+static bool script_command(const char *line)
+{
+    if (same(line, "trace show")) {
+        if (!script.program.count) {
+            console_write("No tracing script attached.\n");
+        } else {
+            script_show();
+        }
+        return true;
+    }
+    if (same(line, "trace off")) {
+        script_detach();
+        console_write("Tracing script detached.\n");
+        return true;
+    }
+    struct trace_script next;
+    const char *error = NULL, *text = line + 10;
+    size_t length = 0;
+    while (text[length]) { ++length; }
+    if (length >= sizeof(script_text) || !trace_compile(text, &next, &error)) {
+        console_write("Trace script rejected: ");
+        console_write(error ? error : "too long");
+        console_write(". Active script retained.\n");
+        return true;
+    }
+    script_detach();
+    script = next;
+    for (size_t i = 0; i <= length; ++i) { script_text[i] = text[i]; }
+    __atomic_store_n(&script_events, 0, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&script_generation, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&flight_scripts, 1u << script.kind, __ATOMIC_SEQ_CST);
+    console_write("Trace script attached to ");
+    console_write(trace_kind_name(script.kind));
+    console_write(" (");
+    console_u64(script.program.count);
+    console_write(" verified instructions).\n");
+    return true;
+}
+
 bool flight_command(const char *line)
 {
     if (same(line, "flightview")) {
@@ -433,8 +615,11 @@ bool flight_command(const char *line)
         return true;
     }
     if (prefix(line, "probe ") && probe_command(line)) { return true; }
+    if (prefix(line, "trace run ") || same(line, "trace show") || same(line, "trace off")) {
+        return script_command(line);
+    }
     if (same(line, "trace start")) {
-        if (flight_active()) {
+        if (flight_ring_active()) {
             console_write("Trace is already recording.\n");
             return true;
         }
@@ -451,13 +636,13 @@ bool flight_command(const char *line)
         return true;
     }
     if (same(line, "trace stop")) {
-        if (flight_active()) { last_allocators = allocator_totals(); }
+        if (flight_ring_active()) { last_allocators = allocator_totals(); }
         __atomic_store_n(&flight_recording, 0, __ATOMIC_RELEASE);
         console_write("Trace stopped.\n");
         return true;
     }
     if (same(line, "trace dump")) {
-        if (flight_active()) {
+        if (flight_ring_active()) {
             console_write("Stop the trace before exporting.\n");
         } else {
             dump();
@@ -465,7 +650,11 @@ bool flight_command(const char *line)
         return true;
     }
     if (same(line, "trace") || same(line, "probe")) {
-        console_write("trace start | stop | dump\nprobe syscall|rx [default|load /PATH|off]\n");
+        console_write(
+            "trace start | stop | dump\ntrace run SCRIPT | show | off\n"
+            "  SCRIPT: KIND [if FIELD ==|!=|<|> N] count|sum FIELD|hist FIELD [by FIELD]\n"
+            "  KIND: syscall irq switch fault rx kswitch reclaim lock; FIELD: code value cpu elapsed caller\n"
+            "probe syscall|rx [default|load /PATH|off]\n");
         return true;
     }
     return false;
