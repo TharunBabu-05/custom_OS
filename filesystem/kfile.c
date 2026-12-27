@@ -1222,6 +1222,16 @@ enum fs_result kfile_stat(uint64_t owner, uint64_t handle, struct kfile_status *
     *status = status_of(fd);
     return FS_OK;
 }
+/* Task 579: the canonical path an open handle names, for checkpoints. */
+enum fs_result kfile_handle_path(uint64_t owner, uint64_t handle, char path[RAMFS_PATH_MAX])
+{
+    if (operating) { return FS_BUSY; }
+    const struct descriptor *fd = lookup(owner, handle);
+    if (!fd || !fd->file || !fd->file->path[0]) { return FS_BAD_HANDLE; }
+    copy(path, fd->file->path, RAMFS_PATH_MAX);
+    path[RAMFS_PATH_MAX - 1] = 0;
+    return FS_OK;
+}
 enum fs_result kfile_ioctl(uint64_t owner, uint64_t handle, unsigned request, void *data, size_t bytes)
 {
     struct descriptor *fd = lookup(owner, handle);

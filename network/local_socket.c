@@ -244,6 +244,19 @@ int64_t local_socket_pair(uint64_t owner, uint64_t ends[2])
     ends[1] = (uint64_t)second;
     return 0;
 }
+/* Task 579: a connected stream end's peer and the packets queued at both
+ * ends, so a checkpoint can tell an empty pipe held at both ends. */
+int64_t local_socket_pipe_state(uint64_t token, uint64_t *peer, unsigned *queued)
+{
+    const struct endpoint *socket = lookup(token);
+    if (!socket || !socket->peer || socket->tty || socket->type != UOS_SOCK_STREAM || socket->write_closed ||
+        socket->peer->write_closed) {
+        return UOS_EBADF;
+    }
+    *peer = socket->peer->token;
+    *queued = socket->count + socket->peer->count;
+    return 0;
+}
 int64_t local_socket_pty(uint64_t owner, uint64_t ends[2])
 {
     int64_t result = local_socket_pair(owner, ends);

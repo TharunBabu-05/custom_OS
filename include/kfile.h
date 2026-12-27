@@ -59,6 +59,8 @@ bool kfile_slice_write(
 enum fs_result
 kfile_pwrite(uint64_t owner, uint64_t handle, const void *buffer, size_t length, uint64_t offset, size_t *count);
 enum fs_result kfile_stat(uint64_t owner, uint64_t handle, struct kfile_status *status);
+/* Task 579: the canonical path an open handle names. */
+enum fs_result kfile_handle_path(uint64_t owner, uint64_t handle, char path[RAMFS_PATH_MAX]);
 enum fs_result kfile_ioctl(uint64_t owner, uint64_t handle, unsigned request, void *data, size_t bytes);
 unsigned kfile_ready(uint64_t owner, uint64_t handle);
 struct uos_file_lock;

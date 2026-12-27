@@ -24,6 +24,8 @@ struct local_packet {
 int64_t local_socket_open(uint64_t owner, unsigned type);
 int64_t local_socket_open_in(uint64_t owner, unsigned type, uint64_t domain);
 int64_t local_socket_pair(uint64_t owner, uint64_t ends[2]);
+/* Task 579: a pipe end's peer and the packets queued at both ends. */
+int64_t local_socket_pipe_state(uint64_t token, uint64_t *peer, unsigned *queued);
 int64_t local_socket_pty(uint64_t owner, uint64_t ends[2]);
 int64_t local_socket_ptmx(uint64_t owner);
 int64_t local_socket_pty_peer(uint64_t token, bool claim);
