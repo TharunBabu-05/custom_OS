@@ -1,0 +1,77 @@
+udbg: DWARF line, frame and variable information loaded
+udbg> break dbgdemo.c:22
+breakpoint updated at ADDR
+udbg> cont
+breakpoint pc=ADDR sp=ADDR x0=ADDR
+  in sum_squares at dbgdemo.c:22
+udbg> locals
+sum_squares:
+  (arg) limit = 3
+  (arg) where = ADDR
+  total = 0
+  i = 1
+udbg> next
+step pc=ADDR sp=ADDR x0=ADDR
+  in sum_squares at dbgdemo.c:23
+udbg> print total
+total = 1
+udbg> bt
+#0 ADDR sum_squares at dbgdemo.c:23
+#1 ADDR app_main at dbgdemo.c:34
+#2 ADDR
+udbg> break dbgdemo.c:14
+breakpoint updated at ADDR
+udbg> cont
+breakpoint pc=ADDR sp=ADDR x0=ADDR
+  in sum_squares at dbgdemo.c:22
+udbg> next
+breakpoint pc=ADDR sp=ADDR x0=ADDR
+  in square at dbgdemo.c:14
+udbg> bt
+#0 ADDR square at dbgdemo.c:14
+#1 ADDR sum_squares at dbgdemo.c:22
+#2 ADDR app_main at dbgdemo.c:34
+#3 ADDR
+udbg> locals
+square:
+  (arg) value = 2
+  result = 1
+udbg> next
+step pc=ADDR sp=ADDR x0=ADDR
+  in square at dbgdemo.c:15
+udbg> locals
+square:
+  (arg) value = 2
+  result = 4
+udbg> watch counter
+watchpoint armed
+udbg> delete dbgdemo.c:14
+breakpoint updated at ADDR
+udbg> delete dbgdemo.c:22
+breakpoint updated at ADDR
+udbg> cont
+watchpoint pc=ADDR sp=ADDR x0=ADDR
+  in sum_squares at dbgdemo.c:23
+udbg> step
+step pc=ADDR sp=ADDR x0=ADDR
+  in sum_squares at dbgdemo.c:21
+udbg> print counter
+counter = 5
+udbg> unwatch
+watchpoint cleared
+udbg> break dbgdemo.c:35
+breakpoint updated at ADDR
+udbg> cont
+breakpoint pc=ADDR sp=ADDR x0=ADDR
+  in app_main at dbgdemo.c:35
+udbg> locals
+app_main:
+  spot = {x = 3, y = 14}
+  letter = 100 'd'
+  total = 14
+udbg> print letter
+letter = 100 'd'
+udbg> cont
+dbgdemo total=14 x=3 y=14 letter=d
+debuggee exit=0
+child exit=0

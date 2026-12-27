@@ -197,8 +197,19 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 28 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 29 of 60. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **605 (2026-12-27): done; QEMU verified locally, CI pending.**
+  `user/runtime/dwarf.c` reads DWARF 2-5 line tables, `.debug_frame` CFI and
+  `.debug_info` functions, parameters, block locals and types. `udbg` gains
+  `break FILE:LINE|FUNCTION`, `next` over calls, CFI backtraces, typed
+  `locals` and `print`, and `watch NAME`; a kernel bug that dropped a
+  watchpoint at every breakpoint or step stop is fixed. `DBGDEMO.ELF` (app
+  186) keeps its DWARF. `test-udbg-qemu.py` (CI kernel-sched group) matches
+  a 25-command transcript; the `dwarf` host suite checks against an Arm GCC
+  fixture and 3,000 corrupted copies. Open: optimized code (location
+  lists), `.eh_frame`, floats and arrays, `finish` and frame selection.
 
 - **582 (2026-12-27): done except the 90 % busy floor; QEMU verified
   locally, CI pending.** Multicore rounds give fair tasks equal 20 ms

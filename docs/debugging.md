@@ -37,6 +37,29 @@ Tracing is available for explicitly launched standalone children on the boot CPU
 Breakpoints modify a private copy of executable text through the kernel. The
 target can read and execute its text while the debugger is attached.
 
+For a program built with GCC's `-g` (DWARF 4 or 5) and left unstripped,
+`udbg` reads the line, frame and variable information from the program
+itself ([user/runtime/dwarf.c](../user/runtime/dwarf.c), task 605):
+
+```text
+break dbgdemo.c:22      break FUNCTION   delete FILE:LINE   a source breakpoint
+next                    to the next line, running calls to their return
+bt                      frames unwound by .debug_frame, with file and line
+locals                  parameters and variables, typed (ints, characters,
+                        pointers, structures one level deep)
+print NAME              one local, or a global from the symbol table
+watch NAME              a hardware watchpoint on a local's or global's word
+```
+
+A watchpoint stays armed across breakpoint and step stops until it fires
+(before the store completes) or `unwatch` clears it. `DBGDEMO.ELF` is built
+with `-O0 -g` and kept unstripped for this. `scripts/test-udbg-qemu.py` types
+a 25-command session and compares the output, with addresses masked, to
+[tests/fixtures/udbg-session.txt](../tests/fixtures/udbg-session.txt); the
+`dwarf` host suite checks the reader against a fixture built by the Arm
+toolchain and against 3,000 corrupted copies. Not read: `.eh_frame`, split
+DWARF, location lists (optimized code), floating-point values and arrays.
+
 `scripts/build.ps1 -Target handoff-test -DebugMemory -KeepBuildFiles`
 builds an opt-in GCC debug kernel in `build/debug-memory/handoff-test`.
 Compiler checks use heap shadow state to detect reads and writes into

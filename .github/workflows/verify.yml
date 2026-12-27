@@ -400,6 +400,9 @@ jobs:
           # Weighted shares, busy time and wake-ups on four CPUs (task 582).
           python scripts/test-fair-smp-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Source-level debugging with udbg (task 605).
+          python scripts/test-udbg-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-cpu-hotplug-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-cyclic-qemu.py $image
