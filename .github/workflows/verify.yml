@@ -198,6 +198,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-native-tools.py --fixtures build/handoff-test/native-fixtures
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # WASI programs compiled for wasm32-wasip1 (task 608).
+          python scripts/test-wasi-qemu.py --fixtures build/handoff-test/wasi-fixtures
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & scripts/test-cluster.ps1 -Prepare -Fixtures build/handoff-test/distributed-fixtures
           python scripts/test-media-host.py --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -205,7 +208,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $editorFixture = Join-Path $PWD 'build/desktop-check/QTESTED.BIN'
           [IO.File]::WriteAllText($editorFixture, ("editor recovery record`n" * 3000), [Text.Encoding]::ASCII)
-          $fixtures = @(Get-ChildItem build/handoff-test/toolchain-fixtures,build/handoff-test/distributed-fixtures,build/handoff-test/native-fixtures,build/desktop-check -File -Filter 'QTEST*' | ForEach-Object FullName)
+          $fixtures = @(Get-ChildItem build/handoff-test/toolchain-fixtures,build/handoff-test/distributed-fixtures,build/handoff-test/native-fixtures,build/handoff-test/wasi-fixtures,build/desktop-check -File -Filter 'QTEST*' | ForEach-Object FullName)
           $result = @(& scripts/image-rpi5.ps1 -Console header -DataVersion 5 -KeepBuildFiles -BuildOnly -CompressBootAssets -CrashSymbols -OurHVGuest -TestBootFile ($fixtures + @($largeFile)))
           $result | Write-Output
           $image = ($result | Where-Object { $_ -like 'IMAGE: *' } | Select-Object -Last 1) -replace '^IMAGE: ', ''
@@ -584,6 +587,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Local time across DST changes (task 591).
           python scripts/test-date-qemu.py $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # WASI preview 1 programs under uwasm (task 608).
+          python scripts/test-wasi-qemu.py --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Signal conformance: SA_SIGINFO, real-time queues, take, event sets (task 576).
           python scripts/test-sigchk-qemu.py $image

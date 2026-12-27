@@ -99,6 +99,30 @@ supported WASI imports. Other host functions and filesystem paths are
 unavailable to the module. Use `-` for empty input and omit the output path
 to display stdout on the shell.
 
+`uwasm --wasi [--dir GUEST:HOST]... [--env NAME=VALUE]... MODULE [ARG]...`
+runs a WASI preview 1 program unchanged
+([user/runtime/wasi_host.c](../user/runtime/wasi_host.c)): `args_*` (the
+module path is argument zero), `environ_*`, `clock_time_get` and
+`clock_res_get` (realtime needs UTC set; monotonic and the CPU clocks
+count from boot), `random_get`, `poll_oneoff` clock sleeps, `sched_yield`,
+`proc_exit`, and the file calls `path_open`, `fd_read`, `fd_write`,
+`fd_seek`, `fd_tell`, `fd_close`, `fd_sync`, `fd_fdstat_get`,
+`fd_filestat_get`, `fd_readdir`, `fd_prestat_*`, `path_filestat_get`,
+`path_create_directory`, `path_remove_directory`, `path_unlink_file` and
+`path_rename`. Each `--dir` preopens HOST under the guest name GUEST (fd 3
+onward, at most four). Paths resolve only inside a preopened directory:
+an absolute path or a `..` component returns `ENOTCAPABLE`, so a module
+without `--dir` reaches no file at all. A WASI run gets 100 million
+interpreter instructions.
+
+```text
+uwasm --wasi --dir /work:/tmp --env MODE=test /boot/APP.WASM input.txt
+```
+
+`scripts/test-wasi-qemu.py` compiles ten C programs in `tests/wasi/` with
+Clang for `wasm32-wasip1` (no libc: `tests/wasi/wasi.h` declares the
+standard imports) and runs them in QEMU.
+
 ## Binary comparison and inspection
 
 `cmp FIRST SECOND` compares the bytes in two files and reports the first

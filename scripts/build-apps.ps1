@@ -181,7 +181,8 @@ try {
         if ($app -eq 'libcchk') { $extra+=@("$out/memory-neon-dispatch.o","$out/memory-neon.o") }
         if ($app -eq 'uwasm') {
             Invoke-Tool gcc ($appFlags+@('-c','user/runtime/wasm_numeric.c','-o',"$out/wasm-numeric.o"))
-            $extra+=@("$out/wasm-numeric.o")
+            Invoke-Tool gcc ($appFlags+@('-c','user/runtime/wasi_host.c','-o',"$out/wasi-host.o"))
+            $extra+=@("$out/wasm-numeric.o","$out/wasi-host.o")
         }
         $segmented=$app -in $segmentedApps
         $linker=if ($segmented) { 'user/runtime/user-segmented.ld' } else { 'user/runtime/user.ld' }

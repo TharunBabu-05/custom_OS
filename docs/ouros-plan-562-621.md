@@ -197,9 +197,24 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 14 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 15 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **608 (2026-12-27): done; QEMU verified locally, CI pending.**
+  `uwasm --wasi` implements WASI preview 1 (`user/runtime/wasi_host.c`):
+  arguments, environment, realtime and monotonic clocks, `poll_oneoff`
+  sleeps, `random_get`, `proc_exit`, and files and directories through a
+  descriptor table, confined to `--dir GUEST:HOST` preopens (absolute
+  paths and `..` return `ENOTCAPABLE`). Ten C programs in `tests/wasi/`,
+  compiled on the host with Clang for `wasm32-wasip1`, run unchanged
+  (`test-wasi-qemu.py`): output, arguments, environment, a 30 ms sleep and
+  UTC, random bytes, file I/O with seek and stat, a directory with
+  readdir, rename and removal, six refused escapes, exit status 42, and a
+  sieve plus recursion; without a preopen the file program reaches no
+  directory. The existing Wasm and JIT cases still pass. Open: no
+  wasi-libc (the programs use a small shim header, so libc-level calls
+  such as `printf` are not exercised); sockets and `fd_pread`/`fd_pwrite`
+  are not implemented; file timestamps are zero.
 - **617 (2026-12-27): done; QEMU verified locally, CI pending.** `trace
   run KIND [if FIELD OP N] count|sum FIELD|hist FIELD [by FIELD]` compiles
   in the kernel (`lib/trace_script.c`) to probe bytecode that the existing

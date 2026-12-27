@@ -2,6 +2,7 @@
 #include "native_object.h"
 #include "wasm_numeric.h"
 #include "tcp_io.h"
+#include "wasi_host.h"
 
 enum {
     TYPES = 64,
@@ -92,7 +93,8 @@ static uint16_t table[TABLE], branches[BRANCHES];
 static unsigned exit_code, fuel = MAX_TICKS;
 static unsigned char module[MAX_MODULE];
 static int64_t files[2] = {-1, -1};
-static bool closed[4], clock_allowed, stdin_allowed;
+static bool closed[4], clock_allowed, stdin_allowed, wasi_mode;
+enum { WASI_BASE = 64 }; /* import ids past this are WASI preview 1 calls (task 608) */
 static int64_t tcp_socket = -1, tcp_deadline;
 static struct uos_tcp_peer allowed_peer;
 
@@ -524,6 +526,21 @@ static bool read_imports(struct cursor *c)
         if ((!word(ns, "wasi_snapshot_preview1") && !word(ns, "wasi_unstable")) || byte(c)) { return false; }
         unsigned type = u32(c);
         if (type >= type_count) { return false; }
+        if (wasi_mode) {
+            const char *signature;
+            bool returns;
+            unsigned call = function_name.bad
+                ? 0
+                : wasi_import(function_name.p, (size_t)(function_name.end - function_name.p), &signature, &returns);
+            if (!call || types[type].parameters != strlen(signature) || types[type].result != (returns ? I32 : 0)) {
+                return false;
+            }
+            for (unsigned p = 0; p < types[type].parameters; ++p) {
+                if (types[type].param[p] != (signature[p] == 'I' ? I64 : I32)) { return false; }
+            }
+            funcs[i] = (struct function){.type = type, .import = WASI_BASE + call};
+            continue;
+        }
         unsigned id = 0;
         while (id < sizeof(imports) / sizeof(*imports) && !word(function_name, imports[id].name)) { ++id; }
         if (id == sizeof(imports) / sizeof(*imports) || types[type].parameters != imports[id].in ||
@@ -1033,6 +1050,11 @@ static bool wasm_io(unsigned which, const uint64_t *args, uint64_t *result)
 
 static bool host(unsigned which, const uint64_t *args, uint64_t *out)
 {
+    if (which > WASI_BASE) {
+        return wasi_call(
+            which - WASI_BASE, args, out, memory.data, memory.declared ? (uint64_t)memory.pages * WASM_PAGE : 0,
+            &terminated, &exit_code);
+    }
     if (which == IMPORT_WRITE || which == IMPORT_READ) { return wasm_io(which, args, out); }
     if (which == IMPORT_EXIT) {
         exit_code = args[0] & 255;
@@ -1245,11 +1267,76 @@ static bool tcp_peer(unsigned arg, struct uos_tcp_peer *peer)
     return true;
 }
 
+/* uwasm --wasi [--dir GUEST:HOST]... [--env NAME=VALUE]... MODULE [ARG]... */
+static char wasi_strings[WASI_MAX_ARGS + WASI_MAX_ENV + 2 * WASI_MAX_PREOPENS][DEV_PATH];
+static int run_wasi(unsigned argc)
+{
+    struct wasi_options o = {0};
+    unsigned used = 0, arg = 2;
+    const char *path = NULL;
+    for (; arg < argc; ++arg) {
+        char *text = wasi_strings[used];
+        if (used == sizeof(wasi_strings) / sizeof(wasi_strings[0]) || uos_arg(arg, text, DEV_PATH) <= 0) { return 2; }
+        ++used;
+        if (!path && (!strcmp(text, "--dir") || !strcmp(text, "--env")) && arg + 1 < argc) {
+            bool dir = !strcmp(text, "--dir");
+            char *value = wasi_strings[used];
+            if (used == sizeof(wasi_strings) / sizeof(wasi_strings[0]) || uos_arg(++arg, value, DEV_PATH) <= 0) {
+                return 2;
+            }
+            ++used;
+            char *colon = strchr(value, ':');
+            if (dir) {
+                if (!colon || o.preopens == WASI_MAX_PREOPENS) { return 2; }
+                *colon = 0;
+                o.guest[o.preopens] = value;
+                o.host[o.preopens++] = colon + 1;
+            } else {
+                if (!strchr(value, '=') || o.envc == WASI_MAX_ENV) { return 2; }
+                o.env[o.envc++] = value;
+            }
+            continue;
+        }
+        if (!path) { path = text; }
+        if (o.argc == WASI_MAX_ARGS) { return 2; }
+        o.argv[o.argc++] = text;
+    }
+    if (!path) {
+        uos_puts("Usage: uwasm --wasi [--dir GUEST:HOST]... [--env NAME=VALUE]... MODULE [ARG]...\n");
+        return 2;
+    }
+    wasi_mode = true;
+    fuel = 100000000; /* general programs run longer than the legacy fixtures; still bounded */
+    size_t bytes;
+    if (!dev_read(path, module, sizeof(module), &bytes) || !parse(bytes)) {
+        uos_puts("uwasm: invalid or unsupported WASI module\n");
+        return 1;
+    }
+    if (instantiate_error || entry == UINT32_MAX || types[funcs[entry].type].parameters) {
+        uos_puts("uwasm: no _start entry point\n");
+        return 1;
+    }
+    if (!wasi_setup(&o)) {
+        uos_puts("uwasm: a preopened directory is missing\n");
+        return 1;
+    }
+    uint64_t value = 0;
+    bool ok = start == UINT32_MAX || execute(start, NULL, &value, 0);
+    if (ok && !terminated && entry != start) { ok = execute(entry, NULL, &value, 0); }
+    wasi_close_all();
+    if (!ok) {
+        uos_puts("uwasm: execution trap or resource limit\n");
+        return 1;
+    }
+    return terminated ? (int)exit_code : 0;
+}
+
 int app_main(void)
 {
     unsigned argc = uos_argc();
     char input[DEV_PATH];
     unsigned arg = 1;
+    if (argc >= 2 && uos_arg(1, input, sizeof(input)) > 0 && !strcmp(input, "--wasi")) { return run_wasi(argc); }
     if (argc < 2 || argc > 7 || uos_arg(arg, input, sizeof(input)) <= 0) {
         uos_puts(
             "Usage: uwasm [--jit|--profile|--clock|--tcp IP PORT] MODULE [INPUT-FILE|- [NEW-OUTPUT-FILE]] | uwasm -v MODULE\n");
