@@ -122,7 +122,7 @@
     },
     "ELF runtime and native tools": {
       "maturity": "partial",
-      "source_sha256": "3f0a2118c1b6a0b16fff7c99b1459831901e202760a57081a31fe02a87a90eb6",
+      "source_sha256": "64a85d512605b1918381ff6e9f39a727ed3c810ba05e6c671b005b0490811e5f",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -199,7 +199,7 @@
     },
     "TLS and HTTPS": {
       "maturity": "partial",
-      "source_sha256": "974790aff01645a8b1480700fde8982eecbe91f6690b53cbcdbb0cf4e8616e9f",
+      "source_sha256": "6f415662c431c28ca6bd8474bbc1c81e14e801cc1d6585f172f9734b310ff0f3",
       "physical_captures": 3,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -210,7 +210,7 @@
     },
     "SSH, HTTP, chat and distributed networking": {
       "maturity": "partial",
-      "source_sha256": "42723b1d7385c8a57f88b525563b88dfa393db261aa20eb290032c1d76994f49",
+      "source_sha256": "abf438c0b7c14434f7334b8a37779cacfed93ac7533145414e7cf8c48f60b753",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",

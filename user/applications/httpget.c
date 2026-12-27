@@ -6,6 +6,33 @@
 #include <string.h>
 
 static unsigned char anchors[TLS13_BUNDLE_MAX], record[TLS13_LARGE_RECORD_BYTES];
+/* HTTPGET_CRL=PATH (a DER CRL) and HTTPGET_IDENTITY=PATH (certificate DER
+ * then the 32-byte P-256 key, as uhttpd's identity) extend HTTPS (task 590). */
+static unsigned char crl_bytes[2 * PINNED_CERT_MAX];
+static struct tls13_certificate crl;
+static struct tls_net_server client_identity;
+static bool tls_options(struct tls13_roots *roots)
+{
+    char path[256];
+    size_t bytes;
+    if (uos_getenv("HTTPGET_CRL", path, sizeof(path)) > 0 && path[0]) {
+        if (!tls_file(path, crl_bytes, sizeof(crl_bytes), &bytes)) {
+            uos_puts("httpget: cannot read HTTPGET_CRL.\n");
+            return false;
+        }
+        crl = (struct tls13_certificate){crl_bytes, bytes};
+        roots->crls = &crl;
+        roots->crl_count = 1;
+    }
+    if (uos_getenv("HTTPGET_IDENTITY", path, sizeof(path)) > 0 && path[0]) {
+        if (!tls_net_identity_bundle(&client_identity, path)) {
+            uos_puts("httpget: cannot read HTTPGET_IDENTITY.\n");
+            return false;
+        }
+        roots->identity = &client_identity.identity;
+    }
+    return true;
+}
 static struct tls13_session session;
 enum { DOWNLOAD_LIMIT = 256 * 1024 };
 static unsigned char download_bytes[DOWNLOAD_LIMIT];
@@ -289,6 +316,7 @@ int app_main(void)
             uos_puts("HTTPS root trust unavailable.\n");
             return 1;
         }
+        if (!tls_options(&roots)) { return 1; }
     }
     char origin[254];
     memcpy(origin, host, uos_length(host) + 1);
@@ -320,7 +348,10 @@ connect:
         if (tls13_connect_http_cached(&tls, &transport, host, (uint16_t)peer_port, &roots, &session, &auth) !=
             TLS13_CLIENT_OK) {
             tls_net_close(&tcp);
-            uos_puts(auth == TLS13_AUTH_NAME ? "HTTPS certificate hostname rejected.\n" : "HTTPS handshake failed.\n");
+            uos_puts(
+                auth == TLS13_AUTH_NAME              ? "HTTPS certificate hostname rejected.\n"
+                    : auth == TLS13_AUTH_CERTIFICATE ? "HTTPS handshake failed: certificate path refused.\n"
+                                                     : "HTTPS handshake failed.\n");
             return 1;
         }
         tls13_receive_buffer(&tls, record);

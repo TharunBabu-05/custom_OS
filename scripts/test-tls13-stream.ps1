@@ -73,6 +73,9 @@ try {
         if ($LASTEXITCODE) { throw 'Could not extract the fixture private scalar' }
         & node $fixture (Join-Path $out 'peer.exe') root.der leaf.key chain.pem leaf.der intermediate.der key.bin
         if ($LASTEXITCODE) { throw 'TLS interop test failed' }
+        # Client certificates in both directions against Python's OpenSSL (task 590).
+        & python (Join-Path $PSScriptRoot 'tls-client-cert-cases.py') --peer (Join-Path $out 'peer.exe') --openssl $OpenSsl
+        if ($LASTEXITCODE) { throw 'TLS client certificate cases failed' }
         if ($Qemu) {
             & python (Join-Path $PSScriptRoot 'test-tls13-qemu.py') $out
             if ($LASTEXITCODE) { throw 'QEMU TLS interop test failed' }

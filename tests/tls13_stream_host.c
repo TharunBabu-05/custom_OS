@@ -257,14 +257,45 @@ int main(int argc, char **argv)
             {intermediate, load(argv[3], intermediate, sizeof(intermediate))}};
         unsigned char key[32];
         if (!chain[0].bytes || !chain[1].bytes || load(argv[4], key, sizeof(key)) != sizeof(key)) { return 2; }
-        const struct tls13_identity identity = {chain, 2, sign_hash, key};
+        struct tls13_identity identity = {.chain = chain, .count = 2, .sign = sign_hash, .context = key};
+        /* TLS13_CLIENT_CA=DER: require a client certificate from it (task 590). */
+        static unsigned char client_ca[PINNED_CERT_MAX];
+        struct tls13_certificate client_anchor;
+        struct tls13_roots clients;
+        const char *ca_path = getenv("TLS13_CLIENT_CA");
+        if (ca_path) {
+            client_anchor = (struct tls13_certificate){client_ca, load(ca_path, client_ca, sizeof(client_ca))};
+            if (!client_anchor.bytes) { return 2; }
+            clients = (struct tls13_roots){.anchors = &client_anchor, .count = 1, .now = (uint64_t)time(NULL)};
+            identity.clients = &clients;
+        }
         result = tls13_accept_http(&channel, &io, &identity);
         crypto_wipe(key, sizeof(key));
+        if (result == TLS13_CLIENT_OK && channel.peer_authenticated) {
+            fprintf(stderr, "TLS client certificate=");
+            for (unsigned i = 0; i < 32; ++i) { fprintf(stderr, "%02x", channel.peer_certificate[i]); }
+            fprintf(stderr, "\n");
+        }
     } else if (argc == 6 && !strcmp(argv[1], "client")) {
         struct tls13_certificate root = {cert, load(argv[2], cert, sizeof(cert))};
         if (!root.bytes) { return 2; }
         uint64_t now = !strcmp(argv[4], "now") ? (uint64_t)time(NULL) : strtoull(argv[4], NULL, 10);
-        const struct tls13_roots roots = {.anchors = &root, .count = 1, .now = now};
+        struct tls13_roots roots = {.anchors = &root, .count = 1, .now = now};
+        /* TLS13_CLIENT_CERT=DER and TLS13_CLIENT_KEY=32-byte scalar: answer a
+         * CertificateRequest with this identity (task 590). */
+        static unsigned char client_cert[PINNED_CERT_MAX], client_key[32];
+        struct tls13_certificate client_chain;
+        struct tls13_identity client;
+        const char *cert_path = getenv("TLS13_CLIENT_CERT"), *key_path = getenv("TLS13_CLIENT_KEY");
+        if (cert_path && key_path) {
+            client_chain = (struct tls13_certificate){client_cert, load(cert_path, client_cert, sizeof(client_cert))};
+            if (!client_chain.bytes || load(key_path, client_key, sizeof(client_key)) != sizeof(client_key)) {
+                return 2;
+            }
+            client =
+                (struct tls13_identity){.chain = &client_chain, .count = 1, .sign = sign_hash, .context = client_key};
+            roots.identity = &client;
+        }
         result = tls13_connect_http(&channel, &io, argv[3], NULL, NULL, &roots, &auth);
     } else {
         return 2;

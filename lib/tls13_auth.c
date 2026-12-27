@@ -122,21 +122,39 @@ static size_t certificate(struct bytes in, struct tls13_certificate chain[TLS13_
     return count;
 }
 
-static void certificate_verify_hash(const unsigned char *digest, size_t bytes, unsigned char signed_hash[32])
+void tls13_certificate_verify_digest(
+    const char *context, const unsigned char *digest, size_t bytes, unsigned char signed_hash[32])
 {
-    static const char context[] = "TLS 1.3, server CertificateVerify";
     unsigned char spaces[64];
     for (size_t i = 0; i < sizeof(spaces); ++i) { spaces[i] = 0x20; }
     struct sha256 hash;
     sha256_init(&hash);
     sha256_update(&hash, spaces, sizeof(spaces));
-    sha256_update(&hash, context, sizeof(context)); /* Includes the zero separator. */
+    size_t context_bytes = 1;
+    while (context[context_bytes - 1]) { ++context_bytes; }
+    sha256_update(&hash, context, context_bytes); /* Includes the zero separator. */
     sha256_update(&hash, digest, bytes);
     sha256_final(&hash, signed_hash);
 }
 
 void tls13_certificate_verify_hash(const unsigned char digest[32], unsigned char signed_hash[32])
-{ certificate_verify_hash(digest, 32, signed_hash); }
+{ tls13_certificate_verify_digest("TLS 1.3, server CertificateVerify", digest, 32, signed_hash); }
+
+bool tls13_certificate_request(const void *body, size_t bytes, bool *ecdsa_p256)
+{
+    struct bytes in = {body, bytes}, context, list, tag, extension, schemes;
+    bool seen = false;
+    *ecdsa_p256 = false;
+    if (!body || !vector(&in, 1, &context) || context.n || !vector(&in, 2, &list) || in.n) { return false; }
+    while (list.n) {
+        if (!take(&list, 2, &tag) || !vector(&list, 2, &extension)) { return false; }
+        if (u16(tag.p) != 13) { continue; }
+        if (seen || !vector(&extension, 2, &schemes) || extension.n || !schemes.n || (schemes.n & 1)) { return false; }
+        seen = true;
+        for (size_t i = 0; i < schemes.n; i += 2) { *ecdsa_p256 |= u16(schemes.p + i) == TLS13_ECDSA_P256_SHA256; }
+    }
+    return seen;
+}
 
 /* CertificateVerify (RFC 8446 4.4.3) for the schemes a key type allows. */
 static bool certificate_verify_valid(
@@ -195,9 +213,16 @@ enum tls13_auth_result tls13_authenticate_peer(
     if (!transcript || length > TLS13_TRANSCRIPT_MAX || !secret || !name || (!trust && !roots)) {
         return TLS13_AUTH_FORMAT;
     }
-    struct bytes in = {transcript, length}, body[sizeof(types)], type;
+    struct bytes in = {transcript, length}, body[sizeof(types)], type, request;
     size_t offsets[sizeof(types)];
+    bool ecdsa_p256;
     for (size_t i = 0; i < sizeof(types); ++i) {
+        /* An optional CertificateRequest follows EncryptedExtensions. */
+        if (i == 3 && in.n && in.p[0] == 13 &&
+            (!take(&in, 1, &type) || !vector(&in, 3, &request) ||
+             !tls13_certificate_request(request.p, request.n, &ecdsa_p256))) {
+            return TLS13_AUTH_FORMAT;
+        }
         offsets[i] = length - in.n;
         if (!take(&in, 1, &type) || type.p[0] != types[i] || !vector(&in, 3, &body[i])) { return TLS13_AUTH_FORMAT; }
     }
@@ -238,6 +263,45 @@ enum tls13_auth_result tls13_authenticate_peer(
     if (!verify_finished(server.suite, secret, digest, body[5])) { return TLS13_AUTH_FINISHED; }
     if (signature_scheme) { *signature_scheme = scheme; }
     if (valid_until) { *valid_until = cert.not_after; }
+    return TLS13_AUTH_OK;
+}
+
+enum tls13_auth_result tls13_authenticate_client(
+    const void *transcript, size_t certificate_at, size_t length, unsigned suite, const struct tls13_roots *clients,
+    unsigned char peer[32], size_t *finished)
+{
+    if (!transcript || certificate_at > length || length > TLS13_TRANSCRIPT_MAX || !clients || !peer || !finished ||
+        !tls13_hash_size(suite)) {
+        return TLS13_AUTH_FORMAT;
+    }
+    struct bytes in = {(const unsigned char *)transcript + certificate_at, length - certificate_at}, type, body, verify,
+                 algorithm, signature;
+    struct tls13_certificate chain[TLS13_CERT_CHAIN_MAX];
+    if (!take(&in, 1, &type) || type.p[0] != 11 || !vector(&in, 3, &body)) { return TLS13_AUTH_FORMAT; }
+    size_t count = certificate(body, chain), verify_at = length - in.n;
+    if (!count) { return TLS13_AUTH_CERTIFICATE; }
+    if (!take(&in, 1, &type) || type.p[0] != 15 || !vector(&in, 3, &verify) || !take(&verify, 2, &algorithm) ||
+        !vector(&verify, 2, &signature) || verify.n) {
+        return TLS13_AUTH_FORMAT;
+    }
+    *finished = length - in.n;
+    const struct x509_trust anchors = {
+        .anchors = clients->anchors,
+        .count = clients->count,
+        .crls = clients->crls,
+        .crl_count = clients->crl_count,
+        .now = clients->now};
+    struct pinned_cert cert;
+    if (x509_verify_path(chain, count, &anchors, NULL, X509_CLIENT, &cert) != CERT_OK) {
+        return TLS13_AUTH_CERTIFICATE;
+    }
+    unsigned char digest[TLS13_HASH_MAX];
+    tls13_suite_hash(suite, transcript, verify_at, digest);
+    if (!certificate_verify_valid(
+            &cert, u16(algorithm.p), "TLS 1.3, client CertificateVerify", digest, tls13_hash_size(suite), signature)) {
+        return TLS13_AUTH_SIGNATURE;
+    }
+    memcpy(peer, cert.digest, 32);
     return TLS13_AUTH_OK;
 }
 

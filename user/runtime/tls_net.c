@@ -371,14 +371,16 @@ bool tls_net_identity_load(struct tls_net_server *server, const char *certificat
         int64_t key = uos_key_find(private_key + 1);
         if (key <= 0 || uos_key_public((uint64_t)key, public)) { return false; }
         server->key_handle = (uint64_t)key;
-        server->identity = (struct tls13_identity){server->chain, count, keyring_sign_tls, &server->key_handle};
+        server->identity = (struct tls13_identity){
+            .chain = server->chain, .count = count, .sign = keyring_sign_tls, .context = &server->key_handle};
         return true;
     }
     if (!tls_file(private_key, server->key, sizeof(server->key), &key_bytes) || key_bytes != sizeof(server->key)) {
         crypto_wipe(server->key, sizeof(server->key));
         return false;
     }
-    server->identity = (struct tls13_identity){server->chain, count, server_sign, server->key};
+    server->identity =
+        (struct tls13_identity){.chain = server->chain, .count = count, .sign = server_sign, .context = server->key};
     return true;
 }
 bool tls_net_identity_bundle(struct tls_net_server *server, const char *file)
@@ -393,6 +395,7 @@ bool tls_net_identity_bundle(struct tls_net_server *server, const char *file)
     }
     crypto_wipe(material, sizeof(material));
     if (!count) { return false; }
-    server->identity = (struct tls13_identity){server->chain, count, server_sign, server->key};
+    server->identity =
+        (struct tls13_identity){.chain = server->chain, .count = count, .sign = server_sign, .context = server->key};
     return true;
 }

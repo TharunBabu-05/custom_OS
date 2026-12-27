@@ -40,12 +40,17 @@ struct tls13_channel {
     size_t ticket_used;
     bool resumed;
     unsigned char pending[TLS13_CHANNEL_RECORD];
+    /* A server that required client certificates: the client leaf SHA-256. */
+    unsigned char peer_certificate[32];
+    bool peer_authenticated;
 };
 struct tls13_identity {
     const struct tls13_certificate *chain;
     size_t count;
     bool (*sign)(void *, const unsigned char digest[32], unsigned char der[72], size_t *);
     void *context;
+    /* Servers: require a client certificate chaining to these (task 590). */
+    const struct tls13_roots *clients;
 };
 enum tls13_client_result {
     TLS13_CLIENT_OK,

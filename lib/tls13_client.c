@@ -259,7 +259,7 @@ static bool server_extensions(const unsigned char *p, size_t bytes, enum alpn_of
 
 static enum tls13_client_result read_server_flight(
     const struct tls13_io *io, struct record *record, struct tls13_traffic *keys, unsigned char *transcript,
-    size_t *length, enum alpn_offer http, bool *selected, bool resumed, size_t *finished_at)
+    size_t *length, enum alpn_offer http, bool *selected, bool resumed, size_t *finished_at, size_t *request_at)
 {
     static const unsigned char full[] = {8, 11, 15, 20}, abbreviated[] = {8, 20};
     const unsigned char *order = resumed ? abbreviated : full;
@@ -281,6 +281,14 @@ static enum tls13_client_result read_server_flight(
         *length += record->size;
         while (*length - cursor >= 4) {
             size_t message = message_bytes(transcript + cursor);
+            /* A full handshake may carry a CertificateRequest before Certificate. */
+            if (!resumed && index == 1 && transcript[cursor] == 13 && !*request_at) {
+                if (message > TLS13_TRANSCRIPT_MAX - cursor) { return TLS13_CLIENT_AUTH; }
+                if (message > *length - cursor) { break; }
+                *request_at = cursor;
+                cursor += message;
+                continue;
+            }
             if (transcript[cursor] != order[index] || message > TLS13_TRANSCRIPT_MAX - cursor) {
                 return TLS13_CLIENT_AUTH;
             }
@@ -408,7 +416,10 @@ static enum tls13_client_result request_with_record(
     size_t hash_bytes = tls13_hash_size(suite);
     result = TLS13_CLIENT_RECORD;
     if (!traffic_keys(&server, suite, secrets.server) || !traffic_keys(&client, suite, secrets.client)) { goto done; }
-    result = read_server_flight(io, &record, &server, transcript, &length, false, &selected, false, NULL);
+    size_t request_at = 0;
+    result = read_server_flight(io, &record, &server, transcript, &length, false, &selected, false, NULL, &request_at);
+    /* This pinned request path has no client certificate to offer. */
+    if (result == TLS13_CLIENT_OK && request_at) { result = TLS13_CLIENT_AUTH; }
     if (result != TLS13_CLIENT_OK) { goto done; }
     *auth = tls13_authenticate_peer(
         transcript, length, secrets.server, hash_bytes, name, trust, trust_context, NULL, NULL, NULL);
@@ -518,6 +529,64 @@ static bool application_keys(
     return ok;
 }
 
+/* The client's Certificate and, with an identity the server accepts, its
+ * CertificateVerify (RFC 8446 4.4.2-4.4.3), appended to the transcript. */
+static bool client_certificate(
+    unsigned char *transcript, size_t *length, size_t request_at, unsigned suite, const struct tls13_identity *identity)
+{
+    bool ecdsa_p256;
+    if (!tls13_certificate_request(
+            transcript + request_at + 4, message_bytes(transcript + request_at) - 4, &ecdsa_p256)) {
+        return false;
+    }
+    if (!ecdsa_p256 || !identity || !identity->chain || !identity->sign || identity->count > TLS13_CERT_CHAIN_MAX) {
+        identity = NULL;
+    }
+    size_t at = *length, list_bytes = 0, count = identity ? identity->count : 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!identity->chain[i].der || !identity->chain[i].bytes || identity->chain[i].bytes > PINNED_CERT_MAX) {
+            return false;
+        }
+        list_bytes += identity->chain[i].bytes + 5;
+    }
+    if (at + 8 + list_bytes + 8 + 72 > TLS13_TRANSCRIPT_MAX - 4 - TLS13_HASH_MAX) { return false; }
+    transcript[at] = 11;
+    transcript[at + 1] = (unsigned char)((list_bytes + 4) >> 16);
+    put16(transcript + at + 2, list_bytes + 4);
+    transcript[at + 4] = 0;
+    transcript[at + 5] = (unsigned char)(list_bytes >> 16);
+    put16(transcript + at + 6, list_bytes);
+    at += 8;
+    for (size_t i = 0; i < count; ++i) {
+        const struct tls13_certificate *cert = &identity->chain[i];
+        transcript[at] = (unsigned char)(cert->bytes >> 16);
+        put16(transcript + at + 1, cert->bytes);
+        copy_bytes(transcript + at + 3, cert->der, cert->bytes);
+        at += 3 + cert->bytes;
+        put16(transcript + at, 0);
+        at += 2;
+    }
+    if (count) {
+        unsigned char hash[TLS13_HASH_MAX], digest[32], signature[72];
+        size_t signed_bytes = sizeof(signature);
+        tls13_suite_hash(suite, transcript, at, hash);
+        tls13_certificate_verify_digest("TLS 1.3, client CertificateVerify", hash, tls13_hash_size(suite), digest);
+        if (!identity->sign(identity->context, digest, signature, &signed_bytes) || signed_bytes < 8 ||
+            signed_bytes > sizeof(signature)) {
+            return false;
+        }
+        transcript[at] = 15;
+        transcript[at + 1] = 0;
+        put16(transcript + at + 2, signed_bytes + 4);
+        put16(transcript + at + 4, TLS13_ECDSA_P256_SHA256);
+        put16(transcript + at + 6, signed_bytes);
+        copy_bytes(transcript + at + 8, signature, signed_bytes);
+        at += 8 + signed_bytes;
+    }
+    *length = at;
+    return true;
+}
+
 static bool trust_id(const struct tls13_roots *roots, unsigned char digest[32])
 {
     if (!roots || !roots->anchors || !roots->count || roots->count > TLS13_CERT_CHAIN_MAX ||
@@ -568,10 +637,10 @@ static enum tls13_client_result connect_profile(
     size_t hash_bytes = tls13_hash_size(suite);
     status = TLS13_CLIENT_RECORD;
     if (!traffic_keys(&peer, suite, keys.server) || !traffic_keys(&local, suite, keys.client)) { goto done; }
-    size_t server_finished = 0;
+    size_t server_finished = 0, request_at = 0;
     bool selected = false;
     status = read_server_flight(
-        io, &record, &peer, transcript, &length, http, &selected, channel->resumed, &server_finished);
+        io, &record, &peer, transcript, &length, http, &selected, channel->resumed, &server_finished, &request_at);
     if (status != TLS13_CLIENT_OK) { goto done; }
     channel->http11 = http == ALPN_HTTP11 && selected;
     if (channel->resumed) {
@@ -590,10 +659,20 @@ static enum tls13_client_result connect_profile(
     }
     status = TLS13_CLIENT_AUTH;
     if (*auth != TLS13_AUTH_OK) { goto done; }
+    /* Application keys come from the transcript through server Finished. */
     tls13_suite_hash(suite, transcript, length, hash);
+    unsigned char client_hash[TLS13_HASH_MAX];
+    size_t client_flight = length;
+    copy_bytes(client_hash, hash, hash_bytes);
+    if (request_at) {
+        if (!client_certificate(transcript, &length, request_at, suite, roots ? roots->identity : NULL)) { goto done; }
+        tls13_suite_hash(suite, transcript, length, client_hash);
+    }
     finished[3] = (unsigned char)hash_bytes;
     status = TLS13_CLIENT_IO;
-    if (tls13_suite_finished(suite, keys.client, hash, finished + 4) &&
+    if (tls13_suite_finished(suite, keys.client, client_hash, finished + 4) &&
+        (length == client_flight ||
+         send_protected(io, &record, &local, HANDSHAKE, transcript + client_flight, length - client_flight)) &&
         send_protected(io, &record, &local, HANDSHAKE, finished, 4 + hash_bytes) &&
         application_keys(channel, &keys, hash, false)) {
         status = TLS13_CLIENT_OK;
@@ -754,6 +833,9 @@ static bool server_flight(
     unsigned char *transcript, size_t *length, const struct tls13_identity *identity, const unsigned char secret[32],
     bool http11)
 {
+    /* CertificateRequest: empty context, signature_algorithms (task 590) */
+    static const unsigned char request[] = {13, 0, 0, 21, 0, 0, 18, 0, 13, 0, 14, 0, 12,
+                                            4,  3, 5, 3,  8, 4, 8,  5, 8,  6, 8,  7};
     unsigned char encrypted_extensions[] = {8, 0, 0, 2, 0, 0}, hash[32], signed_hash[32], signature[72];
     size_t begin = *length, at = begin + sizeof(encrypted_extensions), list_bytes = 0;
     size_t extension_bytes = http11 ? sizeof(http11_extension) : 0;
@@ -762,12 +844,18 @@ static bool server_flight(
         if (!cert->der || !cert->bytes || cert->bytes > PINNED_CERT_MAX) { return false; }
         list_bytes += cert->bytes + 5;
     }
-    if (at + extension_bytes + 8 + list_bytes + 8 + sizeof(signature) + 36 > TLS13_TRANSCRIPT_MAX) { return false; }
+    if (at + extension_bytes + sizeof(request) + 8 + list_bytes + 8 + sizeof(signature) + 36 > TLS13_TRANSCRIPT_MAX) {
+        return false;
+    }
     encrypted_extensions[3] = (unsigned char)(2 + extension_bytes);
     encrypted_extensions[5] = (unsigned char)extension_bytes;
     copy_bytes(transcript + begin, encrypted_extensions, sizeof(encrypted_extensions));
     copy_bytes(transcript + at, http11_extension, extension_bytes);
     at += extension_bytes;
+    if (identity->clients) {
+        copy_bytes(transcript + at, request, sizeof(request));
+        at += sizeof(request);
+    }
     transcript[at++] = 11;
     put24(transcript + at, list_bytes + 4);
     at += 3;
@@ -854,16 +942,54 @@ static enum tls13_client_result accept_profile(
     status = TLS13_CLIENT_IO;
     if (!send_protected(io, &record, &local, HANDSHAKE, transcript + start, length - start)) { goto done; }
     tls13_hash(transcript, length, hash);
-    status = receive(io, &record);
-    if (status == TLS13_CLIENT_OK && record.type == CCS && record.size == 1 && record.data[RECORD_HEADER] == 1) {
-        status = receive(io, &record);
-    }
-    if (status != TLS13_CLIENT_OK) { goto done; }
+    /* The client flight: Certificate and CertificateVerify when requested,
+     * then Finished, in one or more records. */
+    size_t client_at = length, finished_at = 0;
+    bool ccs = false;
     status = TLS13_CLIENT_AUTH;
-    unsigned char *verify = record.data + RECORD_HEADER;
-    if (unprotect(&record, &peer) && record.type == HANDSHAKE && record.size == 36 && verify[0] == 20 &&
-        message_bytes(verify) == 36 && tls13_suite_finished(suite, keys.client, hash, finished) &&
+    for (unsigned records = 0; records < 8 && !finished_at; ++records) {
+        enum tls13_client_result r = receive(io, &record);
+        if (r != TLS13_CLIENT_OK) {
+            status = r;
+            goto done;
+        }
+        if (record.type == CCS && !ccs && !peer.sequence && record.size == 1 && record.data[RECORD_HEADER] == 1) {
+            ccs = true;
+            continue;
+        }
+        if (!unprotect(&record, &peer) || record.type != HANDSHAKE || !record.size ||
+            record.size > TLS13_TRANSCRIPT_MAX - length) {
+            goto done;
+        }
+        copy_bytes(transcript + length, record.data + RECORD_HEADER, record.size);
+        length += record.size;
+        for (size_t cursor = client_at;
+             length - cursor >= 4 && message_bytes(transcript + cursor) <= length - cursor;) {
+            if (transcript[cursor] == 20) {
+                if (cursor + 36 != length) { goto done; }
+                finished_at = cursor;
+                break;
+            }
+            if (!identity->clients || (transcript[cursor] != 11 && transcript[cursor] != 15)) { goto done; }
+            cursor += message_bytes(transcript + cursor);
+        }
+    }
+    if (!finished_at) { goto done; }
+    if (identity->clients) {
+        size_t verified_end = 0;
+        if (tls13_authenticate_client(
+                transcript, client_at, finished_at, suite, identity->clients, channel->peer_certificate,
+                &verified_end) != TLS13_AUTH_OK ||
+            verified_end != finished_at) {
+            goto done;
+        }
+    }
+    unsigned char client_hash[32];
+    tls13_hash(transcript, finished_at, client_hash);
+    unsigned char *verify = transcript + finished_at;
+    if (message_bytes(verify) == 36 && tls13_suite_finished(suite, keys.client, client_hash, finished) &&
         crypto_equal(verify + 4, finished, sizeof(finished)) && application_keys(channel, &keys, hash, true)) {
+        channel->peer_authenticated = identity->clients != NULL;
         channel->group = TLS13_P256;
         channel->signature_scheme = TLS13_ECDSA_P256_SHA256;
         channel->http11 = client.http11;
