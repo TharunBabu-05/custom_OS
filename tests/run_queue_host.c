@@ -178,6 +178,53 @@ static void fair_and_realtime(void)
     puts("PASS: deadline, then real-time priority, then lowest virtual runtime with FIFO ties.");
 }
 
+/* Task 582: with fair_global, a lane takes the fair task with the lowest
+ * virtual runtime from any queue, unless its own best is within
+ * fair_locality of it; deadline and real-time tasks stay with their queue. */
+static void global_fair(void)
+{
+    struct run_queue q = {.online = 3, .fair_global = true, .fair_locality = 50};
+    struct run_link links[6] = {0};
+    unsigned picks[RUN_QUEUE_CPUS], stolen;
+    static const uint64_t vruntime[4] = {100, 200, 1000, 1100};
+    for (unsigned i = 0; i < 4; ++i) {
+        run_queue_push_policy(&q, &links[i], i, i / 2, 3, 2, false, 0);
+        links[i].vruntime = vruntime[i];
+    }
+    assert(links[0].cpu == 0 && links[1].cpu == 0 && links[2].cpu == 1 && links[3].cpu == 1);
+    assert(run_queue_select(&q, picks, &stolen) == 3 && picks[0] == 0 && picks[1] == 1 && stolen == 1);
+    assert(run_queue_select(&q, picks, &stolen) == 3 && picks[0] == 2 && picks[1] == 3 && stolen == 1 && !q.ready);
+
+    /* Within the locality window a lane keeps its own task. */
+    for (unsigned i = 0; i < 4; ++i) {
+        run_queue_push_policy(&q, &links[i], i, i / 2, 3, 2, false, 0);
+        links[i].vruntime = i < 2 ? 100 + i : 130 + i;
+    }
+    assert(run_queue_select(&q, picks, &stolen) == 3 && picks[0] == 0 && picks[1] == 2 && !stolen);
+    assert(run_queue_select(&q, picks, &stolen) == 3 && picks[0] == 1 && picks[1] == 3 && !stolen && !q.ready);
+
+    /* A remote deadline or real-time task is not taken as fair work, and an
+     * empty lane still finds the best fair task. */
+    run_queue_push_policy(&q, &links[0], 0, 0, 3, 2, false, 0);
+    links[0].vruntime = 500;
+    run_queue_push_policy(&q, &links[1], 1, 0, 3, 2, false, 0);
+    links[1].vruntime = 10;
+    links[1].rt = 7;
+    run_queue_push_policy(&q, &links[2], 2, 0, 3, 2, false, 0);
+    links[2].vruntime = 400;
+    assert(run_queue_select(&q, picks, &stolen) == 3 && picks[0] == 1 && picks[1] == 2 && stolen == 1);
+    assert(run_queue_select(&q, picks, &stolen) == 1 && picks[0] == 0 && !q.ready);
+
+    /* Affinity still binds: a task allowed only on CPU 0 is not run on CPU 1. */
+    run_queue_push_policy(&q, &links[4], 4, 0, 1, 2, false, 0);
+    links[4].vruntime = 1;
+    run_queue_push_policy(&q, &links[5], 5, 1, 3, 2, false, 0);
+    links[5].vruntime = 900;
+    assert(run_queue_select(&q, picks, &stolen) == 3 && picks[0] == 4 && picks[1] == 5 && !q.ready);
+    puts(
+        "PASS: fair tasks are chosen across CPUs by virtual runtime, keeping locality, priority classes and affinity.");
+}
+
 int main(void)
 {
     unsigned picks[RUN_QUEUE_CPUS], stolen;
@@ -229,5 +276,6 @@ int main(void)
     limit_and_idle_lane();
     affinity_chain();
     exhaustive_affinity();
+    global_fair();
     return 0;
 }

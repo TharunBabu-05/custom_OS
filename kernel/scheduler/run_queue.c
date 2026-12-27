@@ -115,6 +115,34 @@ static struct run_link *eligible_head(struct run_link *head, unsigned cpu, bool 
     return check_priority && inherited ? best : fair;
 }
 
+static bool plain_fair(const struct run_link *p) { return !p->deadline && !p->rt; }
+
+/* The fair task with the lowest virtual runtime allowed on cpu, from any
+ * queue (first found among equals). */
+static struct run_link *global_fair_link(struct run_queue *q, unsigned cpu)
+{
+    struct run_link *best = 0;
+    for (unsigned i = 0; i < RUN_QUEUE_CPUS; ++i) {
+        for (struct run_link *p = q->cpu[i].head; p; p = p->next) {
+            if ((p->affinity & (1u << cpu)) && plain_fair(p) && (!best || p->vruntime < best->vruntime)) { best = p; }
+        }
+    }
+    return best;
+}
+
+/* A lane's own queue decides deadline, real-time and inherited-priority
+ * work. For fair work, with fair_global, a lane takes a clearly better
+ * task from another queue, so shares follow weights across CPUs rather
+ * than within each queue (task 582). */
+static struct run_link *lane_choice(struct run_queue *q, unsigned cpu)
+{
+    struct run_link *local = q->cpu[cpu].head ? eligible_head(q->cpu[cpu].head, cpu, q->inherited != 0) : 0;
+    if (!q->fair_global || q->inherited || (local && !plain_fair(local))) { return local; }
+    struct run_link *global = global_fair_link(q, cpu);
+    if (global && (!local || global->vruntime + q->fair_locality < local->vruntime)) { return global; }
+    return local;
+}
+
 void run_queue_remove(struct run_queue *q, struct run_link *link)
 {
     if (!link->queued) { return; }
@@ -158,12 +186,13 @@ unsigned run_queue_select(struct run_queue *q, unsigned slots[RUN_QUEUE_CPUS], u
     unsigned affinity[RUN_QUEUE_CPUS] = {0}, origin[RUN_QUEUE_CPUS] = {0};
     *stolen = 0;
     for (unsigned cpu = 0; cpu < RUN_QUEUE_CPUS; ++cpu) {
-        if (!(q->online & (1u << cpu)) || !q->cpu[cpu].head) { continue; }
-        struct run_link *link = eligible_head(q->cpu[cpu].head, cpu, q->inherited != 0);
+        if (!(q->online & (1u << cpu)) || (!q->cpu[cpu].head && !q->fair_global)) { continue; }
+        struct run_link *link = lane_choice(q, cpu);
         if (!link) { continue; }
         slots[cpu] = link->slot;
         affinity[cpu] = link->affinity;
         origin[cpu] = link->cpu;
+        *stolen += link->cpu != cpu;
         run_queue_remove(q, link);
         assigned |= 1u << cpu;
     }

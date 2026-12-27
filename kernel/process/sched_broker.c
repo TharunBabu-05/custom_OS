@@ -1601,7 +1601,13 @@ static void refresh_with_worker_park(unsigned worker_mask)
 void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
 {
     const unsigned online = (worker_mask << 1) | 1;
-    proc_runnable = (struct run_queue){.online = online, .wake_to_idle = true};
+    /* Task 582: fair tasks are picked across CPUs by virtual runtime; a
+     * lane keeps its own task when that is within one NORMAL slice. */
+    proc_runnable = (struct run_queue){
+        .online = online,
+        .wake_to_idle = true,
+        .fair_global = true,
+        .fair_locality = timer_frequency() * UOS_SCHED_NORMAL / 100};
     for (unsigned i = 0, limit = proc_scheduled_slots(); i < limit; ++i) {
         struct process *p = proc_task_at(proc_scheduled_slot(i));
         if (proc_live(p) && p->status == READY && !p->suspended_at) { proc_enqueue_ready(p); }
@@ -1643,7 +1649,8 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
         struct uos_memory_info memory[RUN_QUEUE_CPUS];
         struct uos_memory_pressure pressure[RUN_QUEUE_CPUS];
         uint64_t reserved[RUN_QUEUE_CPUS] = {0};
-        unsigned picks[RUN_QUEUE_CPUS], slots[RUN_QUEUE_CPUS], count = 0, stolen;
+        unsigned picks[RUN_QUEUE_CPUS], slots[RUN_QUEUE_CPUS], count = 0, stolen, pinned_count = 0;
+        uint16_t pinned[RUN_QUEUE_CPUS];
         unsigned lanes = run_queue_select(&proc_runnable, picks, &stolen);
         struct utc_sample file_time;
         uint64_t file_timestamp = lanes && system_utc(&file_time) == UTC_OK ? file_time.seconds : 0;
@@ -1656,7 +1663,12 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
             if (!(lanes & (1u << cpu))) { continue; }
             unsigned slot = picks[cpu];
             struct process *p = proc_task_at(slot);
-            uint64_t quantum = p->edf.period ? p->edf.remaining : (hz * proc_effective_quantum(p) + 99) / 100;
+            /* A round ends when its longest slice does, so fair tasks get equal
+             * NORMAL slices and their weights act through virtual runtime
+             * (task 582); real-time and boosted tasks keep their quantum. */
+            unsigned ticks =
+                proc_effective_rt(p) || p->boost > p->quantum_ticks ? proc_effective_quantum(p) : UOS_SCHED_NORMAL;
+            uint64_t quantum = p->edf.period ? p->edf.remaining : (hz * ticks + 99) / 100;
             if (p->group) {
                 uint64_t available = proc_group_remaining(p->group, now);
                 if (available < quantum) { quantum = available; }
@@ -1691,6 +1703,7 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
             struct process *space = proc_address_space(p);
             uint64_t ttbr0 = process_ttbr0(p);
             proc_asid_pinned[space->asid] = true;
+            pinned[pinned_count++] = space->asid;
             for (struct resource_group *g = p->group; g; g = g->parent) { g->reserved += quantum; }
             if (p->group) { quota_deadline = earlier_deadline(quota_deadline, now + quantum); }
             reserved[count] = quantum;
@@ -1730,7 +1743,9 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
         for (unsigned i = 0; i < count; ++i) {
             slices[i].deadline = earlier_deadline(slices[i].deadline, quota_deadline);
         }
-        proc_zero(proc_asid_pinned, sizeof(proc_asid_pinned));
+        /* Unpin only what this round pinned: the array has ASID_LIMIT + 1
+         * entries and rounds come thousands of times a second (task 582). */
+        for (unsigned i = 0; i < pinned_count; ++i) { proc_asid_pinned[pinned[i]] = false; }
         if (count) {
             if (boot_count) {
                 proc_current = slots[0];

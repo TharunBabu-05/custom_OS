@@ -13,6 +13,10 @@ struct run_link {
 struct run_queue {
     unsigned online, ready, inherited, balanced, wake_idle;
     bool weighted, wake_to_idle;
+    /* Task 582: a lane takes the lowest-vruntime fair task from any queue
+     * unless its own best is within fair_locality of it. */
+    bool fair_global;
+    uint64_t fair_locality;
     struct {
         struct run_link *head, *tail;
         unsigned count, weight, load;
