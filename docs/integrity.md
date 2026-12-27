@@ -6,6 +6,37 @@ The kernel extends a SHA-256 chain with kernel text, read-only data, initialized
 
 `UOS_SYS_ATTEST` returns a software quote bound to a caller-supplied 32-byte nonce. The quote carries the boot digest, the chain state preceding the oldest retained record, and the current tip. A caller can replay the last 64 measurements and compare the boot digest with a trusted reference from its own build and hardware profile. The kernel supplies all quote fields. A firmware or kernel attacker can substitute the measurements, so the quote gives local integrity evidence and has no hardware root of trust.
 
+## Remote attestation
+
+A device proves to a remote verifier which software it booted and ran. `attest provision` creates a P-256 device key in `/data/.attest/device.key` and prints the public key on the console as `attest: public x HEX` and `attest: public y HEX`. Record those two lines out of band to enroll the device. `attest provision replace` makes a new key. The key file gets mode 0600. A data volume without file modes (OurFS v5) cannot restrict it, and `attest` prints a warning that local programs can read the key. uhttpd never serves the key, because its static files refuse any path with a component that starts with a dot.
+
+`uhttpd https PORT ROOT SECONDS IDENTITY` serves `GET /attest/NONCE` (64 lowercase hex digits). On the device, `attest quote HEX` prints the same document. The document is text: `OurOS attestation v1`, then `nonce`, `quote` (the `UOS_SYS_ATTEST` quote for that nonce), one `event` line per retained measurement, `public` and `signature` lines, all in hex. The signature is ECDSA P-256 over SHA-256 of every line before it. The device key is imported into the kernel keyring only for the signature and is then revoked.
+
+`scripts/attest-verify.py` checks one document in this order:
+
+1. The signature, made by the enrolled key.
+2. The nonce, which is the verifier's fresh one, and the quote binding over it.
+3. The chain: each event extends the one before it from a zero start, and the last equals the quote's tip.
+4. The policy: every boot measurement equals the known-good value, and every program that ran is in the allowed list.
+
+Firmware writes a fresh `rng-seed` into the DTB on every boot, so the DTB digest is not compared. The boot arguments are measured on their own. The verifier refuses a document after 64 events, because by then the boot measurements have left the kernel's log. `--key` takes the enrolled key: the x hex and then the y hex from the console, as one argument. `--learn` writes a policy from a known-good device:
+
+```powershell
+python scripts/attest-verify.py --url https://DEVICE:7018 --ca device.pem --key XHEXYHEX --policy policy.json --learn
+python scripts/attest-verify.py --url https://DEVICE:7018 --ca device.pem --key XHEXYHEX --policy policy.json
+```
+
+`python scripts/test-attest-qemu.py` boots one QEMU disk five times. It accepts a known-good boot and the same software after a reboot. It refuses each of these:
+
+- a replayed document;
+- an edited event log;
+- an unexpected program;
+- changed boot arguments;
+- a kernel image with one byte of read-only data changed;
+- a re-provisioned device key.
+
+The device key lives on the data volume, so it is only as safe as the device's root account and storage encryption. There is no hardware root of trust. A kernel attacker can forge the measurements and use the key, as the measured-boot section says.
+
 ## Enforced ELF signatures
 
 A signed ELF ends with an embedded 104-byte trailer. It contains `OUROSSG1`, the 32-byte SHA-256 public-key ID and the two 32-byte big-endian ECDSA scalars. ECDSA P-256 signs SHA-256 over the ASCII domain `OurOS signed ELF v1` followed by SHA-256 over the exact ELF payload. The loader strips the trailer before parsing ELF offsets and checks the application, interpreter and each shared library before mapping that object. Signature enforcement prevents ptrace text writes and disables the remote kernel debugger.

@@ -259,7 +259,7 @@ success: .ascii "data-library-ok!\n"
 
 
 class Guest:
-    def __init__(self, qemu, kernel, disk, port, log, *, netdev=None, mac=None):
+    def __init__(self, qemu, kernel, disk, port, log, *, netdev=None, mac=None, append="ouros.startup=monitor"):
         self.log = log
         self.output = queue.Queue()
         self.lines = []
@@ -268,7 +268,7 @@ class Guest:
             str(qemu), "-machine", "virt-9.2,virtualization=on,secure=off",
             "-cpu", "cortex-a76", "-accel", "tcg", "-m", "128", "-smp", "1",
             "-display", "none", "-monitor", "none", "-serial", "stdio",
-            "-kernel", str(kernel), "-append", "ouros.startup=monitor",
+            "-kernel", str(kernel), "-append", append,
             "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device",
             "-device", "virtio-net-device,netdev=lan" + (f",mac={mac}" if mac else ""),
             "-netdev", netdev or f"user,id=lan,hostfwd=tcp:127.0.0.1:{port}-:7018",

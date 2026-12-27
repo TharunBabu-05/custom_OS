@@ -781,6 +781,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-distributed-qemu.py --image $image --fixtures build/handoff-test/distributed-fixtures --only multicast
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Remote attestation over HTTPS and five tampering cases (task 595).
+          python scripts/test-attest-qemu.py --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $tlsOutput = @(& scripts/test-tls13-stream.ps1 -HostCompiler $env:OUROS_HOST_CC -Qemu -KeepFixture)
           $tlsOutput | Write-Output
           $tlsFixture = ($tlsOutput | Where-Object { $_ -like 'FIXTURE: *' } | Select-Object -Last 1) -replace '^FIXTURE: ', ''

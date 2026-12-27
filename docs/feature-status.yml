@@ -470,7 +470,7 @@
   {
     "feature": "Measured boot and integrity",
     "maturity": "partial",
-    "scope": "The Pi measured boot, verified ARM crypto, exercised keyring and audit, and reported a cold keyring failure followed by passes. Signed ELF and PAN have separate checks.",
+    "scope": "The Pi measured boot, verified ARM crypto, exercised keyring and audit, and reported a cold keyring failure followed by passes. Signed ELF and PAN have separate checks. Remote attestation over HTTPS is tested on QEMU only.",
     "proofs": [
       {
         "label": "Pi 5 transcript",
@@ -483,6 +483,10 @@
       {
         "label": "Cold-boot PAN transcript",
         "path": "proofs/pi5-slot-b-cold-boot-2026-12-12.txt"
+      },
+      {
+        "label": "Remote attestation test",
+        "path": "scripts/test-attest-qemu.py"
       }
     ]
   },

@@ -1,4 +1,5 @@
 
+#include "attest_doc.h"
 #include "crypto.h"
 #include "native_dev.h"
 #include "text_io.h"
@@ -106,6 +107,27 @@ static const char *mime(const char *path)
     if (!strcmp(extension, ".png")) { return "image/png"; }
     return "application/octet-stream";
 }
+/* GET /attest/NONCE: the device's signed attestation document (task 595).
+ * NONCE is 64 lowercase hex digits; request paths carry no query strings. */
+static bool attest_page(struct http1_io *io, const char *query, bool close)
+{
+    static char document[24576];
+    unsigned char nonce[32];
+    bool good = strlen(query) == 64;
+    for (unsigned i = 0; good && i < 32; ++i) {
+        unsigned value = 0;
+        for (unsigned j = 0; j < 2 && good; ++j) {
+            char c = query[2 * i + j];
+            good = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            value = value * 16 + (unsigned)(c <= '9' ? c - '0' : c - 'a' + 10);
+        }
+        nonce[i] = (unsigned char)value;
+    }
+    size_t bytes = good ? attest_document(nonce, document, sizeof(document)) : 0;
+    if (!bytes) { return header(io, good ? "503 Service Unavailable" : "400 Bad Request", "text/plain", 0, close); }
+    return header(io, "200 OK", "text/plain; charset=utf-8", bytes, close) && io->write(io->context, document, bytes);
+}
+
 static bool static_file(struct http1_io *io, const char *path, bool close)
 {
     if (!strcmp(path, "/")) { path = "/index.html"; }
@@ -258,8 +280,9 @@ static void serve(unsigned fd)
             }
             break;
         }
-        bool ok =
-            !strcmp(request.path, "/cgi") && server.cgi[0] ? cgi(&io, close) : static_file(&io, request.path, close);
+        bool ok = !strncmp(request.path, "/attest/", 8)      ? attest_page(&io, request.path + 8, close)
+            : !strcmp(request.path, "/cgi") && server.cgi[0] ? cgi(&io, close)
+                                                             : static_file(&io, request.path, close);
         if (!ok || close) { break; }
     }
     if (c.tls) { (void)tls13_close(c.tls); }

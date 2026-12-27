@@ -122,13 +122,13 @@
     },
     "ELF runtime and native tools": {
       "maturity": "partial",
-      "source_sha256": "f73e4d8d63913292e29616acfb84c8b4e8ef69c507bbd1ca1db85d14a60f26e4",
+      "source_sha256": "3f0a2118c1b6a0b16fff7c99b1459831901e202760a57081a31fe02a87a90eb6",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
       "capture_commit": "b6d669b",
       "status": "stale",
-      "changed_files": 80,
+      "changed_files": 82,
       "capture_date": "2026-12-05"
     },
     "Local filesystems and package management": {
@@ -210,7 +210,7 @@
     },
     "SSH, HTTP, chat and distributed networking": {
       "maturity": "partial",
-      "source_sha256": "3b063beed88cdf35467f7bc4f4a6033346c0c7b0c48aefa0fd9f866d541eee3d",
+      "source_sha256": "42723b1d7385c8a57f88b525563b88dfa393db261aa20eb290032c1d76994f49",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -310,7 +310,7 @@
       "maturity": "partial",
       "source_sha256": "9670d0160d4758c327a27aba083c0199c30338dea1f5ffb9d204b3aa24b662e5",
       "physical_captures": 2,
-      "documentation_links": 1,
+      "documentation_links": 2,
       "last_capture": "proofs/pi5-slot-b-cold-boot-2026-12-12.txt",
       "capture_commit": null,
       "status": "unrecorded-commit",

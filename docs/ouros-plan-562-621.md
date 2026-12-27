@@ -197,8 +197,22 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 29 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 30 of 60. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **595 (2026-12-27): done; QEMU verified locally, CI pending.**
+  `attest provision` creates a P-256 device key under `/data/.attest` and
+  prints its public key for out-of-band enrollment. `attest quote` and
+  uhttpd's `GET /attest/NONCE` return a document with the nonce-bound
+  quote, the measurement log and an ECDSA signature made through the
+  kernel keyring. `scripts/attest-verify.py` checks the signature, nonce,
+  chain and a known-good policy in pure Python. `test-attest-qemu.py` (CI
+  network group) accepts a known-good boot and a reboot, and refuses a
+  replayed document, an edited log, an unexpected program, changed boot
+  arguments, a changed kernel and a re-provisioned key. Open: no hardware
+  root of trust; the key file is readable by local programs on volumes
+  without file modes (OurFS v5); documents are refused once the boot
+  events leave the 64-event log; not run on a Pi.
 
 - **605 (2026-12-27): done; QEMU verified locally, CI pending.**
   `user/runtime/dwarf.c` reads DWARF 2-5 line tables, `.debug_frame` CFI and
