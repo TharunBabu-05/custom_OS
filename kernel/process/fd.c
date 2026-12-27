@@ -492,6 +492,9 @@ static int64_t numbered_open(struct process *p, uint64_t address, uint64_t bytes
         return result;
     }
     if ((flags & UOS_WRITE) && !(p->permissions & UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
+    unsigned rights = (flags & UOS_WRITE ? UOS_UNVEIL_WRITE : 0) | (flags & UOS_CREATE ? UOS_UNVEIL_CREATE : 0);
+    int64_t veto = proc_unveil_path(p, path, rights ? rights : UOS_UNVEIL_READ); /* task 577 */
+    if (veto) { return veto; }
     uint64_t token;
     enum fs_result r = kfile_open_in(owner, process_root(p), p->cwd, path, (unsigned)flags & ~UOS_CLOEXEC, &token);
     if (r != FS_OK) { return r == FS_ACCESS ? UOS_EACCES : proc_numbered_error(r); }
@@ -573,6 +576,8 @@ int64_t proc_numbered_control(struct process *p, const struct exception_frame *f
         path[arg] = 0;
         if (proc_length(path) != arg) { return UOS_ERROR; }
         struct fs_watch *watch;
+        int64_t veto = proc_unveil_path(p, path, UOS_UNVEIL_READ); /* task 577 */
+        if (veto) { return veto; }
         enum fs_result r = vfs_watch_open_in(process_root(p), p->cwd, path, (unsigned)flags, &watch);
         if (r != FS_OK) { return proc_numbered_error(r); }
         int64_t result = numbered_install_object(p, fd, FD_WATCH, (intptr_t)watch, p->owner);

@@ -88,7 +88,7 @@ static unsigned scan(unsigned char digest[32], uint64_t *count)
         for (size_t i = 0; i < n; ++i) {
             const struct uos_audit_record *record = &batch[i];
             if (record->sequence != first + i + 1 || !record->count || record->kind < UOS_AUDIT_LOGIN ||
-                record->kind > UOS_AUDIT_ACCOUNT) {
+                record->kind > UOS_AUDIT_UNVEIL) {
                 return UOS_AUDIT_INVALID;
             }
             chain(digest, record, digest);

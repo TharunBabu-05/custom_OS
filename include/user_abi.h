@@ -226,8 +226,23 @@ struct uos_capture_record {
     uint8_t frame[UOS_CAPTURE_SNAP];
 };
 /* abi-v1:filters:begin */
-enum { UOS_POLICY_FILTER = 256, UOS_FILTER_ALLOW = 0, UOS_FILTER_KILL = 255, UOS_FILTER_ERRNO_MAX = 127 };
+enum {
+    UOS_POLICY_FILTER = 256,
+    UOS_FILTER_ALLOW = 0,
+    UOS_FILTER_KILL = 255,
+    UOS_FILTER_ERRNO_MAX = 127,
+    UOS_POLICY_UNVEIL = 257,
+    UOS_POLICY_FILTER_EXEC = 258
+};
 /* abi-v1:filters:end */
+/* Task 577, through UOS_SYS_POLICY_RESTRICT:
+ *   (UOS_POLICY_UNVEIL, path, length, rights) allows rights below path; once
+ *   any path is unveiled, every other path is refused with EACCES and
+ *   audited. (UOS_POLICY_UNVEIL, 0, 0, 0) locks the list. Children inherit
+ *   it locked.
+ *   (UOS_POLICY_FILTER_EXEC, filter, bytes) merges a syscall filter that
+ *   takes effect at the next exec, as OpenBSD's execpromises. */
+enum { UOS_UNVEIL_READ = 1, UOS_UNVEIL_WRITE = 2, UOS_UNVEIL_CREATE = 4, UOS_UNVEIL_EXEC = 8, UOS_UNVEIL_MAX = 16 };
 struct uos_syscall_filter {
     uint8_t rule[UOS_SYS_LAST + 1];
 };

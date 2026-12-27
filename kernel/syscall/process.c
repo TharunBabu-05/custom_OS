@@ -77,6 +77,10 @@ static int64_t profile_call(struct process *p, struct exception_frame *f)
     if (action == UOS_PROFILE_LOAD) {
         r = vfs_resolve_in(process_root(p), p->cwd, requested, path, &directory, true);
         if (r != FS_OK) { goto done; }
+        if (!proc_unveil_allows(p, path, UOS_UNVEIL_READ)) { /* task 577 */
+            result = UOS_EACCES;
+            goto done;
+        }
         if (directory) {
             r = FS_IS_DIR;
             goto done;
@@ -104,6 +108,10 @@ static int64_t profile_call(struct process *p, struct exception_frame *f)
     }
     r = vfs_prepare_in(process_root(p), p->cwd, requested, path);
     if (r != FS_OK) { goto done; }
+    if (!proc_unveil_allows(p, path, UOS_UNVEIL_WRITE | UOS_UNVEIL_CREATE)) { /* task 577 */
+        result = UOS_EACCES;
+        goto done;
+    }
     const char *prefix = "/data/";
     unsigned i = 0;
     while (prefix[i] && prefix[i] == path[i]) { ++i; }

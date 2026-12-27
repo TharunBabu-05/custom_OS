@@ -372,6 +372,8 @@ int64_t syscall_security(struct process *p, struct exception_frame *f)
             return target ? (int64_t)target->permissions : UOS_ECHILD;
         }
         case UOS_SYS_POLICY_RESTRICT:
+            if (a == UOS_POLICY_UNVEIL) { return proc_unveil_call(p, b, c, ARCH_SYSCALL_ARG(f, 3)); }
+            if (a == UOS_POLICY_FILTER_EXEC) { return proc_exec_filter_call(p, b, c); }
             return a == UOS_POLICY_FILTER ? restrict_syscalls(p, b, c) : restrict_policy(p, a);
         case UOS_SYS_CREDENTIALS: return credential_call(p, a, b);
         case UOS_SYS_ATTEST: return attest_call(p, a, b, c);

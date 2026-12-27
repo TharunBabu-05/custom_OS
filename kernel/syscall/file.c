@@ -365,12 +365,46 @@ static int64_t vfs_control(struct process *p, const struct exception_frame *f)
     return r == FS_OK ? 0 : proc_numbered_error(r);
 }
 
+/* Task 577: paths of an unveiled process are checked before the call runs. */
+static int64_t unveil_gate(struct process *p, const struct exception_frame *f)
+{
+    if (!proc_unveiled(p)) { return 0; }
+    uint64_t a = ARCH_SYSCALL_ARG(f, 0), b = ARCH_SYSCALL_ARG(f, 1), c = ARCH_SYSCALL_ARG(f, 2),
+             d = ARCH_SYSCALL_ARG(f, 3);
+    int64_t r = 0;
+    switch (ARCH_SYSCALL_NUMBER(f)) {
+        case UOS_SYS_STAT:
+        case UOS_SYS_READDIR:
+        case UOS_SYS_CHDIR:
+        case UOS_SYS_STATFS:
+        case UOS_SYS_FILEHASH: return proc_unveil_user(p, a, b, UOS_UNVEIL_READ);
+        case UOS_SYS_MKDIR:
+        case UOS_SYS_REMOVE: return proc_unveil_user(p, a, b, UOS_UNVEIL_CREATE);
+        case UOS_SYS_REPLACE: return proc_unveil_user(p, a, b, UOS_UNVEIL_WRITE | UOS_UNVEIL_CREATE);
+        case UOS_SYS_OPEN: {
+            unsigned rights = (c & UOS_WRITE ? UOS_UNVEIL_WRITE : 0) | (c & UOS_CREATE ? UOS_UNVEIL_CREATE : 0);
+            return proc_unveil_user(p, a, b, rights ? rights | (c & UOS_READ ? UOS_UNVEIL_READ : 0) : UOS_UNVEIL_READ);
+        }
+        case UOS_SYS_COPY:
+            r = proc_unveil_user(p, a, b, UOS_UNVEIL_READ);
+            return r ? r : proc_unveil_user(p, c, d, UOS_UNVEIL_CREATE);
+        case UOS_SYS_RENAME:
+        case UOS_SYS_PUBLISH:
+            r = proc_unveil_user(p, a, b, UOS_UNVEIL_CREATE);
+            return r ? r : proc_unveil_user(p, c, d, UOS_UNVEIL_CREATE);
+        case UOS_SYS_VFS_CONTROL: return UOS_EACCES; /* no mounts or root changes */
+        default: return 0;
+    }
+}
+
 int64_t syscall_file(struct process *p, struct exception_frame *f)
 {
     uint64_t a = ARCH_SYSCALL_ARG(f, 0), b = ARCH_SYSCALL_ARG(f, 1), c = ARCH_SYSCALL_ARG(f, 2);
     unsigned char buffer[512];
     size_t count = 0;
     enum fs_result r;
+    int64_t veto = unveil_gate(p, f);
+    if (veto) { return veto; }
     switch (ARCH_SYSCALL_NUMBER(f)) {
         case UOS_SYS_STATFS: {
             if (!b || b >= RAMFS_PATH_MAX) { return UOS_ERROR; }

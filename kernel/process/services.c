@@ -50,6 +50,7 @@ static void service_release(struct supervised_service *s, bool published)
     struct uos_process_event event = proc_describe_event(p, UOS_PROCESS_EVENT_REAP);
     bool clean = proc_release(p);
     proc_group_leave(p->group);
+    proc_unveil_release(p);
     arch_kernel_stack_free(p->kstack_top);
     s->task = NULL;
     proc_zero(p, PROCESS_CONTEXT_PAGES * PAGE_SIZE);

@@ -14,6 +14,7 @@ resolve_user_path(const struct process *p, const char raw_path[256], char out[RA
     bool dir = false;
     enum fs_result r = vfs_resolve_in(process_root(p), p->cwd, requested, out, &dir, must_exist);
     if (r == FS_OK && must_exist && dir) { return FS_IS_DIR; }
+    if (r == FS_OK && proc_unveiled(p)) { return FS_ACCESS; } /* task 577: no installs while unveiled */
     return r;
 }
 

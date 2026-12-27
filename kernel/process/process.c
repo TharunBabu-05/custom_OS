@@ -316,6 +316,7 @@ bool proc_free_task(unsigned slot)
     *link = p->next;
     if (slot < DIRECT_SLOTS) { direct_tasks[slot] = NULL; }
     proc_group_leave(p->group);
+    proc_unveil_release(p);
     arch_kernel_stack_free(p->kstack_top);
     proc_inventory_dirty = true;
     return kfree(p);

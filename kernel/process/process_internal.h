@@ -235,6 +235,16 @@ struct resource_group {
     unsigned cpu_weight, io_weight, memory_high, pids, pids_max;
     uint64_t high_events, pids_refused, io_completed, io_active;
 };
+/* Task 577: unveiled paths. */
+struct proc_unveil;
+void proc_unveil_inherit(struct process *child, const struct process *parent);
+void proc_unveil_release(struct process *p);
+bool proc_unveiled(const struct process *p);
+bool proc_unveil_allows(const struct process *p, const char *absolute, unsigned rights);
+int64_t proc_unveil_path(const struct process *p, const char *requested, unsigned rights);
+int64_t proc_unveil_user(const struct process *p, uint64_t address, uint64_t length, unsigned rights);
+int64_t proc_unveil_call(struct process *p, uint64_t address, uint64_t length, uint64_t rights);
+int64_t proc_exec_filter_call(struct process *p, uint64_t address, uint64_t bytes);
 /* Room for one more process in parent's groups; counts the refusal if not. */
 bool proc_group_admit(const struct process *parent);
 /* A process leaves its groups: they stop counting it, then lose its reference. */
@@ -317,6 +327,10 @@ struct process {
     struct app_args args;
     struct process_namespaces namespaces;
     struct uos_syscall_filter syscall_filter;
+    /* Task 577: unveiled paths (shared, immutable once locked) and the
+     * syscall filter waiting for the next exec. */
+    struct proc_unveil *unveil;
+    struct uos_syscall_filter exec_filter;
     struct resource_group *group;
     uint64_t next_namespace_pid;
     struct app_environment environment;

@@ -262,6 +262,7 @@ static bool proc_load_at(
     bool directory;
     enum fs_result r = vfs_resolve_in(process_root(p), cwd, path, absolute, &directory, true);
     if (r == FS_OK && directory) { r = FS_IS_DIR; }
+    if (r == FS_OK && !proc_unveil_allows(p, absolute, UOS_UNVEIL_EXEC)) { r = FS_ACCESS; } /* task 577 */
     if (r == FS_OK) { r = kfile_open(UINT64_MAX - 1, "/", absolute, KFILE_READ, &h); }
     if (r == FS_OK) { r = vfs_file_size(absolute, &bytes); }
     if (r == FS_OK && bytes > APP_ELF_MAX_BYTES + APP_ELF_SIGNATURE_BYTES) { r = FS_FILE_TOO_LARGE; }
@@ -420,6 +421,10 @@ int64_t proc_replace_image(
     proc_zero(staged, sizeof(*staged));
     staged->namespaces = p->namespaces;
     staged->syscall_filter = p->syscall_filter;
+    /* Task 577: the exec-time filter joins the new image's filter, and the
+     * unveil list moves over unchanged (the reference transfers). */
+    (void)syscall_filter_merge(&staged->syscall_filter, &p->exec_filter);
+    staged->unveil = p->unveil;
     staged->next_namespace_pid = p->next_namespace_pid;
     staged->uid = p->uid;
     staged->gid = p->gid;
@@ -547,6 +552,9 @@ streams_copy(struct process *p, uint64_t address, struct uos_stdio *io, char *ou
          vfs_prepare_in(root, p->cwd, io->output, output) != FS_OK)) {
         return UOS_ERROR;
     }
+    /* Task 577: redirections obey the caller's unveiled paths. */
+    if (out && !proc_unveil_allows(p, output, UOS_UNVEIL_WRITE | UOS_UNVEIL_CREATE)) { return UOS_EACCES; }
+    if (in && proc_unveil_path(p, io->input, UOS_UNVEIL_READ)) { return UOS_EACCES; }
     return 0;
 }
 
@@ -621,6 +629,7 @@ int64_t proc_spawn(struct process *p, const struct exception_frame *f)
     child->namespaces = p->namespaces;
     child->debug_child = debug;
     child->syscall_filter = p->syscall_filter;
+    proc_unveil_inherit(child, p);
     proc_inherit_group(child, p);
     int64_t result = proc_load(child, args.bytes, p->cwd, &args, &p->environment);
     if (result ||
@@ -717,6 +726,7 @@ int64_t proc_pipeline_start(struct process *p, struct exception_frame *f)
         }
         stage->namespaces = p->namespaces;
         stage->syscall_filter = p->syscall_filter;
+        proc_unveil_inherit(stage, p);
         proc_inherit_group(stage, p);
         ++prepared;
         int64_t result = proc_load(stage, args[i].bytes, p->cwd, &args[i], &p->environment);

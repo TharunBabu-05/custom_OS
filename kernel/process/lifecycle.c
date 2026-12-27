@@ -265,6 +265,7 @@ int64_t proc_fork_process(struct process *p, const struct exception_frame *f, un
     proc_inherit_group(child, p);
     child->namespaces = p->namespaces;
     child->syscall_filter = p->syscall_filter;
+    proc_unveil_inherit(child, p);
     enum fs_result fs = FS_OK;
     if (!ns_flags) {
         fs = kfile_clone_owner(p->owner, child->owner);
@@ -465,6 +466,7 @@ int64_t proc_thread_create(struct process *p, const struct exception_frame *f)
     thread->permissions = p->permissions;
     thread->file_mask = p->file_mask;
     thread->syscall_filter = p->syscall_filter;
+    proc_unveil_inherit(thread, p);
     thread->namespaces = p->namespaces;
     thread->blocked_signals = p->blocked_signals;
     proc_copy(thread->cwd, p->cwd, sizeof(thread->cwd));
