@@ -43,6 +43,7 @@ void virtio_mmio_inventory(void (*emit)(const char *))
                 case 5: driver = "virtio-balloon"; break;
                 case 16: driver = "virtio-gpu"; break;
                 case 18: driver = "virtio-input"; break;
+                case 25: driver = "virtio-snd"; break;
             }
         }
         platform_device_report(emit, "virtio-mmio", base, virtio_mmio_read(base, 12), id, driver);
@@ -117,7 +118,7 @@ bool virtio_mmio_attach_after(
     struct virtio_mmio *t, unsigned device, unsigned queues, uint32_t required, uint32_t optional, const char *owner,
     uintptr_t previous)
 {
-    if (!queues || queues > 2 || t->base || !timer_frequency()) { return false; }
+    if (!queues || queues > 4 || t->base || !timer_frequency()) { return false; }
 #if !defined(__riscv)
     if (!mmu_enabled()) { return false; }
 #endif
@@ -185,6 +186,20 @@ void virtio_mmio_submit(struct virtio_mmio *t, unsigned port, unsigned id, unsig
     q->descriptors[id] = (struct virtio_descriptor){(uintptr_t)q->buffers[id], length, input ? 2 : 0, 0};
     uint16_t index = q->available.index;
     q->available.ring[index % VIRTIO_QUEUE_SIZE] = (uint16_t)id;
+    virtio_barrier();
+    q->available.index = (uint16_t)(index + 1);
+}
+void virtio_mmio_submit_chain(
+    struct virtio_mmio *t, unsigned port, unsigned first, const struct virtio_part *parts, unsigned count)
+{
+    struct virtio_queue *q = &t->queues[port];
+    for (unsigned i = 0; i < count; ++i) {
+        uint16_t flags = (uint16_t)((parts[i].device_writes ? 2 : 0) | (i + 1 < count ? 1 : 0));
+        q->descriptors[first + i] =
+            (struct virtio_descriptor){parts[i].address, parts[i].length, flags, (uint16_t)(first + i + 1)};
+    }
+    uint16_t index = q->available.index;
+    q->available.ring[index % VIRTIO_QUEUE_SIZE] = (uint16_t)first;
     virtio_barrier();
     q->available.index = (uint16_t)(index + 1);
 }

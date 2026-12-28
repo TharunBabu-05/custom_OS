@@ -8,6 +8,7 @@
 #include "mmu.h"
 #include "pcm_mix.h"
 #include "resources.h"
+#include "virtio_snd.h"
 #include <string.h>
 
 enum {
@@ -39,8 +40,33 @@ static struct {
     unsigned char fifo[PCM_FIFO_BYTES];
     unsigned char cap_fifo[PCM_FIFO_BYTES];
 } hda;
-static bool null_output;
+static bool null_output, virtio_output;
 static uint64_t null_due;
+
+/* The VirtIO sound backend (task 601) drains and fills the same FIFOs. */
+static unsigned virtio_fill(void *context, unsigned char *out, unsigned bytes)
+{
+    (void)context;
+    unsigned count = hda.used < bytes ? hda.used & ~3u : bytes;
+    for (unsigned i = 0; i < count; ++i) { out[i] = hda.fifo[(hda.head + i) % PCM_FIFO_BYTES]; }
+    hda.head = (hda.head + count) % PCM_FIFO_BYTES;
+    hda.used -= count;
+    return count;
+}
+static void virtio_capture(void *context, const unsigned char *data, unsigned bytes)
+{
+    (void)context;
+    if (hda.rx_used + bytes > PCM_FIFO_BYTES) {
+        unsigned drop = hda.rx_used + bytes - PCM_FIFO_BYTES;
+        hda.rx_head = (hda.rx_head + drop) % PCM_FIFO_BYTES;
+        hda.rx_used -= drop;
+        ++hda.rx_overruns;
+    }
+    unsigned tail = (hda.rx_head + hda.rx_used) % PCM_FIFO_BYTES;
+    for (unsigned i = 0; i < bytes; ++i) { hda.cap_fifo[(tail + i) % PCM_FIFO_BYTES] = data[i]; }
+    hda.rx_used += bytes;
+    ++hda.rx_periods;
+}
 
 static uint32_t r32(unsigned offset) { return *(volatile uint32_t *)(uintptr_t)(BAR + offset); }
 static uint16_t r16(unsigned offset) { return *(volatile uint16_t *)(uintptr_t)(BAR + offset); }
@@ -170,6 +196,7 @@ static bool stop_stream(unsigned stream)
 
 static bool stop(void)
 {
+    if (virtio_output && !virtio_snd_stop()) { return false; }
     hda.streaming = false;
     hda.capturing = false;
     if (hda.pci.mmio) {
@@ -376,6 +403,12 @@ bool qemu_audio_read(void *data, size_t bytes)
 bool qemu_audio_capture_start(void)
 {
     if (hda.capturing) { return true; }
+    if (virtio_output) {
+        hda.rx_head = hda.rx_used = 0;
+        hda.rx_periods = hda.rx_overruns = 0;
+        hda.capturing = virtio_snd_capture_start();
+        return hda.capturing;
+    }
     if (!hda.pci.mmio || !hda.rx_stream || !hda.codec_adc || !start_rx_ring()) { return false; }
     hda.rx_next = hda.rx_head = hda.rx_used = 0;
     hda.rx_periods = hda.rx_overruns = 0;
@@ -389,6 +422,7 @@ bool qemu_audio_capture_stop(void)
 {
     if (!hda.capturing) { return true; }
     hda.capturing = false;
+    if (virtio_output) { return virtio_snd_capture_stop(); }
     return stop_stream(hda.rx_stream);
 }
 
@@ -403,6 +437,10 @@ bool qemu_audio_info_snapshot(uint32_t *streaming, uint32_t *capturing, uint32_t
 
 void qemu_audio_service(void)
 {
+    if (virtio_output) {
+        virtio_snd_service(virtio_fill, NULL, virtio_capture, NULL);
+        return;
+    }
     if (null_output && hda.streaming) {
         uint64_t now = timer_ticks(), period = timer_frequency() * PERIOD_FRAMES / 48000;
         if (period && now >= null_due) {
@@ -454,17 +492,30 @@ void qemu_audio_service(void)
 bool qemu_audio_command(const char *line, uintptr_t dtb)
 {
     if (qemu_command_is(line, "audio devices")) {
-        console_write(null_output ? "Audio output=null (timed diagnostic sink)\n" : "Audio output=hda\n");
-        console_write("Outputs: hda, null\n");
+        console_write(
+            null_output         ? "Audio output=null (timed diagnostic sink)\n"
+                : virtio_output ? "Audio output=virtio\n"
+                                : "Audio output=hda\n");
+        console_write(virtio_snd_present() ? "Outputs: hda, null, virtio\n" : "Outputs: hda, null\n");
         return true;
     }
-    if (qemu_command_is(line, "audio select null") || qemu_command_is(line, "audio select hda")) {
+    if (qemu_command_is(line, "audio select null") || qemu_command_is(line, "audio select hda") ||
+        qemu_command_is(line, "audio select virtio")) {
+        bool virtio = qemu_command_is(line, "audio select virtio");
         if (!stop()) {
             console_write("Audio output switch refused; DMA still owned.\n");
             return true;
         }
+        if (virtio && !virtio_snd_present()) {
+            console_write("No virtio-snd device.\n");
+            return true;
+        }
         null_output = qemu_command_is(line, "audio select null");
-        console_write(null_output ? "Audio output selected: null.\n" : "Audio output selected: hda.\n");
+        virtio_output = virtio;
+        console_write(
+            null_output  ? "Audio output selected: null.\n"
+                : virtio ? "Audio output selected: virtio.\n"
+                         : "Audio output selected: hda.\n");
         return true;
     }
     if (qemu_command_is(line, "audio on")) {
@@ -480,6 +531,14 @@ bool qemu_audio_command(const char *line, uintptr_t dtb)
             console_write("Null audio stream ready at 48000 Hz stereo PCM.\n");
             return true;
         }
+        if (virtio_output) {
+            hda.used = hda.head = 0;
+            hda.streaming = virtio_snd_start(virtio_fill, NULL);
+            console_write(
+                hda.streaming ? "VirtIO sound stream ready at 48000 Hz stereo PCM.\n"
+                              : "VirtIO sound streaming unavailable.\n");
+            return true;
+        }
         if ((!hda.pci.ticket && !start(dtb)) || !start_ring()) {
             (void)stop();
             console_write("HDA streaming unavailable.\n");
@@ -491,6 +550,17 @@ bool qemu_audio_command(const char *line, uintptr_t dtb)
         w32(hda.stream, (1u << 20) | 2);
         fence();
         console_write("HDA stream ready at 48000 Hz stereo PCM.\n");
+        return true;
+    }
+    if (qemu_command_is(line, "audio cap on") && virtio_output) {
+        console_write(
+            qemu_audio_capture_start() ? "VirtIO sound capture ready at 48000 Hz stereo PCM.\n"
+                                       : "VirtIO sound capture unavailable.\n");
+        return true;
+    }
+    if (qemu_command_is(line, "audio cap off") && virtio_output) {
+        console_write(
+            qemu_audio_capture_stop() ? "VirtIO sound capture stopped.\n" : "VirtIO sound capture stop failed.\n");
         return true;
     }
     if (qemu_command_is(line, "audio cap on")) {
@@ -519,8 +589,32 @@ bool qemu_audio_command(const char *line, uintptr_t dtb)
     }
     if (qemu_command_is(line, "audio off")) {
         console_write(
-            stop() ? (null_output ? "Null audio stream stopped.\n" : "HDA stream stopped.\n")
+            stop() ? (null_output         ? "Null audio stream stopped.\n"
+                          : virtio_output ? "VirtIO sound stream stopped.\n"
+                                          : "HDA stream stopped.\n")
                    : "HDA DMA still owned.\n");
+        return true;
+    }
+    if (qemu_command_is(line, "audio info") && virtio_output) {
+        struct virtio_snd_stats s;
+        virtio_snd_stats(&s);
+        console_write(s.streaming ? "VirtIO stream up periods=" : "VirtIO stream down periods=");
+        console_u64(s.periods);
+        console_write(" underruns=");
+        console_u64(s.underruns);
+        console_write(" errors=");
+        console_u64(s.errors);
+        console_write(" queued=");
+        console_u64(hda.used);
+        console_write(" cap=");
+        console_write(s.capturing ? "on" : "off");
+        console_write(" rx_periods=");
+        console_u64(s.rx_periods);
+        console_write(" rx_avail=");
+        console_u64(hda.rx_used);
+        console_write(" streams=");
+        console_u64(s.streams);
+        console_write("\n");
         return true;
     }
     if (qemu_command_is(line, "audio info")) {

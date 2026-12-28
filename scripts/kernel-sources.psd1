@@ -286,6 +286,7 @@
         'drivers/storage/qemu_md.c'
         'drivers/input/virtio_input.c'
         'drivers/audio/qemu_hda.c'
+        'drivers/audio/virtio_snd.c'
         'user/runtime/wave_mix.c'
         'drivers/uart/qemu_debug_rsp.c'
         'arch/aarch64/interrupts/debug_memory.c'

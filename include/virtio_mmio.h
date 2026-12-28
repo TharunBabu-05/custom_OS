@@ -67,5 +67,14 @@ void virtio_mmio_interrupts(struct virtio_mmio *, unsigned queue, bool enabled);
 unsigned virtio_mmio_intid(const struct virtio_mmio *);
 void virtio_mmio_ack(uintptr_t base);
 void virtio_mmio_submit(struct virtio_mmio *, unsigned port, unsigned id, unsigned length, bool device_writes);
+/* One descriptor chain over descriptors first..first+count-1, each part at
+ * any DMA address (task 601: virtio-snd needs readable then writable parts). */
+struct virtio_part {
+    uint64_t address;
+    uint32_t length;
+    bool device_writes;
+};
+void virtio_mmio_submit_chain(
+    struct virtio_mmio *, unsigned port, unsigned first, const struct virtio_part *parts, unsigned count);
 int virtio_queue_pop(struct virtio_queue *, uint16_t *index, unsigned *length);
 #endif
