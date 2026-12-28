@@ -10,8 +10,8 @@ it at 10.0.2.2 and validates the chain against a P-384 root:
   intermediate, a name-constraint violation, the wrong host and, once the
   device clock is past its validity, an expired chain;
 - client certificates: httpget answers a server that requires one
-  (HTTPGET_IDENTITY) and is refused without it, and uhttpd
-  (UHTTPD_CLIENTS) serves a client with a certificate from its CA and
+  (HTTPGET_IDENTITY) and is refused without it, and tcpsrv https
+  (TCPSRV_CLIENTS) serves a client with a certificate from its CA and
   refuses one without.
 
     python scripts/test-pkix-qemu.py [--image build/ci-fixture/work.img]
@@ -19,6 +19,7 @@ it at 10.0.2.2 and validates the chain against a P-384 root:
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import hashlib
 from pathlib import Path
 import runpy
 import shutil
@@ -27,6 +28,7 @@ import ssl
 import subprocess
 import tempfile
 import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "build/handoff-test"
@@ -112,11 +114,15 @@ def build(pki):
     return crl
 
 
-def identity(pki, name):
+def scalar(pki, name):
     sec1 = subprocess.run([pki.openssl, "ec", "-in", str(pki.dir / f"{name}.key"), "-outform", "DER"],
                           check=True, capture_output=True).stdout
     at = sec1.index(b"\x02\x01\x01\x04\x20") + 5
-    return (pki.dir / f"{name}.der").read_bytes() + sec1[at:at + 32]
+    return sec1[at:at + 32]
+
+
+def identity(pki, name):
+    return (pki.dir / f"{name}.der").read_bytes() + scalar(pki, name)
 
 
 def fetch(guest, port, expect_ok, host=HOST, refused=REFUSED):
@@ -135,19 +141,19 @@ def https_client(port, pki, certificate):
     context.set_ecdh_curve("prime256v1")
     if certificate:
         context.load_cert_chain(str(pki.dir / f"{certificate}.pem"), str(pki.dir / f"{certificate}.key"))
+    reply = b""
     try:
         with socket.create_connection(("127.0.0.1", port), 30) as raw, context.wrap_socket(raw) as tls:
             tls.settimeout(60)
             tls.sendall(b"GET /index.txt HTTP/1.1\r\nHost: device.test\r\nConnection: close\r\n\r\n")
-            reply = b""
             while True:
                 chunk = tls.recv(4096)
                 if not chunk:
                     break
                 reply += chunk
-            return reply
     except (ssl.SSLError, OSError):
-        return b""
+        pass  # keep what arrived before an unclean close
+    return reply
 
 
 def check(case, condition):
@@ -163,7 +169,7 @@ def run(image, openssl, work):
     shutil.copyfile(image, disk)
     files = {"QPKIROOT.DER": (pki.dir / "root.der").read_bytes(), "QPKICRL.DER": Path(crl).read_bytes(),
              "QPKIID.BIN": identity(pki, "client"), "QPKICCA.DER": (pki.dir / "clientca.der").read_bytes(),
-             "QPKIWEB.BIN": identity(pki, "devweb")}
+             "QPKIWCRT.DER": (pki.dir / "devweb.der").read_bytes(), "QPKIWKEY.BIN": scalar(pki, "devweb")}
     for name, data in files.items():
         ATTEST["add_boot_file"](disk, name, data)
     servers = {}
@@ -205,15 +211,24 @@ def run(image, openssl, work):
         check("httpget's client certificate accepted by OpenSSL", True)
         guest.send("unsetenv HTTPGET_IDENTITY")
         guest.app("echo pkix-ok > /data/index.txt")
-        guest.send("export UHTTPD_CLIENTS=/boot/QPKICCA.DER")
-        guest.send("bg 120 uhttpd https 7018 /data 110 /boot/QPKIWEB.BIN")
-        guest.wait("uhttpd: client certificates required", 30)
-        guest.wait("uhttpd: https port=7018", 30)
+        guest.send("export TCPSRV_CLIENTS=/boot/QPKICCA.DER")
         port = int(url.rsplit(":", 1)[1])
-        check("uhttpd serves a client with a certificate from its CA",
-              https_client(port, pki, "client").endswith(b"\r\n\r\n" + BODY))
-        check("uhttpd refuses a client without a certificate", not https_client(port, pki, None))
-        guest.expect("stopall", r"job pid=\d+ exit=", 30)
+        serve = "bg 60 tcpsrv https 7018 /data /boot/QPKIWCRT.DER /boot/QPKIWKEY.BIN"
+        guest.send(serve)
+        guest.wait("tcpsrv: listening on port 7018", 30)
+        reply = https_client(port, pki, "client")
+        digest = hashlib.sha256((pki.dir / "client.der").read_bytes()).hexdigest()
+        guest.wait(f"tcpsrv: client certificate {digest}", 30)
+        # tcpsrv answers with chunked transfer coding.
+        if not reply.startswith(b"HTTP/1.1 200 ") or b"\r\n" + BODY not in reply:
+            raise RuntimeError(f"tcpsrv with a client certificate replied {reply[:300]!r}")
+        check("tcpsrv serves a client with a certificate from its CA", True)
+        time.sleep(2)  # tcpsrv serves one connection, then exits
+        guest.send(serve)
+        guest.wait("tcpsrv: listening on port 7018", 30)
+        check("tcpsrv refuses a client without a certificate", not https_client(port, pki, None))
+        guest.wait(r"TLS handshake result=", 30)
+        time.sleep(2)
         guest.monitor()
         later = now + timedelta(days=60)
         guest.expect(f"utc set {later.strftime('%Y-%m-%dT%H:%M:%SZ')}", "UTC")

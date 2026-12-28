@@ -58,6 +58,10 @@ class Pki:
         return str(config)
 
     def issue(self, name, kind, issuer, serial, extensions, digest=("-sha256",)):
+        # OpenSSL before 3.2 adds no subject key identifier by itself, and a
+        # child's authorityKeyIdentifier=keyid:always needs its issuer's.
+        if not any(e.startswith("subjectKeyIdentifier") for e in extensions):
+            extensions = ["subjectKeyIdentifier=hash", *extensions]
         self.key(name, kind)
         self.run("req", "-new", "-key", f"{name}.key", "-subj", f"/CN={name}", "-config", self.blank(),
                  "-out", f"{name}.csr")

@@ -268,6 +268,7 @@ int main(int argc, char **argv)
             if (!client_anchor.bytes) { return 2; }
             clients = (struct tls13_roots){.anchors = &client_anchor, .count = 1, .now = (uint64_t)time(NULL)};
             identity.clients = &clients;
+            identity.verify_client = tls13_authenticate_client;
         }
         result = tls13_accept_http(&channel, &io, &identity);
         crypto_wipe(key, sizeof(key));

@@ -49,8 +49,13 @@ struct tls13_identity {
     size_t count;
     bool (*sign)(void *, const unsigned char digest[32], unsigned char der[72], size_t *);
     void *context;
-    /* Servers: require a client certificate chaining to these (task 590). */
+    /* Servers: require a client certificate chaining to these (task 590),
+     * checked by verify_client, normally tls13_authenticate_client. Being a
+     * pointer, it links path validation only into servers that use it. */
     const struct tls13_roots *clients;
+    enum tls13_auth_result (*verify_client)(
+        const void *transcript, size_t certificate, size_t length, unsigned suite, const struct tls13_roots *,
+        unsigned char peer[32], size_t *finished);
 };
 enum tls13_client_result {
     TLS13_CLIENT_OK,

@@ -64,8 +64,13 @@ Mutual TLS works both ways. With `export HTTPGET_IDENTITY=/boot/ID.BIN`
 (certificate DER, then the 32-byte P-256 key, the uhttpd identity format),
 `httpget` answers a CertificateRequest with an ECDSA P-256 CertificateVerify.
 Without it, `httpget` sends an empty certificate. With
-`export UHTTPD_CLIENTS=/boot/CA.DER`, `uhttpd https` requires a client
-certificate that chains to that CA, checked against UTC at each connection.
+`export TCPSRV_CLIENTS=/boot/CA.DER`, `tcpsrv tls` and `tcpsrv https` require a
+client certificate that chains to that CA, checked against UTC, and print its
+SHA-256. A server sets `tls13_identity.verify_client` to
+`tls13_authenticate_client` for this. Because it is a pointer, servers that never
+ask for client certificates, such as `uhttpd`, do not link path validation.
+`uhttpd` is packaged as a service, and a package member holds at most
+49,152 bytes.
 
 Open:
 - OCSP, and fetching CRLs;
@@ -118,7 +123,7 @@ inputs, future, expired and unset UTC, and record authentication failure.
 The suite also runs client certificates in both directions against Python's
 OpenSSL. `scripts/test-x509-path.ps1` checks 26 path verdicts over a
 throwaway PKI. `python scripts/test-pkix-qemu.py` runs `HTTPGET.ELF` and
-`UHTTPD.ELF` in QEMU against Python TLS peers with real OpenSSL chains. It
+`TCPSRV.ELF` in QEMU against Python TLS peers with real OpenSSL chains. It
 accepts four CertificateVerify schemes and refuses revoked, misissued,
 wrong-host and expired chains. It also checks client certificates both
 ways. The `-Qemu` switch also runs AArch64 `HTTPGET.ELF` against three forced

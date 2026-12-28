@@ -199,7 +199,7 @@
     },
     "TLS and HTTPS": {
       "maturity": "partial",
-      "source_sha256": "4bfdabb45b17c6153859843413a33af00ca63d89818672b9b71bf6aabfe625db",
+      "source_sha256": "0c7588e96181f1994fef9a5a98cc003a313cf864cf1ff24f5e099062eedaff5d",
       "physical_captures": 3,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -210,7 +210,7 @@
     },
     "SSH, HTTP, chat and distributed networking": {
       "maturity": "partial",
-      "source_sha256": "5a8deef008219536e9e209ffdcada596118b9815961b5c057a789135362f9a3e",
+      "source_sha256": "ca53d2876eb2b57512017e71e63542e0215a1cdfb0b27f50a4291727f1f66f56",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",

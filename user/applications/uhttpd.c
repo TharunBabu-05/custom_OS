@@ -18,10 +18,6 @@ struct server {
     struct tls_net_server credentials;
 };
 static struct server server;
-/* UHTTPD_CLIENTS=PATH: require client certificates from this CA (task 590). */
-static unsigned char client_ca[PINNED_CERT_MAX];
-static struct tls13_certificate client_anchor;
-static struct tls13_roots clients;
 
 static int64_t request_deadline(unsigned budget_ms)
 {
@@ -266,11 +262,6 @@ static void serve(unsigned fd)
     struct tls13_channel channel;
     if (server.secure) {
         const struct tls13_io transport = {&c, exact, raw_write, entropy};
-        struct uos_utc_time now;
-        if (server.credentials.identity.clients) {
-            if (uos_utc_time(&now)) { return; }
-            clients.now = now.unix_seconds;
-        }
         if (tls13_accept_http(&channel, &transport, &server.credentials.identity) != TLS13_CLIENT_OK) { return; }
         c.tls = &channel;
     }
@@ -361,23 +352,6 @@ int app_main(void)
         if (!identity_ok) {
             uos_puts("uhttpd: invalid TLS identity or key within document root\n");
             return 1;
-        }
-        char ca_path[APP_ENV_VALUE_BYTES];
-        size_t ca_bytes;
-        int64_t found = uos_getenv("UHTTPD_CLIENTS", ca_path, sizeof(ca_path));
-        if (found < 0 && found != UOS_ENOENT) {
-            uos_puts("uhttpd: cannot read UHTTPD_CLIENTS\n");
-            return 1;
-        }
-        if (found > 0 && ca_path[0]) {
-            if (!tls_file(ca_path, client_ca, sizeof(client_ca), &ca_bytes)) {
-                uos_puts("uhttpd: cannot read UHTTPD_CLIENTS\n");
-                return 1;
-            }
-            client_anchor = (struct tls13_certificate){client_ca, ca_bytes};
-            clients = (struct tls13_roots){.anchors = &client_anchor, .count = 1};
-            server.credentials.identity.clients = &clients;
-            uos_puts("uhttpd: client certificates required\n");
         }
     }
     int64_t listener = uos_nfd_tcp_listen_config(number, connections, receive_bytes);

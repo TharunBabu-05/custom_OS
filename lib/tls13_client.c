@@ -899,7 +899,7 @@ static enum tls13_client_result accept_profile(
     struct tls13_channel *channel, const struct tls13_io *io, const struct tls13_identity *identity, bool http)
 {
     if (!identity || !identity->chain || !identity->count || identity->count > TLS13_CERT_CHAIN_MAX ||
-        !identity->sign || !channel_io(channel, io)) {
+        !identity->sign || (identity->clients && !identity->verify_client) || !channel_io(channel, io)) {
         return TLS13_CLIENT_ARGUMENT;
     }
     unsigned char transcript[TLS13_TRANSCRIPT_MAX], key[32], random[32], point[64], hash[32], finished[32],
@@ -977,7 +977,7 @@ static enum tls13_client_result accept_profile(
     if (!finished_at) { goto done; }
     if (identity->clients) {
         size_t verified_end = 0;
-        if (tls13_authenticate_client(
+        if (identity->verify_client(
                 transcript, client_at, finished_at, suite, identity->clients, channel->peer_certificate,
                 &verified_end) != TLS13_AUTH_OK ||
             verified_end != finished_at) {

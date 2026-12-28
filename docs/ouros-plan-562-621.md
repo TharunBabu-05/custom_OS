@@ -222,7 +222,7 @@ what is still open.
   validation (CA flags, path length, key usage, purpose, unknown critical
   extensions, dNSName name constraints) and checks locally supplied CRLs.
   TLS 1.3 gains client certificates in both directions (`HTTPGET_CRL`,
-  `HTTPGET_IDENTITY`, `UHTTPD_CLIENTS`). Tests: `test-x509-path.ps1` (host
+  `HTTPGET_IDENTITY`, `TCPSRV_CLIENTS`). Tests: `test-x509-path.ps1` (host
   suite, 26 verdicts); client certificates against Python's OpenSSL in
   `test-tls13-stream.ps1`; an appended x509 fuzz target; and
   `test-pkix-qemu.py` (CI network group). In QEMU, httpget accepts a real

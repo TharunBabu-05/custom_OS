@@ -80,6 +80,28 @@ static bool serve_http(struct http_net *net, bool data_root)
     }
     return true;
 }
+/* TCPSRV_CLIENTS=PATH: require a client certificate from this CA DER for
+ * tls and https (task 590). */
+static unsigned char client_ca[PINNED_CERT_MAX];
+static struct tls13_certificate client_anchor;
+static struct tls13_roots clients;
+static int client_trust(struct tls13_identity *identity)
+{
+    char path[APP_ENV_VALUE_BYTES];
+    size_t bytes;
+    struct uos_utc_time now;
+    int64_t found = uos_getenv("TCPSRV_CLIENTS", path, sizeof(path));
+    if (found == UOS_ENOENT || (found > 0 && !path[0])) { return 0; }
+    if (found <= 0 || !tls_file(path, client_ca, sizeof(client_ca), &bytes) || uos_utc_time(&now)) {
+        uos_puts("tcpsrv: cannot read TCPSRV_CLIENTS or UTC is unset\n");
+        return -1;
+    }
+    client_anchor = (struct tls13_certificate){client_ca, bytes};
+    clients = (struct tls13_roots){.anchors = &client_anchor, .count = 1, .now = now.unix_seconds};
+    identity->clients = &clients;
+    identity->verify_client = tls13_authenticate_client;
+    return 1;
+}
 static bool serve(uint64_t client, int64_t limit, bool http, bool secure, bool data_root, unsigned cert_arg)
 {
     struct tls_net tcp = {.socket = client, .deadline = limit};
@@ -91,6 +113,8 @@ static bool serve(uint64_t client, int64_t limit, bool http, bool secure, bool d
         bool good = uos_arg(cert_arg, cert_path, sizeof(cert_path)) > 0 &&
             uos_arg(cert_arg + 1, key_path, sizeof(key_path)) > 0 &&
             tls_net_identity_load(&server, cert_path, key_path);
+        int mutual = good ? client_trust(&server.identity) : 0;
+        good = good && mutual >= 0;
         if (good) {
             struct tls13_io io = tls_net_io(&tcp);
             enum tls13_client_result result = http ? tls13_accept_http(&channel, &io, &server.identity)
@@ -99,6 +123,17 @@ static bool serve(uint64_t client, int64_t limit, bool http, bool secure, bool d
             if (!good) {
                 uos_puts("TLS handshake result=");
                 number((unsigned)result);
+                uos_puts("\n");
+            } else if (channel.peer_authenticated) {
+                static const char digits[] = "0123456789abcdef";
+                char hex[65];
+                for (unsigned i = 0; i < 32; ++i) {
+                    hex[2 * i] = digits[channel.peer_certificate[i] >> 4];
+                    hex[2 * i + 1] = digits[channel.peer_certificate[i] & 15];
+                }
+                hex[64] = 0;
+                uos_puts("tcpsrv: client certificate ");
+                uos_puts(hex);
                 uos_puts("\n");
             }
         }
