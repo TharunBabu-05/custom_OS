@@ -441,6 +441,99 @@ static void slaac_tests(void)
     puts("PASS: SLAAC DAD, preferred and deprecated source selection, expiry and duplicate refusal.");
 }
 
+/* RFC 4861 neighbor unreachability detection (task 588). */
+struct nd_capture {
+    unsigned frames;
+    uint8_t mac[6];
+    unsigned type;
+};
+static enum block_result nd_record(void *context, const void *frame, size_t bytes)
+{
+    struct nd_capture *c = context;
+    const uint8_t *p = frame;
+    assert(bytes >= IPV6_ETH_HEADER + 4);
+    /* Count neighbor solicitations; router solicitations also pass here. */
+    if (p[IPV6_ETH_HEADER] != 135) { return BLOCK_OK; }
+    ++c->frames;
+    memcpy(c->mac, p, 6);
+    c->type = p[IPV6_ETH_HEADER];
+    return BLOCK_OK;
+}
+static void nd_reply(struct ipv6_link *link, uint64_t now, const uint8_t *from, unsigned flags)
+{
+    uint8_t na[32] = {136, 0, [4] = (uint8_t)flags, [24] = 2, [25] = 1, [26] = 2, [31] = 99};
+    unsigned ignored = 0;
+    memcpy(na + 8, from, 16);
+    nd_input(link, now, from, link->local.bytes, na, sizeof(na), &ignored);
+}
+static void nud_tests(void)
+{
+    struct ip_route_table table = {0};
+    struct ipv6_link link;
+    const uint8_t mac[] = {2, 0, 0, 0, 0, 1}, peer_mac[] = {2, 0, 0, 0, 0, 99};
+    const uint8_t peer[] = {0xfe, 0x80, [15] = 0x99}, other[] = {0xfe, 0x80, [15] = 0x77};
+    struct nd_capture sent = {0};
+    ipv6_init(&link, &table, 1, mac);
+    ipv6_service(&link, 0, nd_record, &sent);
+    ipv6_service(&link, 1000, nd_record, &sent);
+    assert(ipv6_address_state(&link.local, 1000) == IPV6_PREFERRED);
+    /* INCOMPLETE: one multicast solicitation per second, three in all. */
+    sent.frames = 0;
+    assert(ipv6_resolve(&link, link.local.bytes, peer, 2000, nd_record, &sent) == BLOCK_OK);
+    assert(sent.frames == 1 && sent.type == 135 && sent.mac[0] == 0x33);
+    assert(ipv6_resolve(&link, link.local.bytes, peer, 2100, nd_record, &sent) == BLOCK_OK && sent.frames == 1);
+    assert(ipv6_neighbor_state(&link, peer) == IPV6_NUD_INCOMPLETE && !ipv6_neighbor(&link, peer, 2100));
+    ipv6_service(&link, 3000, nd_record, &sent);
+    ipv6_service(&link, 4000, nd_record, &sent);
+    assert(sent.frames == 3);
+    ipv6_service(&link, 5000, nd_record, &sent);
+    assert(sent.frames == 3 && ipv6_neighbor_state(&link, peer) == IPV6_NUD_NONE);
+    /* A solicited advertisement makes the neighbor REACHABLE. */
+    assert(ipv6_resolve(&link, link.local.bytes, peer, 6000, nd_record, &sent) == BLOCK_OK && sent.frames == 4);
+    nd_reply(&link, 6100, peer, 0x60);
+    assert(ipv6_neighbor_state(&link, peer) == IPV6_NUD_REACHABLE);
+    assert(ipv6_neighbor(&link, peer, 6100) && net_equal(ipv6_neighbor(&link, peer, 6100), peer_mac, 6));
+    /* REACHABLE ages to STALE, which still resolves. */
+    ipv6_service(&link, 6100 + IPV6_REACHABLE_MS, nd_record, &sent);
+    assert(ipv6_neighbor_state(&link, peer) == IPV6_NUD_STALE && ipv6_neighbor(&link, peer, 40000));
+    /* Use moves STALE to DELAY, then PROBE with unicast solicitations. */
+    ipv6_neighbor_used(&link, peer, 40000);
+    assert(ipv6_neighbor_state(&link, peer) == IPV6_NUD_DELAY);
+    ipv6_service(&link, 40000 + IPV6_DELAY_MS - 1, nd_record, &sent);
+    assert(sent.frames == 4);
+    ipv6_service(&link, 40000 + IPV6_DELAY_MS, nd_record, &sent);
+    assert(ipv6_neighbor_state(&link, peer) == IPV6_NUD_PROBE && sent.frames == 5 && sent.type == 135);
+    assert(net_equal(sent.mac, peer_mac, 6));
+    /* A solicited answer during PROBE confirms it. */
+    nd_reply(&link, 45100, peer, 0x60);
+    assert(ipv6_neighbor_state(&link, peer) == IPV6_NUD_REACHABLE);
+    /* Unanswered probes delete it. */
+    ipv6_service(&link, 45100 + IPV6_REACHABLE_MS, nd_record, &sent);
+    ipv6_neighbor_used(&link, peer, 80000);
+    for (uint64_t now = 80000 + IPV6_DELAY_MS; now <= 80000 + IPV6_DELAY_MS + 3000; now += 1000) {
+        ipv6_service(&link, now, nd_record, &sent);
+    }
+    assert(sent.frames == 8 && ipv6_neighbor_state(&link, peer) == IPV6_NUD_NONE && !ipv6_neighbor(&link, peer, 90000));
+    /* An unsolicited advertisement does not create an entry; a
+     * solicitation carrying a link-layer address creates a STALE one. */
+    nd_reply(&link, 91000, other, 0x20);
+    assert(ipv6_neighbor_state(&link, other) == IPV6_NUD_NONE);
+    const uint8_t group[] = {0xff,
+                             2,
+                             [11] = 1,
+                             [12] = 0xff,
+                             [13] = link.local.bytes[13],
+                             [14] = link.local.bytes[14],
+                             [15] = link.local.bytes[15]};
+    uint8_t ns[32] = {135, 0, [24] = 1, [25] = 1, [26] = 2, [31] = 99};
+    memcpy(ns + 8, link.local.bytes, 16);
+    unsigned replies = 0;
+    nd_input(&link, 92000, other, group, ns, sizeof(ns), &replies);
+    assert(replies == 1 && ipv6_neighbor_state(&link, other) == IPV6_NUD_STALE);
+    puts(
+        "PASS: IPv6 neighbor cache INCOMPLETE retries, REACHABLE, STALE, DELAY and unicast PROBE, deletion and recovery.");
+}
+
 static void route_tests(void)
 {
     struct ip_route_table table = {0};
@@ -637,6 +730,33 @@ static void loopback_tests(bool v6)
     tcp_link_down();
 }
 
+static void dual_stack_tests(void)
+{
+    static const unsigned char mac[6] = {2, 0, 0, 0, 0, 1}, ip[4] = {192, 0, 2, 2}, mask[4] = {255, 255, 255, 0},
+                               secret[32] = {1};
+    const struct uos_tcp_peer tcp4 = {{127, 0, 0, 1}, 4100, 0};
+    const struct uos_ipv6_peer tcp6 = {{[15] = 1}, 4100, 0};
+    assert(tcp_link_up(mac, ip, mask, secret));
+    tcp_enable_loopback();
+    int64_t listener = tcp_listen_dual(2, 4100);
+    assert(listener > 0 && tcp_listen(5, 4100) == UOS_EBUSY && tcp_listen6(5, 4100) == UOS_EBUSY);
+    int64_t v4 = tcp_open(3, &tcp4, 0), v6 = tcp_open6(4, &tcp6, tcp6.address, tcp6.address, 0);
+    assert(v4 > 0 && v6 > 0);
+    for (unsigned i = 0; i < 4; ++i) {
+        assert(tcp_service(no_tcp_wire, NULL, i) == BLOCK_OK && tcp_service6(no_tcp_wire, NULL, i) == BLOCK_OK);
+    }
+    int64_t first = tcp_accept(2, (uint64_t)listener), second = tcp_accept(2, (uint64_t)listener);
+    assert(first > 0 && second > 0 && first != second && !tcp_status(3, (uint64_t)v4) && !tcp_status(4, (uint64_t)v6));
+    assert(!tcp_abort(3, (uint64_t)v4, 5) && !tcp_abort(4, (uint64_t)v6, 5));
+    for (unsigned tick = 5; tick < 9; ++tick) {
+        assert(tcp_service(no_tcp_wire, NULL, tick) == BLOCK_OK && tcp_service6(no_tcp_wire, NULL, tick) == BLOCK_OK);
+    }
+    assert(!tcp_close(2, (uint64_t)first, 9) && !tcp_close(2, (uint64_t)second, 9));
+    assert(!tcp_close(2, (uint64_t)listener, 9) && !tcp_open_count());
+    tcp_link_down();
+    puts("PASS: one dual-stack TCP listener accepts IPv4 and IPv6 connections and holds the port for both.");
+}
+
 static enum block_result capture_udp6(void *context, const struct udp_packet *packet)
 {
     uint8_t *quote = context;
@@ -767,10 +887,12 @@ int main(void)
     route_tests();
     route_rcu_tests();
     slaac_tests();
+    nud_tests();
     pmtu_tests();
     time_tests();
     loopback_tests(false);
     loopback_tests(true);
+    dual_stack_tests();
     static const unsigned char salt[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
     static const unsigned char expected[32] = {0x67, 0x68, 0xe2, 0x24, 0x04, 0x0c, 0x6e, 0xf0, 0x1f, 0x03, 0x9f,
                                                0xa9, 0x07, 0xee, 0x74, 0x95, 0x6f, 0xfe, 0x12, 0xc3, 0xc3, 0xd0,

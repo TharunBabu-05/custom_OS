@@ -59,7 +59,8 @@ static struct listener {
     uint64_t owner, handle, predecessor;
     unsigned connections, rx_limit;
     uint16_t port;
-    bool v6;
+    /* dual: an IPv6 listener that also accepts IPv4 (task 588). */
+    bool v6, dual;
     struct tcp_binding binding;
 } listeners[LISTEN_LIMIT];
 static struct tcp_link {
@@ -625,7 +626,7 @@ int64_t tcp_listen_bound(
     bool found = false;
     for (unsigned i = 0; i < LISTEN_LIMIT; ++i) {
         const struct listener *l = &listeners[i];
-        if (!l->owner || l->port != port || l->v6 != v6) { continue; }
+        if (!l->owner || l->port != port || (l->v6 != v6 && !l->dual)) { continue; }
         bool match = binding_equal(binding, &l->binding);
         if (!match && binding->family && l->binding.family) { continue; }
         if (!match || !predecessor || l->owner != predecessor || l->predecessor) { return UOS_EBUSY; }
@@ -656,6 +657,23 @@ int64_t tcp_listen_config(uint64_t owner, uint16_t port, unsigned connections, u
 { return tcp_listen_bound(owner, port, false, connections, bytes, predecessor, NULL); }
 int64_t tcp_listen(uint64_t owner, uint16_t port) { return tcp_listen_bound(owner, port, false, 0, 0, 0, NULL); }
 int64_t tcp_listen6(uint64_t owner, uint16_t port) { return tcp_listen_bound(owner, port, true, 0, 0, 0, NULL); }
+/* One listener for both families: the port must be free for IPv4 as well. */
+int64_t tcp_listen_dual(uint64_t owner, uint16_t port)
+{
+    if (!owner || !port) { return UOS_ERROR; }
+    for (unsigned i = 0; i < LISTEN_LIMIT; ++i) {
+        if (listeners[i].owner && listeners[i].port == port) { return UOS_EBUSY; }
+    }
+    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
+        const struct connection *s = &sockets[i];
+        if (s->phase != FREE && !s->passive && s->port == port) { return UOS_EBUSY; }
+    }
+    int64_t handle = tcp_listen_bound(owner, port, true, 0, 0, 0, NULL);
+    for (unsigned i = 0; handle > 0 && i < LISTEN_LIMIT; ++i) {
+        if (listeners[i].handle == (uint64_t)handle) { listeners[i].dual = true; }
+    }
+    return handle;
+}
 int64_t tcp_accept(uint64_t owner, uint64_t listener)
 {
     if (!network_online()) { return UOS_ENETDOWN; }
@@ -1259,7 +1277,10 @@ static void receive_syn(
     bool bound_port = false;
     for (unsigned i = 0; i < LISTEN_LIMIT && !l; ++i) {
         struct listener *candidate = &listeners[i];
-        if (!candidate->owner || candidate->predecessor || candidate->port != port || candidate->v6 != v6) { continue; }
+        if (!candidate->owner || candidate->predecessor || candidate->port != port ||
+            (candidate->v6 != v6 && !candidate->dual)) {
+            continue;
+        }
         const struct tcp_binding *binding = &candidate->binding;
         bound_port |= binding->family != 0;
         if (!binding->family || (binding->interface == interface && net_equal(to, binding->address, v6 ? 16 : 4))) {

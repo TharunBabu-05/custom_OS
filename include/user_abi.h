@@ -354,6 +354,8 @@ struct uos_firewall_info {
     uint32_t rules, flows, default_allow[2];
 };
 enum { UOS_IPV6_TCP_OPEN = 0, UOS_IPV6_TCP_LISTEN = 1, UOS_IPV6_UDP_OPEN = 2 };
+/* An IPv6 TCP listener that also accepts IPv4 connections (task 588). */
+enum { UOS_IPV6_TCP_LISTEN_DUAL = 3 };
 struct uos_ipv6_peer {
     uint8_t address[16];
     uint16_t port, local_port;

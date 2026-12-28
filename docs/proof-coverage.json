@@ -56,7 +56,7 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "fd245c5e36c68fe105d8834c45764896e6733a2ad6c6ae26c117f39b9f4fbb43",
+      "source_sha256": "e0d04d08e8a83c0ed33afcc94d0a80b1482e61670ff18f01a27584bbc3a3495e",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -177,7 +177,7 @@
     },
     "Pi 5 Ethernet and Wi-Fi route selection": {
       "maturity": "partial",
-      "source_sha256": "0fa856e94af682df6707d553c035db13708e95d75f720edec79435e4714ea72f",
+      "source_sha256": "c4bf789ad97fff59bf92e10b88d0be07ae02a20d27b7b98689444632a48979a4",
       "physical_captures": 2,
       "documentation_links": 3,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -210,7 +210,7 @@
     },
     "SSH, HTTP, chat and distributed networking": {
       "maturity": "partial",
-      "source_sha256": "72e8acd2efd9e3a019f1e0a36a25366df7f00de11ceb864af78e0f76532ff438",
+      "source_sha256": "5a8deef008219536e9e209ffdcada596118b9815961b5c057a789135362f9a3e",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",

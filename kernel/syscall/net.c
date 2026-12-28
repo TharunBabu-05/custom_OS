@@ -187,13 +187,15 @@ int64_t syscall_net(struct process *p, struct exception_frame *f)
         case UOS_SYS_IPV6_SOCKET: {
             if (p->namespaces.signed_sandbox) { return UOS_EACCES; }
             struct uos_ipv6_peer peer;
-            if (a > UOS_IPV6_UDP_OPEN) { return UOS_ERROR; }
+            if (a > UOS_IPV6_TCP_LISTEN_DUAL) { return UOS_ERROR; }
             if (!proc_user_range(p, b, sizeof(peer), false)) { return UOS_EFAULT; }
             proc_user_copy(p, b, &peer, sizeof(peer), false);
             if (!peer.port) { return UOS_ERROR; }
 #if defined(OUROS_PI5) || defined(OUROS_RPI_ZERO2W)
             return UOS_ENETDOWN;
 #else
+            /* A dual-stack listener is unbound (task 588). */
+            if (a == UOS_IPV6_TCP_LISTEN_DUAL && proc_service_binding(p)) { return UOS_EACCES; }
             if (a == UOS_IPV6_TCP_LISTEN) {
                 const struct tcp_binding *binding = proc_service_binding(p);
                 if (binding) {

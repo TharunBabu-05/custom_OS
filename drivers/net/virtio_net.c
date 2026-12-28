@@ -177,6 +177,7 @@ static void tunnel_ingress(uint64_t now)
                 const uint8_t *next = net_equal(route.gateway, zero, 16) ? target : route.gateway;
                 const uint8_t *neighbor = ipv6_neighbor(&ipv6, next, now);
                 if (neighbor) {
+                    ipv6_neighbor_used(&ipv6, next, now);
                     memcpy(frame, neighbor, 6);
                     memcpy(frame + 6, mac, 6);
                     --frame[21];
@@ -187,7 +188,7 @@ static void tunnel_ingress(uint64_t now)
                     if (!forward_deadline) { forward_deadline = now + 1000; }
                     if (now < forward_deadline) {
                         if (now >= forward_retry &&
-                            ipv6_discover(&ipv6, ipv6.local.bytes, next, frame_send, NULL) == BLOCK_OK) {
+                            ipv6_resolve(&ipv6, ipv6.local.bytes, next, now, frame_send, NULL) == BLOCK_OK) {
                             forward_retry = now + 250;
                         }
                         return;
@@ -426,7 +427,8 @@ static enum block_result udp_send6_frame(void *ctx, const struct udp_packet *p)
 {
     const uint8_t *neighbor = p->peer_mac;
     if (!neighbor && tunnel_peer6(p->peer_ip)) { neighbor = tunnel_mac; }
-    if (!neighbor) { return ipv6_discover(&ipv6, p->local_ip, p->peer_ip, frame_send, ctx); }
+    if (!neighbor) { return ipv6_resolve(&ipv6, p->local_ip, p->peer_ip, milliseconds(NULL), frame_send, ctx); }
+    if (neighbor != tunnel_mac) { ipv6_neighbor_used_mac(&ipv6, neighbor, milliseconds(NULL)); }
     unsigned char frame[IPV6_ETH_HEADER + 8 + UDP_IPV6_BYTES];
     size_t size = p->bytes + 8;
     size_t bytes = ipv6_header(frame, sizeof(frame), p->local_mac, neighbor, p->local_ip, p->peer_ip, 17, 64, size);
@@ -445,7 +447,8 @@ static enum block_result tcp_send6_frame(void *ctx, const struct tcp_packet *p)
 {
     const uint8_t *neighbor = p->peer_mac;
     if (!neighbor && tunnel_peer6(p->peer_ip)) { neighbor = tunnel_mac; }
-    if (!neighbor) { return ipv6_discover(&ipv6, p->local_ip, p->peer_ip, frame_send, ctx); }
+    if (!neighbor) { return ipv6_resolve(&ipv6, p->local_ip, p->peer_ip, milliseconds(NULL), frame_send, ctx); }
+    if (neighbor != tunnel_mac) { ipv6_neighbor_used_mac(&ipv6, neighbor, milliseconds(NULL)); }
     unsigned char frame[IPV6_ETH_HEADER + TCP_HEADER_MAX + UOS_TCP_MAX_BYTES], *segment = frame + IPV6_ETH_HEADER;
     size_t size = tcp_segment_encode(p, segment, sizeof(frame) - IPV6_ETH_HEADER);
     if (!size) { return BLOCK_ARGUMENT; }
@@ -472,6 +475,7 @@ int64_t qemu_ipv6_socket(uint64_t owner, unsigned operation, const struct uos_ip
 {
     if (!ready || !ipv6.local.active) { return UOS_ENETDOWN; }
     if (operation == UOS_IPV6_TCP_LISTEN) { return tcp_listen6(owner, peer->port); }
+    if (operation == UOS_IPV6_TCP_LISTEN_DUAL) { return tcp_listen_dual(owner, peer->port); }
     unsigned char source[16], hop[16];
     uint64_t now = milliseconds(NULL);
     struct ip_route_entry route;
@@ -806,7 +810,7 @@ static void run(void *ctx)
         mdns_service(&mdns, mac, ipv4.address, ipv6.local.active ? ipv6.local.bytes : NULL, now, frame_send, NULL);
         for (unsigned i = 0; i < IPV6_NEIGHBORS; ++i) {
             const struct ipv6_neighbor *n = &ipv6.neighbors[i];
-            if (n->expires > now) {
+            if (ipv6_neighbor(&ipv6, n->address, now)) {
                 tcp_neighbor6(n->address, n->mac);
                 udp_neighbor6(n->address, n->mac, now);
             }
@@ -954,6 +958,20 @@ bool qemu_network_command(const char *line)
             ok = start();
         }
         console_write(ok ? "virtio-net static /24 started.\n" : "virtio-net static address unavailable.\n");
+    } else if (command(line, "qnet linklocal") && !line[14]) {
+        /* RFC 3927 IPv4 link-local for networks without DHCPv4, such as an
+         * IPv6-only one (task 588): 169.254.1.0-169.254.254.255 from the
+         * MAC, claimed with ARP probes. SLAAC runs as with any address. */
+        bool ok = !network_worker_active();
+        if (ok) {
+            static_ip[0] = 169;
+            static_ip[1] = 254;
+            static_ip[2] = (uint8_t)(1 + (mac[2] ^ mac[4]) % 254);
+            static_ip[3] = mac[5];
+            static_prefix = 16;
+            ok = start();
+        }
+        console_write(ok ? "virtio-net IPv4 link-local /16 started.\n" : "virtio-net link-local unavailable.\n");
     } else if (command(line, "qnet backup") && line[11] == ' ') {
         struct app_args args;
         uint8_t address[4], gateway[4];

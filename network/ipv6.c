@@ -182,9 +182,11 @@ void ipv6_init(struct ipv6_link *link, struct ip_route_table *routes, unsigned i
         .family = IP_ROUTE_V6, .network = {0xfe, 0x80}, .prefix = 64, .interface = (uint16_t)index};
     (void)ip_route_set(routes, &local);
 }
+static void service_neighbors(struct ipv6_link *, uint64_t, ipv6_tx, void *);
 void ipv6_service(struct ipv6_link *link, uint64_t now, ipv6_tx send, void *ctx)
 {
     if (link->routes) { (void)ip_route_expire(link->routes, now); }
+    service_neighbors(link, now, send, ctx);
     service_address(link, &link->local, now, send, ctx);
     service_address(link, &link->global, now, send, ctx);
     service_address(link, &link->leased, now, send, ctx);
@@ -208,30 +210,141 @@ void ipv6_service(struct ipv6_link *link, uint64_t now, ipv6_tx send, void *ctx)
         }
     }
 }
-const uint8_t *ipv6_neighbor(const struct ipv6_link *link, const uint8_t *ip, uint64_t now)
+static struct ipv6_neighbor *find_neighbor(const struct ipv6_link *link, const uint8_t *ip)
 {
     for (unsigned i = 0; i < IPV6_NEIGHBORS; ++i) {
-        if (link->neighbors[i].expires > now && net_equal(ip, link->neighbors[i].address, 16)) {
-            return link->neighbors[i].mac;
-        }
+        const struct ipv6_neighbor *n = &link->neighbors[i];
+        if (n->state != IPV6_NUD_NONE && net_equal(ip, n->address, 16)) { return (struct ipv6_neighbor *)n; }
     }
     return NULL;
 }
-static void learn(struct ipv6_link *link, const uint8_t *ip, const uint8_t *mac, uint64_t now)
+static bool known(const struct ipv6_neighbor *n) { return n->state >= IPV6_NUD_REACHABLE; }
+const uint8_t *ipv6_neighbor(const struct ipv6_link *link, const uint8_t *ip, uint64_t now)
 {
-    if (zero_address(ip) || ip[0] == 0xff || !mac_valid(mac)) { return; }
-    struct ipv6_neighbor *oldest = &link->neighbors[0];
+    (void)now;
+    const struct ipv6_neighbor *n = find_neighbor(link, ip);
+    return n && known(n) ? n->mac : NULL;
+}
+enum ipv6_nud ipv6_neighbor_state(const struct ipv6_link *link, const uint8_t *ip)
+{
+    const struct ipv6_neighbor *n = find_neighbor(link, ip);
+    return n ? (enum ipv6_nud)n->state : IPV6_NUD_NONE;
+}
+/* The entry for ip, or a free or least recently used one for it. */
+static struct ipv6_neighbor *claim_neighbor(struct ipv6_link *link, const uint8_t *ip)
+{
+    struct ipv6_neighbor *n = find_neighbor(link, ip), *victim = &link->neighbors[0];
+    if (n) { return n; }
     for (unsigned i = 0; i < IPV6_NEIGHBORS; ++i) {
-        struct ipv6_neighbor *n = &link->neighbors[i];
-        if (net_equal(n->address, ip, 16)) {
-            oldest = n;
+        struct ipv6_neighbor *candidate = &link->neighbors[i];
+        if (candidate->state == IPV6_NUD_NONE) {
+            victim = candidate;
             break;
         }
-        if (n->expires < oldest->expires) { oldest = n; }
+        if (candidate->touched < victim->touched) { victim = candidate; }
     }
-    memcpy(oldest->address, ip, 16);
-    memcpy(oldest->mac, mac, 6);
-    oldest->expires = now + 30000;
+    *victim = (struct ipv6_neighbor){0};
+    memcpy(victim->address, ip, 16);
+    return victim;
+}
+/* RFC 4861 7.2.3 and 7.2.5: a solicitation or router advertisement with a
+ * link-layer address creates or refreshes a STALE entry; an advertisement
+ * only updates an existing one, REACHABLE when solicited. */
+static void neighbor_update(
+    struct ipv6_link *link, const uint8_t *ip, const uint8_t *mac, bool solicited, bool override, bool create,
+    uint64_t now)
+{
+    if (zero_address(ip) || ip[0] == 0xff || !mac_valid(mac)) { return; }
+    struct ipv6_neighbor *n = find_neighbor(link, ip);
+    if (!n) {
+        if (!create) { return; }
+        n = claim_neighbor(link, ip);
+    }
+    bool changed = !net_equal(n->mac, mac, 6);
+    if (n->state == IPV6_NUD_NONE || n->state == IPV6_NUD_INCOMPLETE) {
+        memcpy(n->mac, mac, 6);
+        n->state = solicited ? IPV6_NUD_REACHABLE : IPV6_NUD_STALE;
+    } else if (solicited) {
+        if (changed && !override) {
+            if (n->state == IPV6_NUD_REACHABLE) { n->state = IPV6_NUD_STALE; }
+            return;
+        }
+        memcpy(n->mac, mac, 6);
+        n->state = IPV6_NUD_REACHABLE;
+    } else if (changed && (override || create)) {
+        memcpy(n->mac, mac, 6);
+        n->state = IPV6_NUD_STALE;
+    } else {
+        return;
+    }
+    n->expires = n->state == IPV6_NUD_REACHABLE ? now + IPV6_REACHABLE_MS : 0;
+    n->probes = 0;
+    n->touched = now;
+}
+static void learn(struct ipv6_link *link, const uint8_t *ip, const uint8_t *mac, uint64_t now)
+{ neighbor_update(link, ip, mac, false, false, true, now); }
+enum block_result ipv6_resolve(
+    struct ipv6_link *link, const uint8_t *source, const uint8_t *target, uint64_t now, ipv6_tx send, void *ctx)
+{
+    if (!link || !source || !target || zero_address(target) || target[0] == 0xff) { return BLOCK_ARGUMENT; }
+    struct ipv6_neighbor *n = find_neighbor(link, target);
+    if (n) { return BLOCK_OK; }
+    n = claim_neighbor(link, target);
+    n->state = IPV6_NUD_INCOMPLETE;
+    n->probes = 1;
+    n->expires = now + IPV6_RETRANS_MS;
+    n->touched = now;
+    memcpy(n->source, source, 16);
+    return ipv6_discover(link, source, target, send, ctx);
+}
+void ipv6_neighbor_used(struct ipv6_link *link, const uint8_t *ip, uint64_t now)
+{
+    struct ipv6_neighbor *n = link ? find_neighbor(link, ip) : NULL;
+    if (!n || !known(n)) { return; }
+    n->touched = now;
+    if (n->state == IPV6_NUD_STALE) {
+        n->state = IPV6_NUD_DELAY;
+        n->expires = now + IPV6_DELAY_MS;
+    }
+}
+void ipv6_neighbor_used_mac(struct ipv6_link *link, const uint8_t mac[6], uint64_t now)
+{
+    for (unsigned i = 0; link && mac && i < IPV6_NEIGHBORS; ++i) {
+        struct ipv6_neighbor *n = &link->neighbors[i];
+        if (known(n) && net_equal(n->mac, mac, 6)) { ipv6_neighbor_used(link, n->address, now); }
+    }
+}
+/* A unicast solicitation to the cached address (PROBE). */
+static enum block_result probe(const struct ipv6_link *link, const struct ipv6_neighbor *n, ipv6_tx send, void *ctx)
+{
+    uint8_t message[32] = {135, 0, [24] = 1, [25] = 1};
+    memcpy(message + 8, n->address, 16);
+    memcpy(message + 26, link->mac, 6);
+    return control(link, link->local.bytes, n->address, n->mac, message, sizeof(message), send, ctx);
+}
+static void service_neighbors(struct ipv6_link *link, uint64_t now, ipv6_tx send, void *ctx)
+{
+    for (unsigned i = 0; i < IPV6_NEIGHBORS; ++i) {
+        struct ipv6_neighbor *n = &link->neighbors[i];
+        if (n->state == IPV6_NUD_NONE || n->state == IPV6_NUD_STALE || now < n->expires) { continue; }
+        if (n->state == IPV6_NUD_REACHABLE) {
+            n->state = IPV6_NUD_STALE;
+            n->expires = 0;
+            continue;
+        }
+        if (n->state == IPV6_NUD_DELAY) {
+            n->state = IPV6_NUD_PROBE;
+            n->probes = 0;
+        }
+        if (n->probes >= IPV6_SOLICITS) {
+            *n = (struct ipv6_neighbor){0};
+            continue;
+        }
+        ++n->probes;
+        n->expires = now + IPV6_RETRANS_MS;
+        (void)(n->state == IPV6_NUD_INCOMPLETE ? ipv6_discover(link, n->source, n->address, send, ctx)
+                                               : probe(link, n, send, ctx));
+    }
 }
 bool ipv6_route(const struct ipv6_link *link, const uint8_t *target, uint64_t now, uint8_t source[16], uint8_t hop[16])
 {
@@ -445,7 +558,17 @@ void ipv6_receive(
         a->duplicate = true;
         return;
     }
-    if (have_mac && (type == 135 || (message[4] & 0x40))) { learn(link, type == 135 ? from : message + 8, p + 6, now); }
+    if (type == 135 && have_mac) { learn(link, from, p + 6, now); }
+    if (type == 136) {
+        bool solicited = (message[4] & 0x40) != 0, override = (message[4] & 0x20) != 0;
+        struct ipv6_neighbor *n = find_neighbor(link, message + 8);
+        if (have_mac) {
+            neighbor_update(link, message + 8, p + 6, solicited, override, false, now);
+        } else if (solicited && n && known(n)) {
+            /* An advertisement without its address confirms the cached one. */
+            neighbor_update(link, message + 8, n->mac, true, false, false, now);
+        }
+    }
     if (type == 135 && a && own(a, now)) {
         uint8_t reply[32] = {136, 0, [4] = dad ? 0x20 : 0x60, [24] = 2, [25] = 1};
         memcpy(reply + 8, a->bytes, 16);

@@ -70,6 +70,8 @@ uint64_t tcp_service_deadline(uint64_t now);
 int64_t tcp_open(uint64_t owner, const struct uos_tcp_peer *, uint64_t now);
 int64_t tcp_open6(uint64_t, const struct uos_ipv6_peer *, const uint8_t *, const uint8_t *, uint64_t);
 int64_t tcp_listen6(uint64_t, uint16_t);
+/* An IPv6 listener that also accepts IPv4 connections (task 588). */
+int64_t tcp_listen_dual(uint64_t owner, uint16_t port);
 void tcp_receive6(const uint8_t *mac, const uint8_t *source, const uint8_t *target, const void *, size_t);
 void tcp_neighbor6(const uint8_t *ip, const uint8_t *mac);
 enum block_result tcp_service6(tcp_transmit, void *, uint64_t);
