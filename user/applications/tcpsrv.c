@@ -123,7 +123,8 @@ int app_main(void)
     if (uos_argc() > 1 && uos_arg(1, text, sizeof(text)) < 0) { return 2; }
     bool http = text_equal(text, "http") || text_equal(text, "https");
     bool secure = text_equal(text, "tls") || text_equal(text, "https");
-    bool ipv6 = text_equal(text, "echo6");
+    /* echo46: one dual-stack listener for IPv4 and IPv6 clients (task 588). */
+    bool dual = text_equal(text, "echo46"), ipv6 = dual || text_equal(text, "echo6");
     bool data_root = false;
     unsigned cert_arg = http ? 4 : 3;
     unsigned seconds = 30;
@@ -151,7 +152,8 @@ int app_main(void)
         return 2;
     }
     struct uos_ipv6_peer endpoint = {.port = (uint16_t)port};
-    int64_t listener = ipv6 ? uos_ipv6_socket(UOS_IPV6_TCP_LISTEN, &endpoint) : uos_tcp_listen((uint16_t)port);
+    int64_t listener = ipv6 ? uos_ipv6_socket(dual ? UOS_IPV6_TCP_LISTEN_DUAL : UOS_IPV6_TCP_LISTEN, &endpoint)
+                            : uos_tcp_listen((uint16_t)port);
     if (listener < 0) { return failed("listen", listener); }
     uos_puts("tcpsrv: listening on port ");
     number(port);

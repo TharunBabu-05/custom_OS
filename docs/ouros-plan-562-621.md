@@ -197,8 +197,24 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 31 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 32 of 60. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **588 (2026-12-28): done for QEMU; QEMU verified locally, CI pending.**
+  `qnet linklocal` takes an RFC 3927 IPv4 link-local address, so the link
+  comes up without DHCPv4 and IPv6-only networks work. The neighbor cache
+  is RFC 4861: INCOMPLETE retries, REACHABLE, STALE, DELAY, unicast PROBE
+  and deletion. `UOS_IPV6_TCP_LISTEN_DUAL` is a dual-stack listener
+  (`tcpsrv echo46`). `httpget dns:[IPV6]:PORT` resolves through IPv6
+  resolvers. Tests: the `net-protocols` host suite (NUD sequence and the
+  dual listener) and `test-ipv6-qemu.py` (CI network group), which runs
+  TCP, UDP, DNS and HTTP on QEMU's IPv6-only and IPv4-only user networks.
+  The existing SLAAC/DHCPv6 and dual-stack HTTPS QEMU suites pass. TCP
+  stays within the 1,280-byte minimum MTU, so its path MTU is fixed; UDP
+  honors Packet Too Big. Open: the Pi's Ethernet keeps its own IPv6 path,
+  which needs a Pi; automatic link-local fallback when DHCPv4 fails;
+  resolvers learned from RAs are reported but not used by default; uhttpd
+  still listens on IPv4 only.
 
 - **590 (2026-12-28): done except a public root bundle; QEMU verified
   locally, CI pending.** `lib/sigverify.c` adds ECDSA P-384, Ed25519 and RSA

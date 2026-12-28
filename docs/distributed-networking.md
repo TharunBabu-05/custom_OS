@@ -130,7 +130,9 @@ after the server acknowledges CLOSE.
 to the same server. The TCP reader accepts split length fields and messages,
 checks the transaction and question, and closes the socket on timeout or an
 invalid frame length. `httpget dns:SERVER[:PORT] PORT HOST PATH` uses the
-specified IPv4 DNS resolver to look up A and AAAA records. It tries IPv6 first
+specified DNS resolver to look up A and AAAA records. The resolver may be IPv4
+(`dns:10.0.2.2:53`) or IPv6 (`dns:[fec0::2]:53`, or `dns:fec0::2` for port 53),
+and truncated replies retry over TCP in the same family. It tries IPv6 first
 and gives the IPv6 connection at most one second when resolving a host this
 way. HTTPS validates the requested `HOST` across both address families.
 [DNS over TCP](https://www.rfc-editor.org/rfc/rfc7766.html)
@@ -148,10 +150,29 @@ active RA resolver addresses. `qnet route6 ADDRESS` shows the selected
 source and next hop. Use `qnet ipv6 prefer slaac` or `qnet ipv6 prefer dhcp`
 to choose between preferred global addresses. `qnet dhcp6` reports renewal, rebind and lease
 deadlines plus advertised DNS addresses. IPv6 DNS advertisements are
-observable; the existing application DNS resolver still uses IPv4
-resolver endpoints. `netdiag` and Control Center → System Settings →
+observable; applications choose a resolver with `dns:`. `netdiag` and Control Center → System Settings →
 Network diagnostics show IPv4 link state, gateways, resolver addresses
 and last TCP failure.
+
+`qnet linklocal` brings the QEMU link up without DHCPv4. It claims an RFC 3927
+IPv4 link-local address (169.254.1.0 to 169.254.254.255, chosen from the MAC
+and checked with ARP probes), and SLAAC and DHCPv6 then run as usual. This is
+how an IPv6-only network works: `scripts/test-ipv6-qemu.py` runs TCP, UDP, DNS
+and HTTP over QEMU's IPv6-only user network, and again over an IPv4-only one.
+
+The neighbor cache follows RFC 4861. An unresolved address is INCOMPLETE and
+gets one multicast solicitation a second, three in all. A solicited
+advertisement makes an entry REACHABLE for 30 s; after that it is STALE and
+still used. The first use of a STALE entry starts DELAY, and five seconds later
+PROBE sends up to three unicast solicitations before the entry is deleted.
+Solicitations and router advertisements with a link-layer address create
+STALE entries. Unsolicited advertisements only update entries that already
+exist.
+
+`tcpsrv echo46 PORT SECONDS` echoes over one dual-stack listener
+(`UOS_IPV6_TCP_LISTEN_DUAL`), which accepts IPv4 and IPv6 connections and holds
+the port for both families. TCP segments fit the 1,280-byte IPv6 minimum MTU,
+so TCP never needs a Packet Too Big; UDP honors one (see above).
 
 On Pi 5, `ethstats` reports wired IPv6 lease state, expiry and DNS
 advertisements. Use `ethipv6 prefer slaac` or `ethipv6 prefer dhcp` to

@@ -787,6 +787,9 @@ jobs:
           # PKIX chains, CRLs, misissuance and client certificates (task 590).
           python scripts/test-pkix-qemu.py --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # TCP, UDP, DNS and HTTP over IPv6 alone and IPv4 alone (task 588).
+          python scripts/test-ipv6-qemu.py --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $tlsOutput = @(& scripts/test-tls13-stream.ps1 -HostCompiler $env:OUROS_HOST_CC -Qemu -KeepFixture)
           $tlsOutput | Write-Output
           $tlsFixture = ($tlsOutput | Where-Object { $_ -like 'FIXTURE: *' } | Select-Object -Last 1) -replace '^FIXTURE: ', ''

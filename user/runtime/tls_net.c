@@ -81,13 +81,28 @@ bool tls_net_open(struct tls_net *net, const struct uos_tcp_peer *peer)
     return connect_socket(net, uos_tcp_open(peer), now + 8000, now + 75000);
 }
 
+/* A resolver over IPv4 or IPv6 (task 588). */
+struct dns_server {
+    struct uos_udp_peer v4;
+    uint8_t v6[16];
+    bool ipv6;
+};
+
+static int64_t open_v6(const uint8_t ip[16], unsigned port)
+{
+    struct uos_ipv6_peer peer = {.port = (uint16_t)port};
+    memcpy(peer.address, ip, 16);
+    return uos_ipv6_socket(UOS_IPV6_TCP_OPEN, &peer);
+}
+
 static bool
-dns_stream(struct dns_query *q, const struct uos_udp_peer *server, uint8_t *wire, size_t query_bytes, int64_t deadline)
+dns_stream(struct dns_query *q, const struct dns_server *server, uint8_t *wire, size_t query_bytes, int64_t deadline)
 {
     struct tls_net net = {0};
-    struct uos_tcp_peer peer = {.port = server->port};
-    memcpy(peer.ipv4, server->ipv4, 4);
-    if (!connect_socket(&net, uos_tcp_open(&peer), deadline, deadline)) { return false; }
+    struct uos_tcp_peer peer = {.port = server->v4.port};
+    memcpy(peer.ipv4, server->v4.ipv4, 4);
+    int64_t socket = server->ipv6 ? open_v6(server->v6, server->v4.port) : uos_tcp_open(&peer);
+    if (!connect_socket(&net, socket, deadline, deadline)) { return false; }
     net_put16(wire, (unsigned)query_bytes);
     bool sent = !tcp_write_all(net.socket, wire, query_bytes + 2, deadline);
     /* Discard mismatched replies under the same deadline and message bound. */
@@ -108,7 +123,7 @@ dns_stream(struct dns_query *q, const struct uos_udp_peer *server, uint8_t *wire
 }
 
 static bool
-dns_lookup(struct uos_udp_peer server, const char *name, unsigned type, uint8_t address[16], int64_t deadline)
+dns_lookup(const struct dns_server *server, const char *name, unsigned type, uint8_t address[16], int64_t deadline)
 {
     uint8_t entropy[32], wire[DNS_TCP_MESSAGE_MAX];
     struct dns_query q = {0};
@@ -116,8 +131,12 @@ dns_lookup(struct uos_udp_peer server, const char *name, unsigned type, uint8_t 
     bool ready = !uos_random(entropy, sizeof(entropy)) && dns_begin_type(&q, name, entropy, type) == BLOCK_OK;
     crypto_wipe(entropy, sizeof(entropy));
     if (!ready || dns_encode(&q, wire + 2, sizeof(wire) - 2, &query_bytes) != BLOCK_OK) { return false; }
-    server.local_port = (uint16_t)q.port;
-    int64_t socket = uos_call2(UOS_SYS_UDP_OPEN, (uintptr_t)&server, UOS_UDP_DNS);
+    struct uos_udp_peer v4 = server->v4;
+    struct uos_ipv6_peer v6 = {.port = server->v4.port, .local_port = (uint16_t)q.port};
+    memcpy(v6.address, server->v6, 16);
+    v4.local_port = (uint16_t)q.port;
+    int64_t socket = server->ipv6 ? uos_ipv6_socket(UOS_IPV6_UDP_OPEN, &v6)
+                                  : uos_call2(UOS_SYS_UDP_OPEN, (uintptr_t)&v4, UOS_UDP_DNS);
     if (socket <= 0) { return false; }
     int64_t udp_deadline = uos_time_ms() + 1500;
     if (udp_deadline > deadline) { udp_deadline = deadline; }
@@ -131,7 +150,7 @@ dns_lookup(struct uos_udp_peer server, const char *name, unsigned type, uint8_t 
     if (q.seen && q.observed_status == DNS_TRUNCATED) {
         q.seen = false;
         if (dns_encode(&q, wire + 2, sizeof(wire) - 2, &query_bytes) != BLOCK_OK ||
-            !dns_stream(&q, &server, wire, query_bytes, deadline)) {
+            !dns_stream(&q, server, wire, query_bytes, deadline)) {
             return false;
         }
     }
@@ -140,11 +159,49 @@ dns_lookup(struct uos_udp_peer server, const char *name, unsigned type, uint8_t 
     return true;
 }
 
-static int64_t open_v6(const uint8_t ip[16], unsigned port)
+/* dns:A.B.C.D[:PORT], dns:[IPV6]:PORT or dns:IPV6 (port 53) */
+static bool dns_server_parse(const char *text, struct dns_server *out)
 {
-    struct uos_ipv6_peer peer = {.port = (uint16_t)port};
-    memcpy(peer.address, ip, 16);
-    return uos_ipv6_socket(UOS_IPV6_TCP_OPEN, &peer);
+    char inner[46];
+    const char *port = "53";
+    size_t colons = 0, len = 0;
+    *out = (struct dns_server){0};
+    if (text[0] == '[') {
+        const char *end = text + 1;
+        while (*end && *end != ']') { ++end; }
+        len = (size_t)(end - text - 1);
+        if (!*end || !len || len >= sizeof(inner) || (end[1] && end[1] != ':')) { return false; }
+        memcpy(inner, text + 1, len);
+        inner[len] = 0;
+        if (end[1]) { port = end + 2; }
+    } else {
+        for (const char *c = text; *c; ++c) { colons += *c == ':'; }
+        if (colons < 2) {
+            const char *sep = text;
+            while (*sep && *sep != ':') { ++sep; }
+            len = (size_t)(sep - text);
+            if (!len || len >= sizeof(inner)) { return false; }
+            memcpy(inner, text, len);
+            inner[len] = 0;
+            struct uos_tcp_peer v4;
+            if (!tls_net_peer(inner, *sep ? sep + 1 : "53", &v4)) { return false; }
+            memcpy(out->v4.ipv4, v4.ipv4, 4);
+            out->v4.port = v4.port;
+            return true;
+        }
+        len = 0;
+        while (text[len] && len + 1 < sizeof(inner)) {
+            inner[len] = text[len];
+            ++len;
+        }
+        if (text[len]) { return false; }
+        inner[len] = 0;
+    }
+    struct uos_tcp_peer parsed;
+    if (!ipv6_parse(inner, out->v6) || !tls_net_peer("0.0.0.0", port, &parsed)) { return false; }
+    out->v4.port = parsed.port;
+    out->ipv6 = true;
+    return true;
 }
 
 static int64_t bounded_phase(int64_t limit, unsigned max_ms, unsigned divisor)
@@ -223,20 +280,10 @@ bool tls_net_connect(struct tls_net *net, const char *address, const char *host,
     for (unsigned i = 0; i < sizeof(prefix) - 1; ++i) {
         if (address[i] != prefix[i]) { return false; }
     }
-    address += 4;
-    const char *sep = address;
-    while (*sep && *sep != ':') { ++sep; }
-    char server_ip[16];
-    size_t len = (size_t)(sep - address);
-    if (!len || len >= sizeof(server_ip)) { return false; }
-    memcpy(server_ip, address, len);
-    server_ip[len] = 0;
-    struct uos_tcp_peer resolver;
-    if (!tls_net_peer(server_ip, *sep ? sep + 1 : "53", &resolver)) { return false; }
-    struct uos_udp_peer dns = {.port = resolver.port};
-    memcpy(dns.ipv4, resolver.ipv4, 4);
+    struct dns_server dns;
+    if (!dns_server_parse(address + 4, &dns)) { return false; }
     int64_t sockets[2] = {0};
-    if (dns_lookup(dns, host, DNS_AAAA, ip, bounded_phase(limit, 1500, 3))) {
+    if (dns_lookup(&dns, host, DNS_AAAA, ip, bounded_phase(limit, 1500, 3))) {
         sockets[0] = open_v6(ip, port);
         if (sockets[0] > 0 && tcp_wait_connected((uint64_t)sockets[0], bounded_phase(limit, 250, 4)) == 0) {
             net->socket = (uint64_t)sockets[0];
@@ -245,7 +292,7 @@ bool tls_net_connect(struct tls_net *net, const char *address, const char *host,
             return true;
         }
     }
-    if (dns_lookup(dns, host, DNS_A, ip, bounded_phase(limit, 2500, 2))) {
+    if (dns_lookup(&dns, host, DNS_A, ip, bounded_phase(limit, 2500, 2))) {
         memcpy(peer.ipv4, ip, 4);
         sockets[1] = uos_tcp_open(&peer);
     }
