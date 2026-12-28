@@ -288,6 +288,28 @@ block and captured PCM counts, and reports mixer and HDA counters. The HDA
 underrun counter includes periods before and after the clients play.
 Pi audio backends remain open.
 
+### VirtIO sound
+
+With QEMU's `virtio-sound-device` (and `-global virtio-mmio.force-legacy=false`),
+run `audio select virtio` before `audio on`. `audio devices` lists `virtio`
+when the device is present. The driver opens the first 48 kHz stereo S16 output
+stream and, for `audio cap on`, the first input stream. Each direction keeps
+four 2,044-frame periods in flight (170 ms), two DMA pages each. The device
+pulls a whole period on QEMU's clock, so `audiod` stays up to 64 ms ahead of
+its own clock (FIFO backpressure bounds it); without that lead, clock drift
+left one short period, a 16 ms gap, in a 10-minute run.
+`/dev/audio` and `audiod` work unchanged on top, and `audio info` adds a
+device error count. QEMU's `wav` backend cannot record, so capture needs
+another backend; the test uses `none`, which supplies timed silence.
+
+`python scripts/test-virtio-snd-qemu.py --seconds N` mixes two `audiod tone`
+clients at once (523 Hz from 24 kHz, volume 45; 733 Hz from 32 kHz, volume 35)
+into QEMU's WAV output. It checks both tones and their volume ratio, and that
+no silent run of 512 frames or more appears inside the mix. A second boot checks
+that capture delivers about 48,000 frames a second. CI runs 20 seconds. The
+shell's 300-second job limit splits the 10-minute run into back-to-back mixes
+on one device stream: `--seconds 210 --rounds 3`. Each mix is checked on its own.
+
 ## Boot and display preferences
 
 On a normal startup the boot menu accepts `1` (shell), `2` (desktop)

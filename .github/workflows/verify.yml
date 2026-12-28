@@ -739,6 +739,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only audio-edf --edf-seconds 3 --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # VirtIO sound with two mixed clients and capture (task 601).
+          python scripts/test-virtio-snd-qemu.py --seconds 20 --image $image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only usb-pointer --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-qemu-devices.py --only usb-hub --image $image

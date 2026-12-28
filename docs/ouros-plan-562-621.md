@@ -197,8 +197,23 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 32 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 33 of 60. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **601 (2026-12-28): done; QEMU verified locally, CI pending.**
+  `drivers/audio/virtio_snd.c` drives QEMU's virtio-sound-device: PCM info,
+  48 kHz stereo S16 parameters, prepare/start/stop/release, and four
+  2,044-frame periods in flight per direction (170 ms) through
+  `virtio_mmio_submit_chain`. `audio select virtio` puts `/dev/audio` and the
+  existing `audiod` mixer (four clients, resampling, per-stream volume) on
+  it. `test-virtio-snd-qemu.py` (CI userland group, 20 s) mixes two
+  resampled clients into QEMU's WAV output. It checks both tones at their
+  45/35 volume ratio and no underrun gap, and capture at about 48 kHz on the
+  `none` backend. Locally it also ran 10 minutes as 3 × 210 s: no silent
+  run over 1 frame, ratio 1.29, late=0. That needed `audiod` to stay up to
+  64 ms ahead of its clock and RT-class clients. Open: true
+  capture loopback, because QEMU's WAV backend cannot record; jacks and
+  channel maps; the event queue; Pi audio.
 
 - **588 (2026-12-28): done for QEMU; QEMU verified locally, CI pending.**
   `qnet linklocal` takes an RFC 3927 IPv4 link-local address, so the link

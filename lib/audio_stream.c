@@ -2,7 +2,7 @@
 #include "pcm_mix.h"
 #include <string.h>
 
-_Static_assert(sizeof(struct audio_ring) <= AUDIO_SHARED_BYTES, "audio ring fits in a page");
+_Static_assert(sizeof(struct audio_ring) <= AUDIO_SHARED_BYTES, "audio ring fits its shared mapping");
 bool audio_format_valid(const struct audio_format *format)
 {
     return format->rate >= 8000 && format->rate <= 96000 && (format->channels == 1 || format->channels == 2) &&

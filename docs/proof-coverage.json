@@ -122,13 +122,13 @@
     },
     "ELF runtime and native tools": {
       "maturity": "partial",
-      "source_sha256": "7f41aa27e94cafb1745dacb1d686064aaf814285a26c84a8bcfec1b9c736703f",
+      "source_sha256": "baa6c8f2b8810126c95f371dcf456618f3c0e042793e650d0cd26e18b37cf92d",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
       "capture_commit": "b6d669b",
       "status": "stale",
-      "changed_files": 82,
+      "changed_files": 83,
       "capture_date": "2026-12-05"
     },
     "Local filesystems and package management": {
@@ -221,7 +221,7 @@
     },
     "QEMU desktop and audio": {
       "maturity": "works",
-      "source_sha256": "f5cef4f0a1a690fcba1201ed1e02a277d949826191d479d2f384c5098b0b632e",
+      "source_sha256": "570c44efd76f7def271bb5121696319793dfe40185b9e99841ac50a979aa5009",
       "physical_captures": 0,
       "documentation_links": 2,
       "last_capture": null,
@@ -231,13 +231,13 @@
     },
     "Pi 5 HDMI desktop and audio": {
       "maturity": "unproven",
-      "source_sha256": "471c04b7b34c2a19907b4a23398a7c1154a202bcf3b6fa4712fa08b1848cd49d",
+      "source_sha256": "cc9abb2d67035d446d12fc931dc4c413a0ba8a273fcd40c0ebb1435e61ef9ec7",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
       "capture_commit": "b6d669b",
       "status": "stale",
-      "changed_files": 10,
+      "changed_files": 11,
       "capture_date": "2026-12-05"
     },
     "Pi 5 microSD": {

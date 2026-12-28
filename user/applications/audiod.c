@@ -51,6 +51,7 @@ static bool finished(struct audio_source *source)
     return __atomic_load_n(&source->ring->consumed, __ATOMIC_ACQUIRE) ==
         __atomic_load_n(&source->ring->produced, __ATOMIC_ACQUIRE);
 }
+enum { AUDIO_LEAD_US = 64000 };
 static int serve(unsigned seconds, bool realtime)
 {
     const struct uos_deadline_schedule schedule = {.runtime_us = 1500, .deadline_us = 2500, .period_us = 2667};
@@ -115,8 +116,14 @@ static int serve(unsigned seconds, bool realtime)
         /* Drain up to half of the HDA FIFO per wakeup so coarse timer sleeps stay real-time. */
         for (unsigned i = 0; i < 32 && (live || pending); ++i) {
             if (!pending) {
+                /* Stay up to 64 ms ahead of the clock, reached at 1.25x real time:
+                 * a device that pulls whole periods on its own clock (virtio-snd)
+                 * then never finds the FIFO short when the two clocks drift.
+                 * FIFO backpressure absorbs the device running slower. */
                 int64_t due = start + (int64_t)(generated * AUDIO_BLOCK_FRAMES * 1000000 / PCM_RATE);
-                if (now < due) { break; }
+                int64_t lead = now > start ? (now - start) / 4 : 0;
+                if (lead > AUDIO_LEAD_US) { lead = AUDIO_LEAD_US; }
+                if (now + lead < due) { break; }
                 if (now - due > (int64_t)AUDIO_BLOCK_FRAMES * 1000000 / PCM_RATE) { ++late; }
                 audio_mix_block(sources, mix, AUDIO_BLOCK_FRAMES);
                 pending = true;
@@ -166,6 +173,9 @@ static int play(uint32_t hz, uint32_t milliseconds, struct audio_format format, 
     } else {
         frames = (uint32_t)((uint64_t)format.rate * milliseconds / 1000);
     }
+    /* A client refills a ring of tens of milliseconds: run it in the
+     * real-time class, best effort, so fair tasks cannot starve it (task 601). */
+    (void)uos_sched_control(UOS_SCHED_REALTIME, (uint64_t)uos_getpid(), 20);
     struct audio_client client;
     bool ok = audio_client_open(&client, &format, frames);
     uint32_t phase = 0, step = format.rate ? (uint32_t)(((uint64_t)hz << 32) / format.rate) : 0;

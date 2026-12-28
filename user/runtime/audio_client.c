@@ -56,7 +56,10 @@ bool audio_client_open(struct audio_client *client, const struct audio_format *f
     if (!audio_format_valid(format)) { return false; }
     client->fd = client_open(format, &client->ring);
     client->channels = format->channels;
-    client->deadline = uos_time_ms() + 2000 + (int64_t)frames * 1000 / format->rate;
+    /* 2 s plus 5 %: a device that drains slightly slower than real time
+     * (QEMU's virtio-sound, task 601) must not fail a long stream. */
+    int64_t length = (int64_t)frames * 1000 / format->rate;
+    client->deadline = uos_time_ms() + 2000 + length + length / 20;
     return client->fd >= 0;
 }
 bool audio_client_write(struct audio_client *client, const int16_t *data, unsigned frames)
