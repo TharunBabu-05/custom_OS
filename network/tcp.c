@@ -1719,7 +1719,7 @@ uint64_t tcp_service_deadline(uint64_t now)
     uint64_t deadline = UINT64_MAX;
     for (unsigned i = 0; i < SLOT_COUNT; ++i) {
         const struct connection *s = &sockets[i];
-        if (s->v6 || s->phase == FREE || s->phase == FAILED) { continue; }
+        if (s->phase == FREE || s->phase == FAILED) { continue; }
         if (s->close_by && s->close_by < deadline) { deadline = s->close_by; }
         uint64_t due = UINT64_MAX;
         if (s->phase == ARP || s->phase == SYN || s->phase == SYN_RCVD) {

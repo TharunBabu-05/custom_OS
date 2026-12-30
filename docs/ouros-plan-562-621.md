@@ -204,12 +204,16 @@ what is still open.
   CPU uses an absolute deadline instead of the periodic timer. The
   scheduler accounts elapsed counter ticks and merges execution deadlines
   with a one-second checkpoint. An interrupt-driven UART wakes a running
-  task or an idle shell. QEMU with one and four CPUs measured five to seven
+  task or an idle shell. QEMU with one and four CPUs measured five to eight
   boot timer interrupts over a five-second spin and verified that charged
   CPU time matched elapsed time within 100 ms. The single-CPU baseline
   took 522 interrupts including command overhead. The kernel scheduling
-  CI group runs both configurations. Network workers still need periodic
-  protocol polling, and Pi validation remains open.
+  CI group runs both configurations. An established, idle VirtIO TCP
+  session used 2.78 timer interrupts per second versus 100.23 in polling
+  mode, with correct echo and close after the idle period. The network
+  CI group exercises both paths. Active protocol work that needs polling
+  keeps its existing service interval. Secondary-CPU slices and physical
+  Pi validation remain open.
 
 - **580 (2026-12-30), done on AArch64 QEMU.** The shell, desktop,
   user-space init and headless server startup paths share automatic CPU
@@ -275,7 +279,9 @@ what is still open.
   at 708 versus 496 KiB/s (1.43x), with 372 parallel batches, 5,122 local
   data calls, 13 broker fallbacks and zero TCP retransmissions. The
   scaling goal, numbered socket lifecycle and hardware multiqueue remain
-  open.
+  open. Retesting with the deadline-driven network worker yielded 3,244
+  versus 1,618 KiB/s (2.00x), with 5,429 local data calls and no broker
+  fallbacks or retransmissions.
 
 - **570 (2026-12-30): done; host and QEMU verified locally, CI pending.**
   VirtIO block and QEMU NVMe attach a queue shared by copies of their block

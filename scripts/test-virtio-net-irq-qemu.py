@@ -101,22 +101,40 @@ def echo(port, data, start_gate=None):
         return elapsed
 
 
+def round_trip(connection, message):
+    start = time.perf_counter()
+    connection.sendall(message)
+    reply = b""
+    while len(reply) < len(message):
+        chunk = connection.recv(len(message) - len(reply))
+        assert chunk, "connection closed during round trip"
+        reply += chunk
+    assert reply == message
+    return (time.perf_counter() - start) * 1000
+
+
 def round_trips(port, count=200):
     with socket.create_connection(("127.0.0.1", port), timeout=30) as connection:
         connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        times = []
-        for i in range(count):
-            message = bytes([i % 251]) * 32
-            start = time.perf_counter()
-            connection.sendall(message)
-            reply = b""
-            while len(reply) < len(message):
-                chunk = connection.recv(64)
-                assert chunk, "connection closed during round trips"
-                reply += chunk
-            times.append((time.perf_counter() - start) * 1000)
-            assert reply == message
-        return times
+        return [round_trip(connection, bytes([i % 251]) * 32) for i in range(count)]
+
+
+def idle_connection(guest, port):
+    guest.check("uartirq on", "UART RX IRQ buffering on.")
+    guest.check("appterm 20 /boot/TCPSRV.ELF 7000 18", "tcpsrv: listening on port")
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as connection:
+        guest.wait("tcpsrv: client connected")
+        round_trip(connection, b"before idle")
+        time.sleep(5)
+        connection.settimeout(2)
+        round_trip(connection, b"after idle")
+        connection.shutdown(socket.SHUT_WR)
+        assert connection.recv(1) == b"", "echo server did not close cleanly"
+    timing = guest.wait("EL0 timing:")
+    guest.wait("App resources restored")
+    counters = {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", timing)}
+    assert counters["elapsed_ms"] >= 5000, timing
+    return counters["boot_timer_interrupts"] * 1000 / counters["elapsed_ms"]
 
 
 def link_up(guest, mode):
@@ -182,12 +200,14 @@ def single_cpu(kernel, image, directory, mode):
             servers(guest, 1)
             seconds = echo(port, STREAM)
             irqs = finish(guest, log, 1)
+            idle_timer_irqs_per_s = idle_connection(guest, port)
         finally:
             process.kill()
             process.wait()
             log.save(f"single-{mode}.log")
     return {"median_ms": round(statistics.median(times), 3), "p90_ms": round(sorted(times)[179], 3),
-            "stream_kib_s": round(len(STREAM) / seconds / 1024), "irqs": irqs}
+            "stream_kib_s": round(len(STREAM) / seconds / 1024), "irqs": irqs,
+            "idle_timer_irqs_per_s": round(idle_timer_irqs_per_s, 2)}
 
 
 def four_streams(kernel, image, directory, mode, cpus=4, socket_counters=False):
@@ -329,8 +349,13 @@ def main():
     (output / "results.json").write_text(json.dumps(record, indent=2) + "\n")
     polled, irq = record["off"], record["on"]
     assert polled["one_cpu"]["irqs"] == 0 and irq["one_cpu"]["irqs"] > 100, record
+    assert polled["one_cpu"]["idle_timer_irqs_per_s"] > 50, record
+    assert irq["one_cpu"]["idle_timer_irqs_per_s"] < 10, record
     assert irq["one_cpu"]["median_ms"] * 5 <= polled["one_cpu"]["median_ms"], record
     assert irq["four_cpus"]["irqs"] > 0, record
+    print(f"PASS: an established idle TCP session used {irq['one_cpu']['idle_timer_irqs_per_s']} timer IRQ/s "
+          f"(polled: {polled['one_cpu']['idle_timer_irqs_per_s']}); both connections echoed after idle.",
+          flush=True)
     print(f"PASS: VirtIO-net by IRQ: round trip median {irq['one_cpu']['median_ms']} ms "
           f"(10 ms poll: {polled['one_cpu']['median_ms']} ms), one stream {irq['one_cpu']['stream_kib_s']} KiB/s "
           f"(poll {polled['one_cpu']['stream_kib_s']}), four streams on four CPUs "

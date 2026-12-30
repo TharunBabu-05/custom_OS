@@ -34,8 +34,8 @@ static uint64_t flow_rx_cpu[1 + SMP_WORKER_LIMIT], flow_parallel_batches;
 static unsigned next_flow_worker;
 static bool ready, sockets;
 /* Completions arrive by interrupt (task 530): the handler acknowledges the
- * device and makes the network worker due at once. The 10 ms poll stays
- * for protocol timers, and `qnet irq off` keeps the polled path. */
+ * device and makes the network worker due at once. Active protocol work
+ * and `qnet irq off` can still use the 10 ms poll. */
 static struct irq_peripheral_route nic_route;
 static bool irq_wanted = true;
 static uint64_t nic_irqs;
@@ -809,6 +809,58 @@ static bool renew_random(void *ctx, unsigned char out[32])
     (void)ctx;
     return virtio_rng_read(out, 32) == BLOCK_OK;
 }
+
+static uint64_t idle_deadline(void)
+{
+#ifdef OUROS_TICKLESS
+    /* Only park a stable, interrupt-driven link. Keep polling while
+     * servicing a transport or control path that still depends on it. */
+    if (!nic_route.bound || !irq_console_interrupts() || primary_paused || backup.online || probe.phase != NP_READY ||
+        probe.reply_pending || dns_socket || dns_tcp || udp_open_count() || renewal.exchange.armed || renewal.queued ||
+        tunnel_forwarding() || ourhv_nat_poll_needed()) {
+        return 0;
+    }
+    uint64_t now = milliseconds(NULL), wake = now + 1000, tcp = tcp_service_deadline(now);
+    if (tcp < wake) { wake = tcp; }
+    if (!static_prefix && dhcp.lease.seconds != UINT32_MAX) {
+        uint64_t t1 = (uint64_t)dhcp.lease.seconds * 500;
+        uint64_t advertised = (uint64_t)dhcp.lease.t1_seconds * 1000;
+        if (advertised && advertised < t1) { t1 = advertised; }
+        if (lease_origin + t1 < wake) { wake = lease_origin + t1; }
+    }
+    if (dhcp6.state != DHCP6_OFF) {
+        uint64_t next = dhcp6.state == DHCP6_BOUND ? dhcp6.renew : dhcp6.next;
+        if (next < wake) { wake = next; }
+    }
+    if (ipv6.local.active && (ipv6.router || ipv6.solicitations < 3)) {
+        uint64_t next = ipv6.router ? ipv6.advertise_at : ipv6.solicit_at;
+        if (next < wake) { wake = next; }
+    }
+    const struct ipv6_address *addresses[] = {&ipv6.local, &ipv6.global, &ipv6.leased};
+    for (unsigned i = 0; i < sizeof(addresses) / sizeof(addresses[0]); ++i) {
+        const struct ipv6_address *address = addresses[i];
+        if (ipv6_address_state(address, now) == IPV6_TENTATIVE && address->dad < wake) { wake = address->dad; }
+    }
+    for (unsigned i = 0; i < IPV6_NEIGHBORS; ++i) {
+        const struct ipv6_neighbor *neighbor = &ipv6.neighbors[i];
+        if (neighbor->state != IPV6_NUD_NONE && neighbor->state != IPV6_NUD_STALE && neighbor->expires < wake) {
+            wake = neighbor->expires;
+        }
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        if (mdns.size[i]) { return 0; }
+        if (mdns.query[0] && mdns.attempts[i] < 3 && (!i || ipv6.local.active) && mdns.next[i] < wake) {
+            wake = mdns.next[i];
+        }
+    }
+    if (wake > now + 10) {
+        uint64_t hz = timer_frequency();
+        return wake / 1000 * hz + (wake % 1000 * hz + 999) / 1000;
+    }
+#endif
+    return 0;
+}
+
 static void run(void *ctx)
 {
     (void)ctx;
@@ -860,7 +912,7 @@ static void run(void *ctx)
     ipv4_routes(lease);
     if (!mdns.query[0]) { (void)mdns_lookup(&mdns, "_ouros._tcp.local", milliseconds(NULL)); }
     uint32_t dhcp6_seed = net_be32(entropy + 6);
-    while (network_worker_pause()) {
+    while (network_worker_pause_until(idle_deadline)) {
         uint64_t now = milliseconds(NULL);
         if (!link_ready(NULL)) {
             outcome = BLOCK_NOT_READY;
