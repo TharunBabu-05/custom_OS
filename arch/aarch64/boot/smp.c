@@ -98,7 +98,7 @@ static uint64_t ipi_sequence;
 static bool ipi_blocked;
 static uint64_t user_sequence;
 static unsigned user_pending;
-static bool user_storage_round;
+static bool user_storage_round, user_tickless_wait;
 static uint64_t storage_round_completions;
 static uint64_t user_request, user_retry, user_timer_grace, user_cut;
 static struct {
@@ -133,6 +133,12 @@ static bool ended_early(const struct smp_user_slice *s)
 void smp_user_cut(uint64_t at)
 {
     if (!user_cut || at < user_cut) { user_cut = at; }
+}
+void smp_user_console_wake(void)
+{
+    if (!user_tickless_wait) { return; }
+    smp_user_cut(timer_ticks());
+    smp_user_kick();
 }
 static void publish(uint64_t *value, uint64_t next) { __atomic_store_n(value, next, __ATOMIC_RELEASE); }
 static unsigned sleeping_targets[SMP_WORKER_LIMIT];
@@ -372,7 +378,9 @@ static void execute_user(struct smp_worker *w, uint64_t request)
     publish(&user_jobs[slot].request, 0);
     irq_restore(flags);
     bool early = acquire(&user_jobs[slot].interrupt) != request && ended_early(slice);
+    bool signal_waiter = slice->tickless;
     publish(&w->reply, request);
+    if (signal_waiter) { __asm__ volatile("dsb ishst; sev" ::: "memory"); }
     /* Tell the boot CPU, which may be running its own slice (task 582). */
     if (early && ipi_controller && ipi_source) { (void)gic_sgi_send(ipi_controller, ipi_source); }
 }
@@ -1214,6 +1222,14 @@ void smp_user_round(
         /* The boot lane's own task handed a call to the broker. */
         if (pending && boot_slice && ended_early(boot_slice)) { smp_user_cut(timer_ticks() + hz / SMP_CUT_DIVISOR); }
     }
+    bool wait_for_worker = !run_boot && pending && !(pending & (pending - 1)) && slices[0].tickless;
+    if (wait_for_worker) {
+        uint64_t irq = irq_save();
+        user_tickless_wait = true;
+        const struct smp_worker *worker = &smp_workers[__builtin_ctz(pending)];
+        irq_process_tickless(start + (acquire(&worker->timer_local) ? hz : hz / 2));
+        irq_restore(irq);
+    }
     bool cancelling = false;
     while (pending) {
         smp_user_kick();
@@ -1246,7 +1262,19 @@ void smp_user_round(
             cancelling = true;
             start = timer_ticks();
         }
-        __asm__ volatile("yield");
+        if (pending) {
+            if (wait_for_worker) {
+                __asm__ volatile("wfe" ::: "memory");
+            } else {
+                __asm__ volatile("yield");
+            }
+        }
+    }
+    if (wait_for_worker) {
+        uint64_t irq = irq_save();
+        user_tickless_wait = false;
+        irq_process_deadline(0);
+        irq_restore(irq);
     }
     (void)lockup_soft_scope(soft_scope);
 }

@@ -97,6 +97,7 @@ void smp_user_kick(void);
  * early would wait for the longest slice. The boot CPU cuts the round at
  * `at` (earliest wins); smp_user_kick then interrupts the lanes still running. */
 void smp_user_cut(uint64_t at);
+void smp_user_console_wake(void);
 enum { SMP_CUT_DIVISOR = 4000 }; /* the cut comes 250 us after an early return */
 typedef void (*smp_hv_fn)(unsigned slot, void *context);
 unsigned smp_hv_workers(unsigned *mask);

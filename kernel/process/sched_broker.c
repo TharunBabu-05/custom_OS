@@ -2071,8 +2071,8 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
             unsigned ticks =
                 proc_effective_rt(p) || p->boost > p->quantum_ticks ? proc_effective_quantum(p) : UOS_SCHED_NORMAL;
             uint64_t quantum = p->edf.period ? p->edf.remaining : (hz * ticks + 99) / 100;
-            bool tickless = !cpu && lanes == 1 && !proc_runnable.ready && !next && tickless_eligible(p);
-            if (tickless) { quantum = hz; }
+            bool tickless = lanes == (1u << cpu) && !proc_runnable.ready && !next && tickless_eligible(p);
+            if (tickless) { quantum = cpu ? (hz + 1) / 2 : hz; }
             if (p->group) {
                 uint64_t available = proc_group_remaining(p->group, now);
                 if (available < quantum) { quantum = available; }

@@ -28,6 +28,10 @@ def values(line):
     return {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", line)}
 
 
+def worker_timer(guest):
+    return values(guest.check("smptimer", "Secondary CPU 0x0000000000000001 timer=local"))
+
+
 def run(kernel, image, smp):
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
         disk = Path(directory) / "tickless.img"
@@ -66,6 +70,20 @@ def run(kernel, image, smp):
                 cancel = values(guest.wait("EL0 timing:", 10))
                 guest.wait("state=cancelled code=130")
                 guest.wait("App resources restored")
+                if smp > 1:
+                    worker_before = worker_timer(guest)
+                    guest.check("appterm 5 /boot/SPIN.ELF 2", "EL0 timeout test: infinite user loop.")
+                    worker_spin = values(guest.wait("EL0 timing:", 15))
+                    guest.wait("state=timeout code=124")
+                    guest.wait("App resources restored")
+                    worker_after = worker_timer(guest)
+                    guest.check("appterm 10 /boot/SPIN.ELF 2", "EL0 timeout test: infinite user loop.")
+                    time.sleep(0.1)
+                    process.stdin.write(b"\x03")
+                    process.stdin.flush()
+                    worker_cancel = values(guest.wait("EL0 timing:", 10))
+                    guest.wait("state=cancelled code=130")
+                    guest.wait("App resources restored")
                 guest.check("appshell", "OurOS EL0 shell.")
                 time.sleep(IDLE_SECONDS)
                 guest.send("echo shell-interrupt-input")
@@ -95,6 +113,14 @@ def run(kernel, image, smp):
     # The cancellation must still complete before the one-second checkpoint.
     assert cancel["boot_timer_interrupts"] <= 1 and cancel["elapsed_ms"] < 1000, cancel
     assert shell["boot_timer_interrupts"] < 10 * shell["elapsed_ms"] / 1000, shell
+    if smp > 1:
+        expiries = worker_after["expiries"] - worker_before["expiries"]
+        assert 1 <= expiries <= 2 * worker_spin["elapsed_ms"] / 1000, (expiries, worker_spin)
+        assert worker_spin["boot_timer_interrupts"] <= 2 * worker_spin["elapsed_ms"] / 1000, worker_spin
+        assert 0 <= worker_spin["elapsed_ms"] - worker_spin["user_ms"] <= 100, worker_spin
+        assert worker_cancel["elapsed_ms"] < 500, worker_cancel
+        print(f"PASS: a task pinned to CPU 1 took {expiries} local timer interrupts over "
+              f"{worker_spin['elapsed_ms'] / 1000:.1f} s and woke on UART input.", flush=True)
     latency = {re.search(r"\"name\":\"(timer-\w+)\"", line)[1]: int(re.search(r"\"us\":(\d+)", line)[1])
                for line in perf}
     print(f"PASS: idle monitor took {rate:.1f} timer interrupts/s over {seconds:.1f} s (periodic tick 100/s); "

@@ -197,10 +197,10 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 35 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 36 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
-- **581 (2026-12-30), partial.** A single eligible fair task on the boot
+- **581 (2026-12-30), done on AArch64 QEMU.** A single eligible fair task on the boot
   CPU uses an absolute deadline instead of the periodic timer. The
   scheduler accounts elapsed counter ticks and merges execution deadlines
   with a one-second checkpoint. An interrupt-driven UART wakes a running
@@ -208,12 +208,14 @@ what is still open.
   boot timer interrupts over a five-second spin and verified that charged
   CPU time matched elapsed time within 100 ms. The single-CPU baseline
   took 522 interrupts including command overhead. The kernel scheduling
-  CI group runs both configurations. An established, idle VirtIO TCP
+  CI group runs both configurations. A task pinned to CPU 1 took ten local
+  timer interrupts over five seconds. The boot CPU waited for the worker's
+  completion event, and a UART interrupt cut the worker slice promptly
+  on cancellation. An established, idle VirtIO TCP
   session used 2.78 timer interrupts per second versus 100.23 in polling
   mode, with correct echo and close after the idle period. The network
   CI group exercises both paths. Active protocol work that needs polling
-  keeps its existing service interval. Secondary-CPU slices and physical
-  Pi validation remain open.
+  keeps its existing service interval. Physical Pi validation remains open.
 
 - **580 (2026-12-30), done on AArch64 QEMU.** The shell, desktop,
   user-space init and headless server startup paths share automatic CPU
