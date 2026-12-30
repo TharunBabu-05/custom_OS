@@ -8,6 +8,7 @@
 #include "elf_app.h"
 #include "fat32.h"
 #include "heap.h"
+#include "irq.h"
 #include "platform_boot.h"
 #include "virtio_mmio.h"
 #include "ourfs_v7.h"
@@ -122,7 +123,7 @@ int64_t rv_prepare_user_write(struct app *app, uint64_t address, size_t size);
 bool rv_copy_to_user(struct app *app, uint64_t address, const void *src, size_t size);
 void rv_set_deadline(uint64_t deadline);
 int64_t rv_spawn(struct app *p, uint64_t args_va, uint64_t seconds, uint64_t io, uint64_t flags);
-int64_t rv_fork_app(struct app *p, uint64_t *regs, bool new_pid_namespace);
+int64_t rv_fork_app(struct app *p, struct exception_frame *frame, bool new_pid_namespace);
 void rv_resume_record_child(struct app *parent, bool wait);
 int64_t rv_stream_pipe_output(struct pipe_output *output, const char *data, size_t bytes);
 int64_t rv_pipeline_syscall(struct app *p, const uint64_t *regs, bool chain);
@@ -158,7 +159,7 @@ bool rv_v7_path_busy(const char *path, bool write, bool subtree);
 int64_t rv_open_file(struct app *app, const char *path, unsigned flags);
 int64_t rv_close_file(struct app *app, struct file *file);
 int64_t rv_file_read(struct file *file, void *out, size_t capacity);
-int64_t rv_syscall(struct app *p, uint64_t *regs);
+int64_t rv_syscall(struct app *p, struct exception_frame *frame);
 extern struct app rv_apps[DEPTH];
 extern struct record_locks rv_file_records;
 extern struct app rv_stages_pool[UOS_PIPE_STAGES];

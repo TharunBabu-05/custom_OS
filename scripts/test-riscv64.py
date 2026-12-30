@@ -119,6 +119,7 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
     selftest = kernel.suffix == ".elf"
     expected = {
         "PASS: Sv39 enabled",
+        "PASS: RV64 shared architecture context switched 1000 times",
         "PASS: PLIC claimed and completed UART receive interrupts",
         "PASS: three SBI supervisor timer interrupts",
         "PASS: RV64 VS guest, Sv39x4 translation, ECALL and isolated guest faults",

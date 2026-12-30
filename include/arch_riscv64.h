@@ -2,18 +2,26 @@
  * shared core on RISC-V (kernel plan task 557, ADR 0007 stage 3). The frame
  * is the trap frame the RV64 entry code saves: x0..x31 as regs[], then the
  * supervisor CSRs. System calls use ecall with the number in a7, arguments
- * in a0..a5 and the result in a0. Only arch.h includes this header; the
- * out-of-line operations come from the RV64 layer. */
+ * in a0..a5 and the result in a0. The supervisor vector also includes
+ * the frame offsets; C code uses arch.h. */
 #ifndef OUROS_ARCH_RISCV64_H
 #define OUROS_ARCH_RISCV64_H
 
+#define RV_FRAME_PC 256
+#define RV_FRAME_STATUS 264
+#define RV_FRAME_CAUSE 272
+#define RV_FRAME_VALUE 280
+#define RV_FRAME_BYTES 288
+
+#ifndef __ASSEMBLER__
+
 enum { RV_RA = 1, RV_SP = 2, RV_TP = 4, RV_A0 = 10, RV_A7 = 17 };
-enum { RV_SSTATUS_SPP = 1u << 8, RV_SCAUSE_INTERRUPT_SHIFT = 63 };
+enum { RV_ARCH_SSTATUS_SPP = 1u << 8, RV_SCAUSE_INTERRUPT_SHIFT = 63 };
 enum {
     RV_CAUSE_INSTRUCTION_MISALIGNED = 0,
     RV_CAUSE_INSTRUCTION_ACCESS = 1,
     RV_CAUSE_ILLEGAL = 2,
-    RV_CAUSE_BREAKPOINT = 3,
+    RV_ARCH_CAUSE_BREAKPOINT = 3,
     RV_CAUSE_LOAD_ACCESS = 5,
     RV_CAUSE_STORE_ACCESS = 7,
     RV_CAUSE_USER_ECALL = 8,
@@ -26,18 +34,27 @@ struct exception_frame {
     uint64_t regs[32];
     uint64_t sepc, sstatus, scause, stval;
 };
+_Static_assert(offsetof(struct exception_frame, sepc) == RV_FRAME_PC, "RV64 frame PC");
+_Static_assert(offsetof(struct exception_frame, sstatus) == RV_FRAME_STATUS, "RV64 frame status");
+_Static_assert(offsetof(struct exception_frame, scause) == RV_FRAME_CAUSE, "RV64 frame cause");
+_Static_assert(offsetof(struct exception_frame, stval) == RV_FRAME_VALUE, "RV64 frame value");
+_Static_assert(sizeof(struct exception_frame) == RV_FRAME_BYTES, "RV64 frame size");
 
 struct task_context {
     uint64_t ra, sp, s[12];
-    uint64_t entry;
 #ifdef OUROS_DEBUG_MEMORY
     uint64_t guard_address, guard;
 #endif
 };
+_Static_assert(
+    offsetof(struct task_context, ra) == 0 && offsetof(struct task_context, sp) == 8 &&
+        offsetof(struct task_context, s) == 16,
+    "RV64 context switch layout");
 
-enum { ARCH_SYSCALL_ARGS = 6, ARCH_FRAME_REGISTERS = 32, ARCH_CORE_ID = 0 };
+enum { ARCH_SYSCALL_ARGS = 6, ARCH_FRAME_REGISTERS = 32, ARCH_CORE_ID = 243 };
 #define ARCH_USER_ADDRESS_LIMIT (1ULL << 38) /* Sv39 lower half */
 #define ARCH_IRQ_MASKED(flags) (((flags) & 2) == 0) /* sstatus.SIE clear */
+#define ARCH_IRQ_MASKED_STATE 0u
 
 #define ARCH_SYSCALL_NUMBER(f) ((f)->regs[RV_A7])
 #define ARCH_SYSCALL_ARG(f, n) ((f)->regs[RV_A0 + (n)])
@@ -57,7 +74,7 @@ static inline uint64_t arch_frame_status(const struct exception_frame *f) { retu
 static inline void arch_frame_init_user(struct exception_frame *f, uint64_t pc)
 { *f = (struct exception_frame){.sepc = pc}; } /* SPP clear: return to U-mode */
 static inline void arch_frame_keep_user_status(struct exception_frame *f, const struct exception_frame *from)
-{ f->sstatus = from->sstatus & ~(uint64_t)RV_SSTATUS_SPP; }
+{ f->sstatus = from->sstatus & ~(uint64_t)RV_ARCH_SSTATUS_SPP; }
 /* sstatus stays the fresh user value: RISC-V keeps no condition flags. */
 static inline void arch_frame_restore_user(struct exception_frame *f, const struct exception_frame *saved)
 {
@@ -65,11 +82,11 @@ static inline void arch_frame_restore_user(struct exception_frame *f, const stru
     for (unsigned i = 1; i < 32; ++i) { f->regs[i] = saved->regs[i]; }
 }
 static inline void arch_frame_restart_syscall(struct exception_frame *f) { f->sepc -= 4; } /* ecall is 4 bytes */
-static inline bool arch_frame_to_user(const struct exception_frame *f) { return !(f->sstatus & RV_SSTATUS_SPP); }
+static inline bool arch_frame_to_user(const struct exception_frame *f) { return !(f->sstatus & RV_ARCH_SSTATUS_SPP); }
 static inline void arch_frame_return_to_kernel(struct exception_frame *f, uint64_t pc)
 {
     f->sepc = pc;
-    f->sstatus |= RV_SSTATUS_SPP;
+    f->sstatus |= RV_ARCH_SSTATUS_SPP;
 }
 static inline enum arch_trap arch_frame_trap(const struct exception_frame *f)
 {
@@ -82,7 +99,7 @@ static inline enum arch_trap arch_frame_trap(const struct exception_frame *f)
         case RV_CAUSE_STORE_ACCESS: return ARCH_TRAP_DATA_ABORT;
         case RV_CAUSE_INSTRUCTION_PAGE:
         case RV_CAUSE_INSTRUCTION_ACCESS: return ARCH_TRAP_INSTRUCTION_ABORT;
-        case RV_CAUSE_BREAKPOINT: return ARCH_TRAP_BREAKPOINT;
+        case RV_ARCH_CAUSE_BREAKPOINT: return ARCH_TRAP_BREAKPOINT;
         default: return ARCH_TRAP_FAULT;
     }
 }
@@ -142,8 +159,13 @@ static inline unsigned char arch_user_load8(uint64_t address)
 static inline void arch_user_store8(uint64_t address, unsigned char value)
 { *(volatile unsigned char *)(uintptr_t)address = value; }
 
-static inline uint64_t arch_address_space_current(void) { return 0; }
-static inline void arch_task_context_entry(struct task_context *context, uint64_t pc) { context->entry = pc; }
+static inline uint64_t arch_address_space_current(void)
+{
+    uint64_t root;
+    __asm__ volatile("csrr %0,satp" : "=r"(root));
+    return root;
+}
+static inline void arch_task_context_entry(struct task_context *context, uint64_t pc) { context->ra = pc; }
 
 static inline void arch_cpu_relax(void) {}
 static inline uint32_t arch_load_acquire32(const uint32_t *word) { return __atomic_load_n(word, __ATOMIC_ACQUIRE); }
@@ -153,4 +175,5 @@ static inline bool arch_random64(uint64_t *value)
     return false; /* Zkr's seed CSR is optional */
 }
 static inline void *arch_cpu_local(void) { return (void *)0; }
+#endif /* __ASSEMBLER__ */
 #endif

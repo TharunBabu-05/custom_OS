@@ -3,12 +3,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include "arch.h"
 
 enum { RV_HARTS = 4, RV_PAGE = 4096 };
-enum { RV_A0 = 10, RV_A1, RV_A2, RV_A3, RV_A4, RV_A5, RV_A7 = 17, RV_SEPC = 32, RV_SSTATUS = 33 };
-#ifndef RV_SSTATUS_SPP
-#define RV_SSTATUS_SPP 0x100
-#endif
+enum { RV_A1 = 11, RV_A2, RV_A3, RV_A4, RV_A5 };
 #define RV_UART UINT64_C(0x10000000)
 #define RV_PLIC UINT64_C(0x0c000000)
 #define RV_USER_CODE UINT64_C(0x40000000)
@@ -75,10 +73,10 @@ void rv_runtime_boot(const uint64_t *kernel_root, const struct platform_boot *, 
 struct platform_ops;
 extern const struct platform_ops rv_platform_ops;
 bool rv_runtime_active(void);
-unsigned rv_runtime_trap(uint64_t *regs, uint64_t cause);
+unsigned rv_runtime_trap(struct exception_frame *frame);
 void rv_user_run(unsigned slot);
 bool rv_user_check(void);
-unsigned rv_user_trap(uint64_t *regs, uint64_t cause);
+unsigned rv_user_trap(struct exception_frame *frame);
 bool rv_plic_net_enable(unsigned hart, unsigned irq);
 void rv_plic_net_disable(unsigned hart, unsigned irq);
 bool rv_net_start(void);

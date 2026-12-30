@@ -74,7 +74,7 @@ bool network_worker_start_on(enum network_worker_slot slot, void (*run)(void *),
     }
     uint64_t flags = irq_save();
     irq_restore(flags);
-    if (flags & 0x80) { return false; }
+    if (ARCH_IRQ_MASKED(flags)) { return false; }
     for (unsigned i = 0; i < 64; ++i) { base[i] = 0x6d; }
     w->context = (struct task_context){.sp = (uintptr_t)base + TASK_STACK_BYTES};
 #ifdef OUROS_DEBUG_MEMORY

@@ -1,3 +1,4 @@
+#include "arch_riscv64.h"
 .section .text.boot,"ax"
 .macro kernel_gp
     .option push
@@ -39,7 +40,8 @@ rv_vector:
     csrrw sp,sscratch,sp
     bnez sp,1f
     csrrw sp,sscratch,sp
-1:  addi sp,sp,-272
+1:  addi sp,sp,-RV_FRAME_BYTES
+    sd zero,0(sp)
     sd ra,8(sp)
     sd gp,24(sp)
     sd tp,32(sp)
@@ -71,30 +73,33 @@ rv_vector:
     sd t5,240(sp)
     sd t6,248(sp)
     csrr t0,sstatus
-    sd t0,264(sp)
+    sd t0,RV_FRAME_STATUS(sp)
     csrr t1,sepc
-    sd t1,256(sp)
+    sd t1,RV_FRAME_PC(sp)
+    csrr t1,scause
+    sd t1,RV_FRAME_CAUSE(sp)
+    csrr t1,stval
+    sd t1,RV_FRAME_VALUE(sp)
     andi t0,t0,0x100
     bnez t0,2f
     csrr t1,sscratch
     csrw sscratch,zero
     sd t1,16(sp)
-    ld gp,280(sp)
-    ld tp,288(sp)
+    ld gp,RV_FRAME_BYTES+8(sp)
+    ld tp,RV_FRAME_BYTES+16(sp)
     j 4f
-2:  addi t1,sp,272
+2:  addi t1,sp,RV_FRAME_BYTES
     sd t1,16(sp)
 4:  mv a0,sp
-    csrr a1,scause
     call rv_trap
     bnez a0,rv_return_to_supervisor
-    ld t0,256(sp)
+    ld t0,RV_FRAME_PC(sp)
     csrw sepc,t0
-    ld t0,264(sp)
+    ld t0,RV_FRAME_STATUS(sp)
     csrw sstatus,t0
     andi t0,t0,0x100
     bnez t0,5f
-    addi t0,sp,272
+    addi t0,sp,RV_FRAME_BYTES
     csrw sscratch,t0
 5:
 .Lrestore_regs:
@@ -132,7 +137,7 @@ rv_vector:
     sret
 
 rv_return_to_supervisor:
-    addi sp,sp,272
+    addi sp,sp,RV_FRAME_BYTES
     la t0,rv_user_return
     csrw sepc,t0
     /* Keep IRQs masked until the saved supervisor context is restored. */
@@ -172,7 +177,7 @@ rv_enter:
     sfence.vma
     fence.i
     beqz a4,.Lnew_task
-    addi sp,sp,-272
+    addi sp,sp,-RV_FRAME_BYTES
     mv t0,sp
     li t1,32
 .Lcopy_regs:
@@ -239,6 +244,41 @@ rv_user_return:
     andi t0,t0,2
     csrs sstatus,t0
     ret
+
+/* RV64 procedure-call context. tp remains the current hart's identity. */
+.globl task_context_switch
+.type task_context_switch,@function
+task_context_switch:
+    sd ra,0(a0)
+    sd sp,8(a0)
+    sd s0,16(a0)
+    sd s1,24(a0)
+    sd s2,32(a0)
+    sd s3,40(a0)
+    sd s4,48(a0)
+    sd s5,56(a0)
+    sd s6,64(a0)
+    sd s7,72(a0)
+    sd s8,80(a0)
+    sd s9,88(a0)
+    sd s10,96(a0)
+    sd s11,104(a0)
+    ld ra,0(a1)
+    ld sp,8(a1)
+    ld s0,16(a1)
+    ld s1,24(a1)
+    ld s2,32(a1)
+    ld s3,40(a1)
+    ld s4,48(a1)
+    ld s5,56(a1)
+    ld s6,64(a1)
+    ld s7,72(a1)
+    ld s8,80(a1)
+    ld s9,88(a1)
+    ld s10,96(a1)
+    ld s11,104(a1)
+    ret
+.size task_context_switch, .-task_context_switch
 
 .globl rv_fp_save,rv_fp_restore
 rv_fp_save:

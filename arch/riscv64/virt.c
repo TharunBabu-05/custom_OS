@@ -4,6 +4,8 @@
 #include "dt_property.h"
 #include "platform_boot.h"
 #include "mmu.h"
+#include "task.h"
+#include "irq.h"
 
 extern void rv_vector(void);
 extern char __text_end[], __bss_end[];
@@ -33,32 +35,46 @@ uint64_t rv_utc_seconds(void)
     return ((uint64_t)high << 32 | low) / UINT64_C(1000000000);
 }
 
+uint64_t irq_save(void)
+{
+    uint64_t flags;
+    __asm__ volatile("csrrci %0,sstatus,2" : "=r"(flags)::"memory");
+    return flags;
+}
+
+void irq_restore(uint64_t flags)
+{
+    if (ARCH_IRQ_MASKED(flags)) {
+        __asm__ volatile("csrci sstatus,2" ::: "memory");
+    } else {
+        __asm__ volatile("csrsi sstatus,2" ::: "memory");
+    }
+}
+
 bool rv_console_poll(unsigned char *key)
 {
     /* The receive interrupt and polling fallback consume the same UART FIFO.
      * Prevent the interrupt from draining it between LSR and RBR reads. */
-    unsigned long status;
-    __asm__ volatile("csrrci %0,sstatus,2" : "=r"(status)::"memory");
+    uint64_t status = irq_save();
     bool ready = rv_uart_input(key);
     if (!ready && (uart[5] & 1)) {
         *key = uart[0];
         ready = true;
     }
-    if (status & 2) { __asm__ volatile("csrsi sstatus,2" ::: "memory"); }
+    irq_restore(status);
     return ready;
 }
 
 void rv_write(const char *text, size_t bytes)
 {
-    unsigned long status;
-    __asm__ volatile("csrrci %0,sstatus,2" : "=r"(status)::"memory");
+    uint64_t status = irq_save();
     while (__atomic_exchange_n(&uart_lock, 1, __ATOMIC_ACQUIRE)) {}
     while (bytes--) {
         while (!(uart[5] & 32)) {}
         uart[0] = (unsigned char)*text++;
     }
     __atomic_store_n(&uart_lock, 0, __ATOMIC_RELEASE);
-    if (status & 2) { __asm__ volatile("csrsi sstatus,2" ::: "memory"); }
+    irq_restore(status);
 }
 
 void rv_print(const char *text)
@@ -103,20 +119,21 @@ void rv_wait_irq(uint64_t deadline)
     irq_wait[hart] = false;
 }
 
-unsigned rv_trap(uint64_t *regs, uint64_t cause)
+unsigned rv_trap(struct exception_frame *frame)
 {
+    uint64_t cause = arch_frame_syndrome(frame);
     if (cause >> 63) {
         switch ((unsigned)cause) {
             case 1: rv_ipi(rv_hart()); return 0;
             case 5:
-                if ((regs[RV_SSTATUS] & RV_SSTATUS_SPP) && irq_wait[rv_hart()]) {
+                if (!arch_frame_to_user(frame) && irq_wait[rv_hart()]) {
                     arm_timer(UINT64_MAX);
                     return 0;
                 }
                 if (rv_runtime_active()) {
                     arm_timer(UINT64_MAX);
-                    if (regs[RV_SSTATUS] & RV_SSTATUS_SPP) { rv_fail("RV64 user timer interrupted supervisor"); }
-                    return rv_runtime_trap(regs, cause);
+                    if (!arch_frame_to_user(frame)) { rv_fail("RV64 user timer interrupted supervisor"); }
+                    return rv_runtime_trap(frame);
                 }
                 arm_timer(
                     __atomic_add_fetch(&ticks, 1, __ATOMIC_RELAXED) < 3 ? rv_time() + timer_frequency() / 100
@@ -126,17 +143,52 @@ unsigned rv_trap(uint64_t *regs, uint64_t cause)
             default: rv_fail("unexpected supervisor interrupt");
         }
     }
-    if (regs[RV_SSTATUS] & RV_SSTATUS_SPP) { rv_fail("supervisor exception"); }
-    if (rv_runtime_active()) { return rv_runtime_trap(regs, cause); }
-    return rv_user_trap(regs, cause);
+    if (!arch_frame_to_user(frame)) { rv_fail("supervisor exception"); }
+    if (rv_runtime_active()) { return rv_runtime_trap(frame); }
+    return rv_user_trap(frame);
 }
 
 static uint64_t table(const uint64_t *address) { return ((uintptr_t)address >> 12) << 10 | 1; }
 
 static uint64_t leaf(uint64_t address, unsigned permissions) { return (address >> 12) << 10 | permissions | 0xc1; }
 
+static struct task_context test_parent, test_child;
+static _Alignas(16) unsigned char test_stack[4096];
+static unsigned switch_count;
+
+static void test_switch_entry(void)
+{
+    for (unsigned count = 1;; ++count) {
+        switch_count = count;
+        task_context_switch(&test_child, &test_parent);
+    }
+}
+
+uint64_t task_context_selftest(unsigned rounds)
+{
+    test_child = (struct task_context){.sp = (uintptr_t)test_stack + sizeof(test_stack)};
+    arch_task_context_entry(&test_child, (uintptr_t)test_switch_entry);
+    switch_count = 0;
+    for (unsigned i = 0; i < rounds; ++i) {
+        task_context_switch(&test_parent, &test_child);
+        if (switch_count != i + 1) { return 1; }
+    }
+    return 0;
+}
+
 static void boot_selftest(unsigned hart)
 {
+    uint64_t flags = irq_save(), nested = irq_save();
+    bool masked = ARCH_IRQ_MASKED(nested) && !ARCH_IRQ_MASKED(flags);
+    irq_restore(nested);
+    bool switched = !task_context_selftest(1000);
+    irq_restore(flags);
+    uint64_t restored = irq_save();
+    irq_restore(restored);
+    if (!masked || ARCH_IRQ_MASKED(restored) || !switched || arch_address_space_current() != rv_kernel_satp) {
+        rv_fail("RV64 architecture context switch");
+    }
+    rv_print("PASS: RV64 shared architecture context switched 1000 times\n");
     arm_timer(rv_time() + timer_frequency() / 100);
     rv_print("RV64 UART ready\n");
     static const unsigned char expected[] = "rx64";

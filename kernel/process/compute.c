@@ -20,7 +20,7 @@ struct compute_job {
 };
 
 static struct compute_job *running_job;
-uint64_t proc_compute_flags = 0x80; /* the kernel loop's saved IRQ state; masked until it runs */
+uint64_t proc_compute_flags = ARCH_IRQ_MASKED_STATE; /* the kernel loop's saved IRQ state; masked until it runs */
 static uint64_t jobs, inline_runs, steps;
 
 bool proc_compute(struct process *p, struct exception_frame *f, void (*run)(void *), void *state, size_t bytes)

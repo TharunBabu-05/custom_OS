@@ -125,7 +125,7 @@ static void compute_entry(void)
 
 bool task_compute_step(void (*run)(void *), void *argument, uint64_t flags)
 {
-    if (active || compute_running || smp_current_worker() || !run || !argument || (flags & 0x80)) { broken(); }
+    if (active || compute_running || smp_current_worker() || !run || !argument || ARCH_IRQ_MASKED(flags)) { broken(); }
     if (!compute_run) {
         unsigned char *guard = (void *)bottom(0);
         for (unsigned i = 0; i < 64; ++i) { guard[i] = 0x6d; }
@@ -508,7 +508,7 @@ static void run_test(bool files, bool preempt)
         return;
     }
     uint64_t flags = irq_save();
-    if (flags & 0x80) {
+    if (ARCH_IRQ_MASKED(flags)) {
         console_write("Task test refused: CPU IRQs must be unmasked.\n");
         return;
     }

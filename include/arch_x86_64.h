@@ -32,9 +32,10 @@ struct task_context {
 #endif
 };
 
-enum { ARCH_SYSCALL_ARGS = 6, ARCH_FRAME_REGISTERS = 15, ARCH_CORE_ID = 0 };
+enum { ARCH_SYSCALL_ARGS = 6, ARCH_FRAME_REGISTERS = 15, ARCH_CORE_ID = 62 };
 #define ARCH_USER_ADDRESS_LIMIT (1ULL << 47) /* canonical lower half */
 #define ARCH_IRQ_MASKED(flags) (((flags) & X86_RFLAGS_IF) == 0)
+#define ARCH_IRQ_MASKED_STATE 0u
 
 #define ARCH_SYSCALL_NUMBER(f) ((f)->rax)
 #define ARCH_SYSCALL_ARG(f, n) ((&(f)->rdi)[(n)])

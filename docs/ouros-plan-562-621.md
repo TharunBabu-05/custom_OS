@@ -200,6 +200,27 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 36 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **613 (2026-12-30), partial.** The RV64 supervisor vector now saves
+  the shared architecture frame, including x0, sepc, sstatus, scause
+  and stval. Its C trap handlers consume that frame directly, including
+  the fork, syscall replay and fault-report paths. Compile-time layout
+  checks bind the assembly offsets to the C structure. RV64 also has
+  a procedure-call kernel context switch, a real SATP snapshot and
+  IRQ save/restore through the shared interface. The QEMU boot
+  self-test exercises 1,000 context switches and nested IRQ masking.
+  The shared process and scheduler code now interprets saved IRQ state
+  through the architecture interface on all targets. The existing
+  RV64 runtime and its VFS remain in use until the shared kernel can
+  replace them. The RV64 build and its one- and two-hart QEMU boot,
+  runtime, library, Wasm and filesystem suites passed. The shared
+  shell, exec, pointer containment, fork, pipeline and persistence
+  matrix passed on all three architectures. The architecture interface
+  check, AArch64 tickless and fair scheduling, and Pi 5 header build
+  also passed. RV64 replayed ten syscall regression inputs and matched
+  all 25 existing conformance verdicts, then ran 16,841 fuzz inputs
+  without timeouts or child faults. The existing per-architecture
+  conformance differences still need the runtime migration to close.
+
 - **581 (2026-12-30), done on AArch64 QEMU.** A single eligible fair task on the boot
   CPU uses an absolute deadline instead of the periodic timer. The
   scheduler accounts elapsed counter ticks and merges execution deadlines
@@ -231,9 +252,10 @@ what is still open.
   test also checked refusal with one allowed CPU, an init child on CPU 2,
   and real TCP echo plus a supervised worker probe in the server profile.
   The diagnostic hotplug and lifecycle suites each passed 100 cycles.
-  A later hosted-QEMU-equivalent run hit the known missing SGI setup
-  reply during live re-online. Re-signalling the existing route request
-  inside its original timeout passed both 100-cycle hotplug checks.
+  A later Windows QEMU run hit the known missing SGI setup reply during
+  live re-online. Re-signalling the existing route request inside its
+  original timeout passed both 100-cycle hotplug checks, then passed a
+  second 100-cycle live run.
   The startup regression passed with four CPUs, an opt-out and two CPUs,
   with equal page counts after shell exit. The four-CPU scheduler checks
   and one mixed SMP soak iteration passed. Pi 5 header and Zero 2 W

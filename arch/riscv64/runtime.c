@@ -411,8 +411,7 @@ static uint64_t address_space(const struct app *app) { return (UINT64_C(8) << 60
 
 static void execute(struct app *app, uint64_t deadline, const uint64_t *regs)
 {
-    unsigned long status;
-    __asm__ volatile("csrrci %0,sstatus,2" : "=r"(status)::"memory");
+    uint64_t status = irq_save();
     unsigned hart = rv_hart();
     struct app *parent = running[hart];
     if (parent) { rv_fp_save(&parent->fpu); }
@@ -431,7 +430,7 @@ static void execute(struct app *app, uint64_t deadline, const uint64_t *regs)
         rv_satp(address_space(parent));
     }
     rv_set_deadline(parent ? parent->deadline : UINT64_MAX);
-    if (status & 2) { __asm__ volatile("csrsi sstatus,2" ::: "memory"); }
+    irq_restore(status);
 }
 
 bool rv_runtime_active(void) { return running[rv_hart()] != NULL; }
@@ -534,7 +533,7 @@ int64_t rv_spawn(struct app *p, uint64_t args_va, uint64_t seconds, uint64_t io,
     return (int64_t)p->child;
 }
 
-int64_t rv_fork_app(struct app *p, uint64_t *regs, bool new_pid_namespace)
+int64_t rv_fork_app(struct app *p, struct exception_frame *frame, bool new_pid_namespace)
 {
     if (p->child || p->streaming || p == &rv_apps[DEPTH - 1]) { return UOS_EBUSY; }
     struct app *child = p + 1;
@@ -585,9 +584,9 @@ int64_t rv_fork_app(struct app *p, uint64_t *regs, bool new_pid_namespace)
      * return through execute() flush translations on the owning hart. */
     for (unsigned i = 0; i < USER_SLOTS; ++i) { p->leaf[i] = child->leaf[i]; }
     uint64_t copy[32];
-    memcpy(copy, regs, sizeof(copy));
+    memcpy(copy, frame->regs, sizeof(copy));
     copy[RV_A0] = 0;
-    child->entry = regs[RV_SEPC];
+    child->entry = arch_frame_pc(frame);
     uint64_t pid = inherit_pid(p, child, new_pid_namespace);
     run_foreground(child, p->deadline, copy, true);
     p->child = pid;
@@ -1120,13 +1119,13 @@ int64_t rv_pi_call(struct app *p, uint64_t addr, uint64_t val, bool wake)
     return 0;
 }
 
-unsigned rv_runtime_trap(uint64_t *regs, uint64_t cause)
+unsigned rv_runtime_trap(struct exception_frame *frame)
 {
+    uint64_t *regs = frame->regs, cause = arch_frame_syndrome(frame);
     unsigned hart = rv_hart();
     struct app *p = running[hart];
     bool timer = cause == (UINT64_C(1) << 63 | 5);
-    uint64_t fault_addr = 0;
-    if (!timer && cause != 8) { __asm__ volatile("csrr %0,stval" : "=r"(fault_addr)); }
+    uint64_t fault_addr = arch_frame_fault_address(frame);
     if (!p->user_trapped) { p->user_trapped = rv_time(); }
     if (timer) { __atomic_fetch_or(&preempted_harts, 1u << hart, __ATOMIC_RELAXED); }
     if (hart != owner_hart) {
@@ -1156,14 +1155,14 @@ unsigned rv_runtime_trap(uint64_t *regs, uint64_t cause)
                 .architecture = UOS_CORE_RISCV64,
                 .register_count = 32,
                 .fault =
-                    {.pc = regs[RV_SEPC],
+                    {.pc = arch_frame_pc(frame),
                      .esr = cause,
                      .far = address ? fault_addr : 0,
                      .reason = UOS_STOP_FAULT,
                      .code = 125,
                      .flags = address ? UOS_FAULT_FAR_VALID : 0},
                 .stack_pointer = regs[2],
-                .status = regs[RV_SSTATUS]};
+                .status = arch_frame_status(frame)};
             memcpy(p->fault.registers, regs, sizeof(p->fault.registers));
             p->fault.registers[0] = 0;
             memcpy(p->fault.image_sha256, p->image_sha256, sizeof(p->image_sha256));
@@ -1178,24 +1177,24 @@ unsigned rv_runtime_trap(uint64_t *regs, uint64_t cause)
             &p->policy, regs[RV_A7], args, p->output != NULL || p->staged_output != NULL, &verdict_result);
         if (verdict == SYSCALL_KILL) { return finish(p, 128 + UOS_SIGSYS); }
         if (verdict == SYSCALL_RETURN) {
-            regs[RV_SEPC] += 4;
+            arch_frame_set_pc(frame, arch_frame_pc(frame) + 4);
             regs[RV_A0] = (uint64_t)verdict_result;
             if (deferred) { goto yield; }
             return 0;
         }
         if (regs[RV_A7] == UOS_SYS_EXIT) { return finish(p, (int)(regs[RV_A0] & 255)); }
-        regs[RV_SEPC] += 4;
-        int64_t result = rv_syscall(p, regs);
+        arch_frame_set_pc(frame, arch_frame_pc(frame) + 4);
+        int64_t result = rv_syscall(p, frame);
         if (p->pipe_wait == PIPE_READY) {
             regs[RV_A0] = (uint64_t)result;
             if (deferred) { goto yield; }
             return 0;
         }
-        regs[RV_SEPC] -= 4;
+        arch_frame_restart_syscall(frame);
     }
 yield:
     memcpy(p->context, regs, sizeof(p->context));
-    p->entry = regs[RV_SEPC];
+    p->entry = arch_frame_pc(frame);
     p->resumed = true;
     rv_satp(rv_kernel_satp);
     return 1;

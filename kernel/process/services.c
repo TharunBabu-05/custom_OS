@@ -298,7 +298,7 @@ static bool service_lock(uint64_t *flags)
 {
     if (proc_running || !mmu_enabled() || !mmu_dma_compatible() || !irq_timer_running()) { return false; }
     *flags = irq_save();
-    if (*flags & 0x80) {
+    if (ARCH_IRQ_MASKED(*flags)) {
         irq_restore(*flags);
         return false;
     }
@@ -686,7 +686,7 @@ void process_monitor_idle(void)
         if (s->task && proc_live(s->task) && s->task->status == READY && !s->task->suspended_at) { return; }
     }
     uint64_t flags = irq_save();
-    if (!(flags & 0x80)) { proc_monitor_wait(flags); }
+    if (!ARCH_IRQ_MASKED(flags)) { proc_monitor_wait(flags); }
     irq_restore(flags);
 }
 
@@ -702,7 +702,7 @@ void process_service_step(void)
     proc_service_slice = true;
     proc_refresh();
     unsigned next = proc_next_ready(proc_service_cursor, proc_total, proc_service_extent);
-    if (!(flags & 0x80) && next != NO_TASK) {
+    if (!ARCH_IRQ_MASKED(flags) && next != NO_TASK) {
         unsigned mask, workers = smp_user_workers(&mask);
         proc_cpu_online = 1u | (mask << 1);
         struct process *p = proc_task_at(next);

@@ -48,13 +48,13 @@ static unsigned finish(struct task *p)
     return 1;
 }
 
-unsigned rv_user_trap(uint64_t *regs, uint64_t cause)
+unsigned rv_user_trap(struct exception_frame *frame)
 {
+    uint64_t *regs = frame->regs, cause = arch_frame_syndrome(frame);
     struct task *p = current[rv_hart()];
     if (!p) { rv_fail("user trap without a task"); }
     if (cause != 8) {
-        uint64_t address;
-        __asm__ volatile("csrr %0,stval" : "=r"(address));
+        uint64_t address = arch_frame_fault_address(frame);
         if (p->fault_test && cause == 13 && address == RV_KERNEL) { p->faulted = true; }
         return finish(p);
     }
@@ -78,7 +78,7 @@ unsigned rv_user_trap(uint64_t *regs, uint64_t cause)
     } else {
         regs[RV_A0] = (uint64_t)UOS_ERROR;
     }
-    regs[RV_SEPC] += 4;
+    arch_frame_set_pc(frame, arch_frame_pc(frame) + 4);
     return 0;
 }
 

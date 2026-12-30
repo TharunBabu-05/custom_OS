@@ -735,7 +735,7 @@ int proc_run(
         return 2;
     }
     uint64_t flags = irq_save();
-    if (flags & 0x80) {
+    if (ARCH_IRQ_MASKED(flags)) {
         irq_restore(flags);
         console_write("App run refused: CPU IRQs must be unmasked.\n");
         return 2;

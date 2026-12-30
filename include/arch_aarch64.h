@@ -45,6 +45,7 @@ enum {
 #define ARCH_STATUS_DEBUG_MASK (1ULL << 9)
 /* irq_save() returns DAIF; I masks IRQs. */
 #define ARCH_IRQ_MASKED(flags) (((flags) & 0x80) != 0)
+#define ARCH_IRQ_MASKED_STATE 0x80u
 /* TTBR0 covers 39 bits of user address space (T0SZ = 25). */
 #define ARCH_USER_ADDRESS_LIMIT (1ULL << 39)
 

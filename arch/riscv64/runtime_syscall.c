@@ -271,8 +271,9 @@ static int64_t policy_restrict(struct app *p, uint64_t a, uint64_t b, uint64_t c
     return 0;
 }
 
-int64_t rv_syscall(struct app *p, uint64_t *regs)
+int64_t rv_syscall(struct app *p, struct exception_frame *frame)
 {
+    uint64_t *regs = frame->regs;
     uint64_t a = regs[RV_A0], b = regs[RV_A1], c = regs[RV_A2], d = regs[RV_A3], call = regs[RV_A7];
     char path[RAMFS_PATH_MAX];
     /* Recursive numbered-descriptor calls (for example NFD_WRITE as
@@ -531,7 +532,8 @@ int64_t rv_syscall(struct app *p, uint64_t *regs)
                 return result;
             }
             if (handle) {
-                uint64_t native[32] = {0};
+                struct exception_frame native_frame = {0};
+                uint64_t *native = native_frame.regs;
                 native[RV_A0] = handle;
                 native[RV_A1] = c;
                 native[RV_A2] = d;
@@ -547,7 +549,7 @@ int64_t rv_syscall(struct app *p, uint64_t *regs)
                         break;
                     default: return UOS_ERROR;
                 }
-                return rv_syscall(p, native);
+                return rv_syscall(p, &native_frame);
             }
             if (a == UOS_NFD_CLOSE) {
                 if (b != RV_HV_FD || !p->hv_fd) { return UOS_EBADF; }
@@ -602,10 +604,10 @@ int64_t rv_syscall(struct app *p, uint64_t *regs)
                                                    : 0);
         case UOS_SYS_GETPID:
         case UOS_SYS_GETTID: return (int64_t)p->pid;
-        case UOS_SYS_FORK: return rv_fork_app(p, regs, false);
+        case UOS_SYS_FORK: return rv_fork_app(p, frame, false);
         case UOS_SYS_CLONE:
             if (a || b || c || d || regs[RV_A4] != UOS_CLONE_NEWPID || regs[RV_A5]) { return UOS_ERROR; }
-            return rv_fork_app(p, regs, true);
+            return rv_fork_app(p, frame, true);
         case UOS_SYS_WAIT:
             if (!a || a != p->child) { return UOS_ECHILD; }
             rv_resume_record_child(p, true);
