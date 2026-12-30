@@ -488,6 +488,30 @@ static bool startup_jobs(void)
     return ok;
 }
 
+/* QEMU startup profiles share routed workers. Pi firmware can opt in
+ * explicitly while physical hotplug and boot qualification are pending. */
+static bool startup_smp(void)
+{
+    bool enable = boot_requested(firmware_dtb, "ouros.smp=", "on");
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+    enable |= !boot_requested(firmware_dtb, "ouros.smp=", NULL);
+#endif
+    if (!enable) { return false; }
+    (void)smp_command("smpstart", (const void *)firmware_dtb);
+    struct smp_worker_counts counts = smp_count_workers();
+    unsigned mask;
+    if (counts.ready) { (void)smp_command("smpirq on", (const void *)firmware_dtb); }
+    console_write(
+        counts.ready && smp_user_workers(&mask) ? "Startup SMP: routed EL0 workers ready.\n"
+                                                : "Startup SMP: boot CPU only.\n");
+    return counts.ready || counts.parked || counts.faulted || counts.transitioning;
+}
+
+static void startup_smp_finish(bool started)
+{
+    if (started && !smp_shutdown()) { console_write("Startup SMP: worker cleanup unverified.\n"); }
+}
+
 static void startup(bool record, bool report)
 {
     console_write("Starting serial shell from /boot/SHELL.ELF\n");
@@ -522,8 +546,10 @@ static void startup(bool record, bool report)
         (void)storage_command("rescue menu");
         return;
     }
+    bool started_workers = record && startup_smp();
     if (!startup_jobs()) {
         console_write("Startup recovery: inspect the failed job and /boot/STARTUP.CFG, or select rescue.\n");
+        startup_smp_finish(started_workers);
         return;
     }
     if (profile == 1 && fb_desktop_start()) {
@@ -532,24 +558,12 @@ static void startup(bool record, bool report)
         (void)process_shell_desktop();
         fb_desktop_stop();
         framebuffer_console_refresh();
+        startup_smp_finish(started_workers);
         return;
     }
     if (profile == 1) { console_write("Startup desktop unavailable; starting serial shell.\n"); }
-    bool multicore = false, started_workers = false;
-    bool smp_default = !boot_requested(firmware_dtb, "ouros.smp=", NULL);
-    if (record && (smp_default || boot_requested(firmware_dtb, "ouros.smp=", "on"))) {
-        unsigned mask = 0;
-        (void)smp_command("smpstart", (const void *)firmware_dtb);
-        struct smp_worker_counts counts = smp_count_workers();
-        started_workers = counts.ready || counts.parked || counts.faulted || counts.transitioning;
-        if (counts.ready) {
-            (void)smp_command("smpirq on", (const void *)firmware_dtb);
-            multicore = smp_user_workers(&mask) >= PROCESS_MULTI_MIN_WORKERS;
-        }
-        console_write(multicore ? "Startup SMP: routed EL0 workers ready.\n" : "Startup SMP: boot CPU shell.\n");
-    }
-    int status = multicore ? process_shell_multi() : process_shell();
-    if (started_workers && !smp_shutdown()) { console_write("Startup SMP: worker cleanup unverified.\n"); }
+    int status = process_shell();
+    startup_smp_finish(started_workers);
     if (status != 0) { console_write("Startup shell could not run or ended unsuccessfully.\n"); }
 }
 
@@ -559,6 +573,7 @@ static void startup_server(void)
 {
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
     if (storage_mount_boot() && mmu_ensure_enabled() && irq_ensure_periodic()) {
+        bool started_workers = startup_smp();
         (void)qemu_network_command("qnet static 10.0.2.15");
         uint64_t start = timer_ticks(), limit = timer_frequency() * 15;
         struct tcp_link_info link = {0};
@@ -583,6 +598,7 @@ static void startup_server(void)
             }
         }
         (void)network_worker_stop();
+        startup_smp_finish(started_workers);
     }
 #endif
     console_write("Headless server startup failed; serial recovery available.\n");
@@ -598,8 +614,10 @@ static void startup_init(void)
         console_write("Init startup unavailable; serial monitor available.\n");
         return;
     }
+    bool started_workers = startup_smp();
     console_write("Starting user-space init from /boot/INIT.ELF\n");
     int code = process_terminal(&args, 3600);
+    startup_smp_finish(started_workers);
     console_write(
         code ? "Init failed; serial monitor available.\n" : "Init shut down cleanly; serial monitor available.\n");
 }

@@ -1811,8 +1811,7 @@ static void timer_information(void)
 /* CPU offline and online (task 545). Offline moves the CPU's UART route
  * home and powers it off with PSCI CPU_OFF (the worker closes its own SGI
  * and timer routes first); a CPU with
- * pending batch work or a bound peripheral IRQ is refused. Multicore EL0
- * sessions take their CPU set from the CPUs online when they start. */
+ * pending batch work or a bound peripheral IRQ is refused. */
 static bool cpu_offline(unsigned slot)
 {
     struct smp_worker *w = &smp_workers[slot];
@@ -1845,6 +1844,19 @@ static bool cpu_online(unsigned slot)
     struct smp_worker *w = &smp_workers[slot];
     if (!start_worker(w)) { return false; }
     return !ipi_controller || (route_workers(1u << slot, true) && ipi_targets(1u << slot));
+}
+
+bool smp_set_cpu_online(unsigned cpu, bool enable, bool *routed)
+{
+    *routed = false;
+    if (!cpu || cpu > worker_count || !ipi_controller || ipi_blocked || batch_mask || user_pending || hv_pending) {
+        return false;
+    }
+    unsigned slot = cpu - 1;
+    struct smp_worker *w = &smp_workers[slot];
+    bool changed = enable ? cpu_online(slot) : cpu_offline(slot);
+    *routed = online(w) && !w->retained && target_mask(acquire(&w->irq_state));
+    return changed && *routed == enable;
 }
 
 static unsigned cpu_cycles;

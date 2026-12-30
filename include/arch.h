@@ -130,7 +130,7 @@ struct arch_fault {
  *     irq_process_deadline irq_idle_wait irq_timer_delivered irq_timer_running irq_console_interrupts
  *     irq_read_counters irq_fatal_stop timer_ticks timer_frequency
  *   CPUs and IPIs (smp.h): smp_current_slot smp_count_workers smp_user_kick smp_user_cut
- *     smp_user_round smp_user_workers smp_park_io_worker smp_resume_io_worker
+ *     smp_user_round smp_user_workers smp_park_io_worker smp_resume_io_worker smp_set_cpu_online
  *   Console (console.h): uart_putc
  *   Self-test fixtures (task.h, irq.h): task_context_selftest irq_test_registers
  * arch-interface: end

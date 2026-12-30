@@ -197,8 +197,27 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 34 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 35 of 60. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **580 (2026-12-30), done on AArch64 QEMU.** The shell, desktop,
+  user-space init and headless server startup paths share automatic CPU
+  and interrupt bring-up. Startup jobs run after the workers are ready.
+  The serial monitor gives runnable supervised services a bounded worker
+  round and resumes polling the console afterward. The startup policy
+  honors `ouros.smp=off`. Pi builds require `ouros.smp=on` for automatic
+  bring-up pending physical qualification.
+  The local QEMU serial shortcut changes the CPU set between scheduler
+  rounds and requeues eligible work. Offlining refuses to strand a task
+  or drop an active deadline reservation. A single EL0 thread passed
+  100 live offline and online cycles while its shell stayed open. The
+  test also checked refusal with one allowed CPU, an init child on CPU 2,
+  and real TCP echo plus a supervised worker probe in the server profile.
+  The diagnostic hotplug and lifecycle suites each passed 100 cycles.
+  The startup regression passed with four CPUs, an opt-out and two CPUs,
+  with equal page counts after shell exit. The four-CPU scheduler checks
+  and one mixed SMP soak iteration passed. Pi 5 header and Zero 2 W
+  kernels built, and physical boot and hotplug are pending.
 
 - **587 (2026-12-30), partial.** Multicore socket calls passed local verification.
   Raw TCP connect, accept, status, read, write, shutdown and close, and UDP

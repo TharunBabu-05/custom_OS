@@ -58,8 +58,7 @@ def verify_startup(kernel, image, logs):
     qemu = ROOT / ".dist/qemu/qemu-system-aarch64.exe"
     memory = []
     with tempfile.TemporaryDirectory(dir=logs) as scratch:
-        # Two CPUs leave one worker, too few for multicore EL0: the shell must
-        # still start, on the boot CPU.
+        # With two CPUs the normal shell can use the sole routed worker.
         for mode, option, cpus in (("auto", "", 4), ("off", " ouros.smp=off", 4), ("pair", "", 2)):
             disk = Path(scratch) / f"startup-{mode}.img"
             shutil.copyfile(image, disk)
@@ -67,15 +66,13 @@ def verify_startup(kernel, image, logs):
                        append="ouros.startup=shell" + option, smp=cpus) as guest:
                 guest.wait("Boot menu", 60)
                 guest.send("1")
-                if mode == "auto":
+                if mode != "off":
                     guest.wait("Startup SMP: routed EL0 workers ready")
-                elif mode == "pair":
-                    guest.wait("Startup SMP: boot CPU shell")
                 guest.wait("OurOS EL0 shell")
                 guest.app("run /boot/HELLO.ELF", "Hello from an OurOS EL0 application.")
                 guest.send("exit")
-                if mode == "auto":
-                    guest.wait("Multicore EL0 workers=3")
+                if mode != "off":
+                    guest.wait(f"Multicore EL0 workers={cpus - 1}")
                 guest.wait("App resources restored")
                 memory.append(guest.wait(r"PLATFORM_MEMORY_V1 managed_bytes=0x[0-9a-f]+ allocated_bytes=0x[0-9a-f]+")[0])
                 guest.expect("fileinfo", "Open files: 0/16")

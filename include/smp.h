@@ -26,6 +26,8 @@ void smp_worker_exception(struct smp_worker *, struct exception_frame *);
 unsigned smp_current_slot(void);
 bool smp_command(const char *line, const void *dtb);
 bool smp_shutdown(void);
+/* Logical CPU numbers match scheduler lanes. Caller must quiesce EL0. */
+bool smp_set_cpu_online(unsigned cpu, bool enable, bool *routed);
 /* Enter PSCI CPU_SUSPEND standby (power state 0, context kept) with IRQs
  * masked; returns after a wakeup, or false if the firmware refused (task
  * 584). Only after cpu_idle_suspend_available(). */

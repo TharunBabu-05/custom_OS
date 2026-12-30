@@ -42,6 +42,22 @@ For manual boot, change the setting to `ouros.startup=monitor` or remove the
 startup token. Unknown or repeated startup settings also select the monitor.
 Pi firmware reads `cmdline.txt` by default. [Raspberry Pi firmware documentation](https://www.raspberrypi.com/documentation/computers/config_txt.html#cmdline)
 
+## Multicore startup on AArch64 QEMU
+
+The `shell`, `init` and `server` profiles start secondary CPUs and route their
+interrupts before launching EL0 applications. The shell profile also starts
+workers before running startup jobs or opening the desktop. The monitor boot
+keeps manual `smpstart` and `smpirq on` available. Use `ouros.smp=off` for a
+single-CPU startup. Pi builds require an explicit `ouros.smp=on` to start
+secondary CPUs from a startup profile.
+
+While a QEMU multicore serial session is active, press **Ctrl+^**, then **-**
+and the logical CPU number (`1`–`7`) to take a secondary CPU offline. Use
+**Ctrl+^**, then **+** and the number to bring it back. The kernel changes the
+CPU set between scheduler rounds and moves eligible tasks to the remaining
+CPUs. It refuses the request if a live task would lose its last allowed CPU
+or an active deadline reservation requires that CPU.
+
 The kernel reads the firmware command line from `/chosen/bootargs`. A missing
 or invalid data volume stops startup before the shell. The monitor diagnostics
 `storageinfo` and `datainfo` show which stage needs attention.

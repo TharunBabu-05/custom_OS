@@ -141,6 +141,13 @@ unsigned smp_park_io_worker(unsigned worker_mask, unsigned sequence)
     return 0;
 }
 bool smp_resume_io_worker(unsigned slot) { return slot == 0; }
+bool smp_set_cpu_online(unsigned cpu, bool enable, bool *routed)
+{
+    (void)cpu;
+    (void)enable;
+    *routed = false;
+    return false;
+}
 
 void uart_putc(char c) { (void)c; }
 void user_mmu_audit(uint64_t root_physical, uint64_t user_first, uint64_t user_end, struct user_mmu_audit *out)

@@ -703,21 +703,28 @@ void process_service_step(void)
     proc_refresh();
     unsigned next = proc_next_ready(proc_service_cursor, proc_total, proc_service_extent);
     if (!(flags & 0x80) && next != NO_TASK) {
+        unsigned mask, workers = smp_user_workers(&mask);
+        proc_cpu_online = 1u | (mask << 1);
         struct process *p = proc_task_at(next);
         unsigned foreground = proc_current;
         proc_current = next;
         proc_running = true;
         proc_service_cursor = (next - SERVICE_SLOT_BASE + 1) % proc_service_extent;
-        p->last_cpu = 0;
-        p->slice_left = p->quantum_ticks;
-        ++p->dispatches;
-        if (proc_deliver_signal(p, &p->context)) {
-            mmu_switch_context(process_ttbr0(p));
-            proc_fp_switch_to(p);
-            if (p->group) { proc_group_enter(p); }
-            arch_enter_user(&p->context, p->sp, p->thread_pointer, proc_kernel_stack(p));
-        } else if (proc_live(p)) {
-            proc_stop_process(p, FAULTED, 125, 0);
+        if (workers) {
+            proc_fp_release();
+            proc_run_remote(mask, workers, flags);
+        } else {
+            p->last_cpu = 0;
+            p->slice_left = p->quantum_ticks;
+            ++p->dispatches;
+            if (proc_deliver_signal(p, &p->context)) {
+                mmu_switch_context(process_ttbr0(p));
+                proc_fp_switch_to(p);
+                if (p->group) { proc_group_enter(p); }
+                arch_enter_user(&p->context, p->sp, p->thread_pointer, proc_kernel_stack(p));
+            } else if (proc_live(p)) {
+                proc_stop_process(p, FAULTED, 125, 0);
+            }
         }
         proc_current = foreground;
         proc_running = false;

@@ -1038,6 +1038,7 @@ void proc_job_signal(struct process *root, bool stop);
 void proc_pipeline_stop(bool stop);
 
 void proc_terminal_poll(void);
+bool proc_cpu_session_request(unsigned cpu, bool enable);
 
 int64_t proc_pty_read_key(struct process *p);
 

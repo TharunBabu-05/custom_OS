@@ -772,7 +772,8 @@ static uint64_t next_process_deadline(void)
 {
     /* Merge the queue heads with execution budgets and service restart times. */
     uint64_t hz = timer_frequency();
-    uint64_t deadline = proc_budget_seconds ? proc_started + hz * proc_budget_seconds : 0;
+    uint64_t deadline =
+        proc_total && !proc_service_slice && proc_budget_seconds ? proc_started + hz * proc_budget_seconds : 0;
     deadline = earlier_deadline(deadline, proc_timer_deadline_ticks(user_timers_next_deadline(), hz));
     const struct deadline_entry *foreground = deadline_first(&proc_foreground_waits),
                                 *service = deadline_first(&service_waits);
@@ -1891,13 +1892,57 @@ static void refresh_with_worker_park(unsigned worker_mask)
     proc_refresh();
 }
 
+static unsigned cpu_session_request;
+
+bool proc_cpu_session_request(unsigned cpu, bool enable)
+{
+#if defined(OUROS_PI5) || defined(OUROS_RPI_ZERO2W)
+    (void)cpu;
+    (void)enable;
+    return false;
+#else
+    if (!proc_runnable.online || !cpu || cpu >= RUN_QUEUE_CPUS || cpu_session_request) { return false; }
+    cpu_session_request = (cpu << 1) | enable;
+    return true;
+#endif
+}
+
+static void apply_cpu_session_request(void)
+{
+    unsigned request = cpu_session_request;
+    cpu_session_request = 0;
+    unsigned cpu = request >> 1, bit = 1u << cpu;
+    bool enable = request & 1;
+    if (!enable && (proc_runnable.online & bit)) {
+        unsigned remaining = proc_runnable.online & ~bit;
+        for (const struct process *p = proc_tasks; p; p = p->next) {
+            if (proc_live(p) && (!(process_affinity(p) & remaining) || (p->edf.period && p->edf.cpu == cpu))) {
+                console_write("\nCPU session offline refused: an active task requires that CPU.\n");
+                return;
+            }
+        }
+    }
+    bool routed;
+    bool changed = smp_set_cpu_online(cpu, enable, &routed);
+    proc_runnable.online = routed ? proc_runnable.online | bit : proc_runnable.online & ~bit;
+    proc_cpu_online = proc_runnable.online;
+    for (struct process *p = proc_tasks; p; p = p->next) {
+        if (proc_live(p) && (!p->ready_link.queued || p->ready_link.cpu == cpu)) { proc_refresh_ready(p); }
+    }
+    console_write("\nCPU session logical=");
+    console_u64(cpu);
+    console_write(changed ? (routed ? " state=online mask=" : " state=offline mask=") : " state=failed mask=");
+    console_hex(proc_cpu_online);
+    console_write("\n");
+}
+
 void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
 {
-    const unsigned online = (worker_mask << 1) | 1;
+    cpu_session_request = 0;
     /* Task 582: fair tasks are picked across CPUs by virtual runtime; a
      * lane keeps its own task when that is within one NORMAL slice. */
     proc_runnable = (struct run_queue){
-        .online = online,
+        .online = (worker_mask << 1) | 1,
         .wake_to_idle = true,
         .fair_global = true,
         .fair_locality = timer_frequency() * UOS_SCHED_NORMAL / 100};
@@ -1914,13 +1959,17 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
         uint64_t samples, total, peak;
     } delay[2] = {0};
     uint64_t worker_traps = 0, pipe_parks = 0, stream_parks = 0;
-    while (proc_foreground_live()) {
-        balloon_service();
-        platform_health_service(false);
-        network_worker_service();
-        page_reclaim_service();
-        refresh_with_worker_park(worker_mask);
-        if (!proc_foreground_live()) { break; }
+    while (proc_service_slice || proc_foreground_live()) {
+        if (!proc_service_slice) {
+            balloon_service();
+            platform_health_service(false);
+            network_worker_service();
+            page_reclaim_service();
+            refresh_with_worker_park(proc_runnable.online >> 1);
+            if (!proc_foreground_live()) { break; }
+            if (cpu_session_request) { apply_cpu_session_request(); }
+        }
+        unsigned online = proc_runnable.online;
         proc_service_file_hashes(flags);
         proc_publish_proc_inventory();
         namespace_publish_mounts();
@@ -1949,6 +1998,7 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
         /* A syscall in the previous broker pass could have mapped the file
          * after admission. Keep those mappings quiescent for the write. */
         if (next) { proc_runnable.online = kfile_v7_queued_write(storage_owner, next->handle) ? online & ~1u : 0; }
+        if (proc_service_slice) { proc_runnable.online &= ~1u; }
         unsigned lanes = run_queue_select(&proc_runnable, picks, &stolen);
         proc_runnable.online = online;
         struct utc_sample file_time;
@@ -2195,9 +2245,11 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
                 }
             }
             proc_remote_dispatch = false;
-        } else {
+        } else if (!proc_service_slice) {
             proc_idle_wait(flags);
         }
+        /* Return to the serial monitor after one service slice round. */
+        if (proc_service_slice) { break; }
     }
     for (unsigned cpu = 0; cpu < RUN_QUEUE_CPUS; ++cpu) {
         while (proc_runnable.cpu[cpu].head) {
@@ -2208,6 +2260,8 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
     }
     unsigned balances = proc_runnable.balanced, wake_idle = proc_runnable.wake_idle;
     proc_runnable = (struct run_queue){0};
+    cpu_session_request = 0;
+    if (proc_service_slice) { return; }
     proc_clear_proc_inventory();
     console_write("Multicore EL0 workers=");
     console_u64(workers);
@@ -2245,7 +2299,7 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
     console_u64(worker_deadline_preemptions);
     console_write("\n");
     console_write("Run queues lanes=");
-    console_hex(online);
+    console_hex(proc_cpu_online);
     console_write(" steals=");
     console_u64(steals);
     console_write(" migrations=");

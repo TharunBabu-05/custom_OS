@@ -545,20 +545,40 @@ static void vt_select(unsigned vt)
 
 static int vt_key(void)
 {
+    static int cpu_action;
     int ch = console_getc();
-    if (proc_virtual_count <= 1) { return ch; }
-    if (ch >= CONSOLE_KEY_VT1 && ch <= CONSOLE_KEY_VT4) {
+#if defined(OUROS_PI5) || defined(OUROS_RPI_ZERO2W)
+    bool multicore = false;
+#else
+    bool multicore = proc_runnable.online != 0 && !proc_desktop_session;
+#endif
+    if (proc_virtual_count <= 1 && !multicore) { return ch; }
+    if (proc_virtual_count > 1 && ch >= CONSOLE_KEY_VT1 && ch <= CONSOLE_KEY_VT4) {
         vt_select((unsigned)(ch - CONSOLE_KEY_VT1));
         return CONSOLE_NO_INPUT;
     }
     if (proc_vt_prefix && ch != CONSOLE_NO_INPUT) {
         proc_vt_prefix = false;
-        if (ch >= '1' && ch <= '4') {
+        if (cpu_action && ch >= '1' && ch <= '7') {
+            if (!proc_cpu_session_request((unsigned)(ch - '0'), cpu_action == '+')) {
+                console_write("\nCPU session request unavailable.\n");
+            }
+            cpu_action = 0;
+            return CONSOLE_NO_INPUT;
+        }
+        if (!cpu_action && multicore && (ch == '+' || ch == '-')) {
+            cpu_action = ch;
+            proc_vt_prefix = true;
+            return CONSOLE_NO_INPUT;
+        }
+        cpu_action = 0;
+        if (proc_virtual_count > 1 && ch >= '1' && ch <= '4') {
             vt_select((unsigned)(ch - '1'));
             return CONSOLE_NO_INPUT;
         }
     }
     if (ch == 30) {
+        cpu_action = 0;
         proc_vt_prefix = true;
         return CONSOLE_NO_INPUT;
     }
