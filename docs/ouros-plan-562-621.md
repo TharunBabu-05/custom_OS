@@ -200,6 +200,17 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 35 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **581 (2026-12-30), partial.** A single eligible fair task on the boot
+  CPU uses an absolute deadline instead of the periodic timer. The
+  scheduler accounts elapsed counter ticks and merges execution deadlines
+  with a one-second checkpoint. An interrupt-driven UART wakes a running
+  task or an idle shell. QEMU with one and four CPUs measured five to seven
+  boot timer interrupts over a five-second spin and verified that charged
+  CPU time matched elapsed time within 100 ms. The single-CPU baseline
+  took 522 interrupts including command overhead. The kernel scheduling
+  CI group runs both configurations. Network workers still need periodic
+  protocol polling, and Pi validation remains open.
+
 - **580 (2026-12-30), done on AArch64 QEMU.** The shell, desktop,
   user-space init and headless server startup paths share automatic CPU
   and interrupt bring-up. Startup jobs run after the workers are ready.

@@ -100,6 +100,8 @@ void fp_access(bool el0) { (void)el0; }
 uint64_t irq_save(void) { return 0; }
 void irq_restore(uint64_t saved) { (void)saved; }
 void irq_process_deadline(uint64_t deadline) { (void)deadline; }
+void irq_process_tickless(uint64_t deadline) { (void)deadline; }
+uint64_t irq_timer_interrupts(void) { return 0; }
 void irq_idle_wait(uint64_t saved, uint64_t deadline, bool poll)
 {
     (void)saved;

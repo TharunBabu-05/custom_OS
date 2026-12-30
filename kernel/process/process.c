@@ -1390,7 +1390,8 @@ bool process_exception(struct exception_frame *f, unsigned events, bool irq_ok)
                 if (!(events & ~(unsigned)IRQ_ROUND_RETURN)) { return true; }
             }
             smp_user_kick();
-            if (!(events & IRQ_PROCESS_DEADLINE) && timer_ticks() - proc_boot_slice->begin < proc_boot_slice->quantum) {
+            if (!(events & (IRQ_PROCESS_DEADLINE | IRQ_USER_WAKE)) &&
+                timer_ticks() - proc_boot_slice->begin < proc_boot_slice->quantum) {
                 return true;
             }
             proc_boot_slice->deadline_hit = (events & IRQ_PROCESS_DEADLINE) &&
@@ -1405,6 +1406,7 @@ bool process_exception(struct exception_frame *f, unsigned events, bool irq_ok)
         return true;
     }
     struct process *incoming = proc_task_at(proc_current);
+    proc_account_tickless(incoming);
     if (incoming->debug_step) { incoming->debug_pending = !arch_frame_stepping(f); }
     arch_debug_program(false, 0);
     /* All lower-EL kernel work uses the verified identity root. This also

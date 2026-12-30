@@ -834,6 +834,8 @@ int proc_run(
             console_write("\n");
         }
         proc_started = timer_ticks();
+        uint64_t timer_start = irq_timer_interrupts(), user_start = 0;
+        for (unsigned cpu = 0; cpu < RUN_QUEUE_CPUS; ++cpu) { user_start += proc_cpu_user_time[cpu]; }
         proc_running = true;
         proc_network_checkpoint = false;
         mmu_publish_user_code();
@@ -887,6 +889,16 @@ int proc_run(
             }
         proc_fp_release();
         proc_running = false;
+        uint64_t elapsed = timer_ticks() - proc_started, interrupts = irq_timer_interrupts() - timer_start;
+        uint64_t user = 0;
+        for (unsigned cpu = 0; cpu < RUN_QUEUE_CPUS; ++cpu) { user += proc_cpu_user_time[cpu]; }
+        console_write("EL0 timing: elapsed_ms=");
+        console_u64(proc_ticks_ms(elapsed, timer_frequency()));
+        console_write(" user_ms=");
+        console_u64(proc_ticks_ms(user - user_start, timer_frequency()));
+        console_write(" boot_timer_interrupts=");
+        console_u64(interrupts);
+        console_write("\n");
     }
     proc_zero(proc_vt_inputs, sizeof(proc_vt_inputs));
     bool success = loaded;

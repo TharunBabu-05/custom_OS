@@ -7,7 +7,7 @@ void irq_setup(const char *board, uintptr_t dtb);
 bool irq_command(const char *line);
 /* IRQ_ROUND_RETURN: a worker ended its user slice early and the round
  * should be cut (task 582). */
-enum { IRQ_PERIODIC_TICK = 1, IRQ_PROCESS_DEADLINE = 2, IRQ_ROUND_RETURN = 4 };
+enum { IRQ_PERIODIC_TICK = 1, IRQ_PROCESS_DEADLINE = 2, IRQ_ROUND_RETURN = 4, IRQ_USER_WAKE = 8 };
 bool irq_dispatch(unsigned *timer_events);
 /* Foreground only, with no kernel lock or masked interrupt held. */
 void irq_run_deferred(void);
@@ -24,8 +24,11 @@ bool irq_ensure_periodic(void);
 void irq_idle_wait(uint64_t saved, uint64_t deadline, bool poll);
 /* Boot CPU only, with IRQs masked. Zero cancels the EL0 compare. */
 void irq_process_deadline(uint64_t deadline);
+/* Arm a nonzero EL0 deadline in place of the periodic tick. */
+void irq_process_tickless(uint64_t deadline);
 /* Delivered IRQs since timerstart; snapshot with CPU IRQs briefly masked. */
 uint64_t irq_timer_delivered(void);
+uint64_t irq_timer_interrupts(void);
 struct irq_counters {
     uint64_t delivered, skipped, unexpected;
     bool timer_running;

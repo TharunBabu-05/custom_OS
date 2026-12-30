@@ -24,6 +24,7 @@ static uint64_t idle_compare, process_compare;
 /* Tickless idle (task 543): every timer interrupt, and the idle waits that
  * suppressed the periodic tick for lack of anything to poll. */
 static uint64_t timer_irqs, tickless_idles;
+static bool process_tickless;
 static struct {
     uint64_t arms, expiries, cancels, max_delay;
 } idle_stats;
@@ -159,6 +160,12 @@ uint64_t irq_timer_delivered(void)
     irq_restore(f);
     return value;
 }
+uint64_t irq_timer_interrupts(void)
+{
+    uint64_t flags = irq_save(), value = timer_irqs;
+    irq_restore(flags);
+    return value;
+}
 struct irq_counters irq_read_counters(void)
 {
     uint64_t saved = irq_save();
@@ -261,6 +268,7 @@ static bool start(void)
         return false;
     }
     idle_compare = process_compare = 0;
+    process_tickless = false;
     idle_stats.arms = idle_stats.expiries = idle_stats.cancels = idle_stats.max_delay = 0;
     process_stats.arms = process_stats.expiries = process_stats.before_tick = process_stats.max_delay = 0;
     timer_local_control(0);
@@ -467,17 +475,22 @@ void irq_idle_wait(uint64_t saved, uint64_t deadline, bool poll)
 static uint64_t next_compare(void)
 {
     if (idle_compare) { return idle_compare; }
+    if (process_tickless && process_compare) { return process_compare; }
     return process_compare && process_compare < tick.deadline ? process_compare : tick.deadline;
 }
-void irq_process_deadline(uint64_t deadline)
+static void set_process_compare(uint64_t deadline, bool tickless)
 {
-    if (!running || deadline == process_compare) { return; }
+    if (!running || (deadline == process_compare && tickless == process_tickless)) { return; }
     uint64_t previous = next_compare();
+    if (process_tickless && !tickless) { (void)tick_suppress(&tick, timer_ticks()); }
     process_compare = deadline;
+    process_tickless = tickless;
     uint64_t next = next_compare();
     if (next != previous) { timer_local_deadline(next); }
     if (deadline) { ++process_stats.arms; }
 }
+void irq_process_deadline(uint64_t deadline) { set_process_compare(deadline, false); }
+void irq_process_tickless(uint64_t deadline) { set_process_compare(deadline, deadline != 0); }
 static bool timer_interrupt(unsigned *events)
 {
     /* Deassert the PPI before EOI, then program the next comparator. */
@@ -507,8 +520,8 @@ static bool timer_interrupt(unsigned *events)
             process_compare = 0;
             if (events) { *events |= IRQ_PROCESS_DEADLINE; }
         }
-        result = tick_advance(&tick, now);
-        if (result == TICK_OK && events) { *events |= IRQ_PERIODIC_TICK; }
+        result = process_tickless ? tick_suppress(&tick, now) : tick_advance(&tick, now);
+        if (!process_tickless && result == TICK_OK && events) { *events |= IRQ_PERIODIC_TICK; }
         if (result == TICK_EARLY && expired) { result = TICK_OK; }
     }
     if (result != TICK_OK && result != TICK_EARLY) { return false; }
@@ -574,6 +587,7 @@ bool irq_dispatch(unsigned *timer_events)
             good = timer_interrupt(timer_events);
         } else if (serial_active && serial_worker < 0 && id == serial_route.intid) {
             uart_rx_interrupt(false);
+            if (process_tickless && timer_events) { *timer_events |= IRQ_USER_WAKE; }
             good = true;
         } else if (id == GIC_WORK_SGI && sgi_ticket) { /* a worker returned early (task 582) */
             if (timer_events) { *timer_events |= IRQ_ROUND_RETURN; }

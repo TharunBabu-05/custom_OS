@@ -397,6 +397,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-tickless-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-tickless-qemu.py $image --smp 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-balance-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Weighted shares, busy time and wake-ups on four CPUs (task 582).

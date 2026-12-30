@@ -836,7 +836,11 @@ void proc_idle_wait(uint64_t flags)
     }
     ++proc_idles;
     proc_thp_collapse_step();
-    irq_idle_wait(flags, next_process_deadline(), proc_interactive || network_worker_active() || balloon_poll_needed());
+    bool console_poll = proc_interactive;
+#ifdef OUROS_TICKLESS
+    console_poll &= !irq_console_interrupts();
+#endif
+    irq_idle_wait(flags, next_process_deadline(), console_poll || network_worker_active() || balloon_poll_needed());
 }
 
 /* The monitor polls console input unless UART receive interrupts are on, so
@@ -1005,9 +1009,53 @@ kernel:
 
 bool proc_schedule(struct exception_frame *frame, bool timer) { return proc_reschedule(frame, timer, false); }
 
-void proc_group_enter(const struct process *p)
+static uint64_t user_slice_entered;
+
+static bool tickless_eligible(struct process *p)
+{
+#ifdef OUROS_TICKLESS
+    return irq_console_interrupts() && !proc_desktop_session && !proc_service_slice && !p->profile && !p->debug_child &&
+        !p->group && !p->edf.period && !proc_effective_rt(p) && !proc_address_space(p)->limits[UOS_RLIMIT_CPU] &&
+        !network_worker_active() && !balloon_poll_needed() && !proc_hashes_pending && !proc_compute_pending();
+#else
+    (void)p;
+    return false;
+#endif
+}
+
+static bool only_runnable(const struct process *p)
+{
+    for (const struct process *peer = proc_tasks; peer; peer = peer->next) {
+        if (peer != p && proc_live(peer) && !peer->suspended_at && peer->status == READY) { return false; }
+    }
+    return true;
+}
+
+static void charge_user_time(struct process *p, uint64_t elapsed, uint64_t hz)
+{
+    proc_fair_charge(p, elapsed);
+    proc_cpu_user_time[p->last_cpu] += elapsed;
+    uint64_t ticks = elapsed * 100 + p->user_tick_remainder;
+    p->user_ticks += ticks / hz;
+    p->user_tick_remainder = ticks % hz;
+}
+
+void proc_account_tickless(struct process *p)
+{
+    if (!user_slice_entered) { return; }
+    charge_user_time(p, timer_ticks() - user_slice_entered, timer_frequency());
+    user_slice_entered = 0;
+    irq_process_deadline(0);
+}
+
+void proc_group_enter(struct process *p)
 {
     uint64_t deadline = next_process_deadline();
+    if (tickless_eligible(p) && only_runnable(p)) {
+        user_slice_entered = timer_ticks();
+        irq_process_tickless(earlier_deadline(deadline, user_slice_entered + timer_frequency()));
+        return;
+    }
     proc_group_entered = p->group ? timer_ticks() : 0;
     if (proc_group_entered) {
         deadline = earlier_deadline(deadline, proc_group_entered + proc_group_remaining(p->group, proc_group_entered));
@@ -1844,7 +1892,11 @@ static void run_boot_slice(void *context)
     mmu_switch_context(slice->ttbr0);
     slice->begin = timer_ticks();
     if (flight_active()) { flight_record(FLIGHT_SWITCH, slice->begin, 0, slice->pid, 0); }
-    irq_process_deadline(slice->precise ? smp_slice_deadline(slice, slice->begin) : slice->deadline);
+    if (slice->tickless) {
+        irq_process_tickless(smp_slice_deadline(slice, slice->begin));
+    } else {
+        irq_process_deadline(slice->precise ? smp_slice_deadline(slice, slice->begin) : slice->deadline);
+    }
     process_slice_fp_enter(slice);
     arch_enter_user(slice->frame, slice->stack, slice->thread_pointer, slice->kernel_stack);
     process_slice_fp_exit(slice);
@@ -2018,6 +2070,8 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
             unsigned ticks =
                 proc_effective_rt(p) || p->boost > p->quantum_ticks ? proc_effective_quantum(p) : UOS_SCHED_NORMAL;
             uint64_t quantum = p->edf.period ? p->edf.remaining : (hz * ticks + 99) / 100;
+            bool tickless = !cpu && lanes == 1 && !proc_runnable.ready && !next && tickless_eligible(p);
+            if (tickless) { quantum = hz; }
             if (p->group) {
                 uint64_t available = proc_group_remaining(p->group, now);
                 if (available < quantum) { quantum = available; }
@@ -2089,6 +2143,7 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
                 .descriptor_process = space,
                 .filesystem_busy = storage_caller != 0,
                 .raw_sockets = !p->thread_stack && !proc_thread_count(p)};
+            slices[count].tickless = tickless;
             slots[count++] = slot;
         }
         for (unsigned i = 0; i < count; ++i) {
@@ -2144,8 +2199,7 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
                 for (struct resource_group *g = p->group; g; g = g->parent) { g->reserved -= reserved[i]; }
                 proc_group_account(p->group, slices[i].begin, slices[i].end);
                 edf_charge(&p->edf, elapsed);
-                proc_fair_charge(p, elapsed);
-                proc_cpu_user_time[p->last_cpu] += elapsed;
+                charge_user_time(p, elapsed, hz);
                 cpu_busy[p->last_cpu] = elapsed;
                 p->calls += slices[i].scalar_calls;
                 proc_pipe_read += slices[i].pipe_bytes_read;
@@ -2162,9 +2216,6 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
                     worker_pipe_written += slices[i].pipe_bytes_written;
                     worker_deadline_preemptions += slices[i].deadline_hit;
                 }
-                uint64_t ticks = elapsed * 100 + p->user_tick_remainder;
-                p->user_ticks += ticks / hz;
-                p->user_tick_remainder = ticks % hz;
                 unsigned concurrent = 0;
                 for (unsigned j = 0; j < count; ++j) {
                     if (slices[j].begin <= slices[i].begin && slices[j].end > slices[i].begin &&

@@ -1162,7 +1162,8 @@ bool proc_reschedule(struct exception_frame *frame, bool timer, bool deadline);
 
 bool proc_schedule(struct exception_frame *frame, bool timer);
 
-void proc_group_enter(const struct process *p);
+void proc_group_enter(struct process *p);
+void proc_account_tickless(struct process *p);
 
 int64_t proc_string_out(struct process *p, uint64_t address, uint64_t capacity, const char *text);
 
