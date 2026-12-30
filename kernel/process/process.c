@@ -568,6 +568,7 @@ static unsigned public_state(const struct process *p)
         case SLEEPING:
         case HASH_WAIT:
         case WRITEBACK_WAIT:
+        case STORAGE_WRITE_WAIT:
         case COMPUTE_WAIT: return UOS_PROCESS_SLEEPING;
         case INPUT_WAIT: return UOS_PROCESS_INPUT;
         case CHILD_WAIT: return UOS_PROCESS_WAIT_CHILD;

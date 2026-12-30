@@ -72,7 +72,7 @@ struct smp_user_slice {
     bool io_wait_read, io_wait_stream;
     uint64_t local_calls, local_brokered;
     uint64_t pipe_bytes_read, pipe_bytes_written;
-    bool irq_ok, deadline_hit, precise, isolated, budgeted, debug_child;
+    bool irq_ok, deadline_hit, precise, isolated, budgeted, debug_child, filesystem_busy;
 };
 static inline uint64_t smp_slice_deadline(const struct smp_user_slice *slice, uint64_t begin)
 {
@@ -84,8 +84,10 @@ static inline uint64_t smp_slice_deadline(const struct smp_user_slice *slice, ui
 unsigned smp_user_workers(unsigned *mask);
 unsigned smp_park_io_worker(unsigned worker_mask, unsigned sequence);
 bool smp_resume_io_worker(unsigned slot);
+/* A boot callback with no boot slice runs storage work alongside worker EL0. */
 void smp_user_round(
-    struct smp_user_slice *, unsigned worker_mask, uint64_t kernel_root, void (*run_boot)(void *), void *context);
+    struct smp_user_slice *, unsigned worker_mask, uint64_t kernel_root, const struct smp_user_slice *boot_slice,
+    void (*run_boot)(void *), void *context);
 void smp_user_kick(void);
 /* Task 582: a round is a barrier, so a lane that hands a call to the broker
  * early would wait for the longest slice. The boot CPU cuts the round at

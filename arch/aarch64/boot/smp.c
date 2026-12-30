@@ -98,6 +98,8 @@ static uint64_t ipi_sequence;
 static bool ipi_blocked;
 static uint64_t user_sequence;
 static unsigned user_pending;
+static bool user_storage_round;
+static uint64_t storage_round_completions;
 static uint64_t user_request, user_retry, user_timer_grace, user_cut;
 static struct {
     struct smp_user_slice *slice;
@@ -1180,7 +1182,8 @@ void smp_user_kick(void)
 }
 
 void smp_user_round(
-    struct smp_user_slice *slices, unsigned worker_mask, uint64_t kernel_root, void (*run_boot)(void *), void *context)
+    struct smp_user_slice *slices, unsigned worker_mask, uint64_t kernel_root, const struct smp_user_slice *boot_slice,
+    void (*run_boot)(void *), void *context)
 {
     unsigned index = 0, pending = 0;
     uint64_t request = USER_BIT | (++user_sequence & (HV_BIT - 1));
@@ -1205,11 +1208,11 @@ void smp_user_round(
     user_retry = start;
     wake_workers();
     if (run_boot) {
+        user_storage_round = boot_slice == NULL && pending;
         run_boot(context);
+        user_storage_round = false;
         /* The boot lane's own task handed a call to the broker. */
-        if (pending && ended_early((const struct smp_user_slice *)context)) {
-            smp_user_cut(timer_ticks() + hz / SMP_CUT_DIVISOR);
-        }
+        if (pending && boot_slice && ended_early(boot_slice)) { smp_user_cut(timer_ticks() + hz / SMP_CUT_DIVISOR); }
     }
     bool cancelling = false;
     while (pending) {
@@ -1324,6 +1327,12 @@ bool smp_io_complete(enum smp_io_kind kind, smp_hv_fn complete, void *context)
 {
     unsigned mask;
     if ((unsigned)kind >= SMP_IO_KINDS || !complete || smp_current_worker()) { return false; }
+    if (kind == SMP_IO_BLOCK && user_storage_round) {
+        /* Leave worker EL0 slices alone during the boot-lane write. The
+         * caller validates this completion on the boot CPU. */
+        ++storage_round_completions;
+        return false;
+    }
     if (!smp_user_workers(&mask)) {
         ++io_fallback[kind];
         return false;
@@ -1362,6 +1371,9 @@ static void io_completion_info(void)
         console_u64(io_fallback[kind]);
         console_write("\n");
     }
+    console_write("VirtIO block completions during storage rounds=");
+    console_u64(storage_round_completions);
+    console_write("\n");
     console_write("VirtIO worker peak ticks=");
     console_u64(io_batch_peak);
     console_write(" counter_hz=");

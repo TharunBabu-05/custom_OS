@@ -617,9 +617,14 @@ int64_t syscall_file(struct process *p, struct exception_frame *f)
             void *payload = c <= sizeof(buffer) ? buffer : kvmalloc((size_t)c);
             if (!payload) { return UOS_ENOMEM; }
             proc_user_copy(p, b, payload, (size_t)c, false);
-            r = positioned ? kfile_pwrite(p->owner, a, payload, (size_t)c, ARCH_SYSCALL_ARG(f, 3), &count)
-                           : kfile_write(p->owner, a, payload, (size_t)c, &count);
+            uint64_t offset = ARCH_SYSCALL_ARG(f, 3);
+            bool queued = proc_queue_storage_write(
+                p->owner, a, payload, (size_t)c, offset, positioned ? STORAGE_WRITE_POSITIONED : STORAGE_WRITE_RAW);
+            r = queued       ? FS_OK
+                : positioned ? kfile_pwrite(p->owner, a, payload, (size_t)c, offset, &count)
+                             : kfile_write(p->owner, a, payload, (size_t)c, &count);
             if (payload != buffer) { (void)kfree(payload); }
+            if (queued) { return 0; }
             return r == FS_OK ? (int64_t)count : proc_file_error(r, positioned);
         }
         case UOS_SYS_FTRUNCATE: r = kfile_truncate(p->owner, a, b); return r == FS_OK ? 0 : proc_file_error(r, true);

@@ -4,6 +4,22 @@
 /* Services also run from the monitor and keep their waits across sessions. */
 struct deadline_queue proc_foreground_waits, service_waits;
 
+enum { STORAGE_WRITE_LIMIT = 16 };
+static const uint64_t storage_owner = UINT64_MAX - 10;
+struct storage_write {
+    struct storage_write *next;
+    uint64_t caller, handle, offset;
+    size_t size, written;
+    uint64_t begin, end;
+    enum fs_result result;
+    enum proc_storage_write_kind kind;
+    unsigned uid, gid, mask, groups[UOS_GROUPS_MAX], group_count;
+    unsigned char data[];
+};
+static struct storage_write *storage_writes;
+static unsigned storage_depth;
+static uint64_t storage_submitted, storage_completed, storage_cancelled, storage_overlap, storage_max_dispatch_us;
+
 void process_wait_info(void)
 {
     console_write("Timed waits: foreground=");
@@ -11,9 +27,131 @@ void process_wait_info(void)
     console_write(" services=");
     console_u64(service_waits.count);
     console_write("\n");
+    console_write("Storage writes queued=");
+    console_u64(storage_submitted);
+    console_write(" completed=");
+    console_u64(storage_completed);
+    console_write(" cancelled=");
+    console_u64(storage_cancelled);
+    console_write(" overlap=");
+    console_u64(storage_overlap);
+    console_write(" pending=");
+    console_u64(storage_depth);
+    console_write(" max_dispatch_us=");
+    console_u64(storage_max_dispatch_us);
+    console_write("\n");
 }
 
 struct run_queue proc_runnable;
+
+bool proc_queue_storage_write(
+    uint64_t owner, uint64_t handle, const void *data, size_t bytes, uint64_t offset, enum proc_storage_write_kind kind)
+{
+    if (!proc_remote_dispatch || !bytes || storage_depth == STORAGE_WRITE_LIMIT ||
+        !kfile_v7_queued_write(owner, handle)) {
+        return false;
+    }
+    struct process *caller = proc_task_at(proc_current);
+    if (caller->slot >= SERVICE_SLOT_BASE) { return false; }
+    uint64_t started = timer_ticks();
+    struct storage_write *job = kmalloc(sizeof(*job) + bytes);
+    if (!job) { return false; }
+    uint64_t pin;
+    if (kfile_dup_to(owner, handle, storage_owner, KFILE_WRITE, 0, &pin) != FS_OK) {
+        (void)kfree(job);
+        return false;
+    }
+    const struct process *space = proc_address_space(caller);
+    *job = (struct storage_write){
+        .caller = caller->owner,
+        .handle = pin,
+        .size = bytes,
+        .offset = offset,
+        .kind = kind,
+        .uid = space->uid,
+        .gid = space->gid,
+        .mask = space->file_mask,
+        .group_count = space->cred.group_count};
+    proc_copy(job->groups, space->cred.groups, sizeof(job->groups));
+    proc_copy(job->data, data, bytes);
+    struct storage_write **tail = &storage_writes;
+    while (*tail) { tail = &(*tail)->next; }
+    *tail = job;
+    ++storage_depth;
+    ++storage_submitted;
+    proc_set_status(caller, STORAGE_WRITE_WAIT);
+    uint64_t spent = proc_ticks_us(timer_ticks() - started, timer_frequency());
+    if (spent > storage_max_dispatch_us) { storage_max_dispatch_us = spent; }
+    return true;
+}
+
+static void drop_storage_write(struct storage_write **link)
+{
+    struct storage_write *job = *link;
+    *link = job->next;
+    --storage_depth;
+    if (kfile_close(storage_owner, job->handle) != FS_OK) { proc_child_cleanup_failed = true; }
+    proc_zero(job->data, job->size);
+    (void)kfree(job);
+}
+
+static struct storage_write **storage_write_for(uint64_t owner)
+{
+    struct storage_write **link = &storage_writes;
+    while (*link && (*link)->caller != owner) { link = &(*link)->next; }
+    return link;
+}
+
+static struct storage_write **next_storage_write(void)
+{
+    struct storage_write **link = &storage_writes;
+    while (*link && proc_task((*link)->caller, true)->suspended_at) { link = &(*link)->next; }
+    return link;
+}
+
+/* The boot lane keeps exclusive filesystem ownership for the full v7
+ * transaction. Workers run user code and their non-filesystem fast paths. */
+static void run_storage_write(void *context)
+{
+    struct storage_write *job = context;
+    vfs_identity(job->uid, job->gid);
+    vfs_identity_groups(job->groups, job->group_count);
+    proc_file_defaults(job->mask);
+    job->begin = timer_ticks();
+    job->result = job->kind == STORAGE_WRITE_POSITIONED
+        ? kfile_pwrite(storage_owner, job->handle, job->data, job->size, job->offset, &job->written)
+        : kfile_write(storage_owner, job->handle, job->data, job->size, &job->written);
+    job->end = timer_ticks();
+    proc_file_defaults(0);
+    vfs_identity(0, 0);
+    vfs_identity_groups(NULL, 0);
+}
+
+static void complete_storage_write(struct storage_write **link)
+{
+    struct storage_write *job = *link;
+    struct process *p = proc_task(job->caller, true);
+    int64_t result = (int64_t)job->written;
+    bool descriptor = job->kind == STORAGE_WRITE_NUMBERED || job->kind == STORAGE_WRITE_STDOUT;
+    if (job->result != FS_OK || (descriptor && job->written != job->size)) {
+        switch (job->kind) {
+            case STORAGE_WRITE_STDOUT:
+                proc_address_space(p)->io_failed = true;
+                result = UOS_ERROR;
+                break;
+            case STORAGE_WRITE_NUMBERED: result = proc_numbered_error(job->result); break;
+            default: result = proc_file_error(job->result, job->kind == STORAGE_WRITE_POSITIONED); break;
+        }
+    }
+    p->system_ticks += job->end - job->begin;
+    if (result == UOS_EACCES && !descriptor && job->uid) {
+        unsigned call = job->kind == STORAGE_WRITE_POSITIONED ? UOS_SYS_PWRITE : UOS_SYS_WRITE_FILE;
+        audit_record(UOS_AUDIT_CAPABILITY, process_pid(proc_address_space(p)), job->uid, call);
+    }
+    ++storage_completed;
+    drop_storage_write(link);
+    proc_wait_complete(p, result);
+}
 
 enum { WRITEBACK_LIMIT = 16 };
 static struct uos_cgroup_writeback_info ungrouped_writeback;
@@ -272,6 +410,13 @@ void proc_set_status(struct process *p, enum status status)
     if (p->status == HASH_WAIT && status != HASH_WAIT) { proc_clear_file_hash(p); }
     if (p->status == FILE_LOCK_WAIT && status != FILE_LOCK_WAIT) { kfile_lock_cancel(proc_numbered_owner(p->owner)); }
     if (p->status == WRITEBACK_WAIT && status != WRITEBACK_WAIT && p->writeback_ticket) { drop_writeback(p, true); }
+    if (p->status == STORAGE_WRITE_WAIT && status != STORAGE_WRITE_WAIT) {
+        struct storage_write **link = storage_write_for(p->owner);
+        if (*link) {
+            ++storage_cancelled;
+            drop_storage_write(link);
+        }
+    }
     bool withdrew = false;
     if (p->status == WORD_WAIT && status != WORD_WAIT) {
         withdrew = p->pi_wait != NULL;
@@ -1450,9 +1595,9 @@ static bool slice_syscall(struct smp_user_slice *slice, struct exception_frame *
             if (slice->io_wait_bytes) { return false; }
             if (!local) { local = slice_socket_syscall(slice, f); }
             if (slice->io_wait_bytes) { return false; }
-            if (!local) { local = slice_namespace_syscall(slice, f); }
-            if (!local) { local = slice_descriptor_syscall(slice, f); }
-            if (!local) { local = slice_file_syscall(slice, f); }
+            if (!local && !slice->filesystem_busy) { local = slice_namespace_syscall(slice, f); }
+            if (!local && !slice->filesystem_busy) { local = slice_descriptor_syscall(slice, f); }
+            if (!local && !slice->filesystem_busy) { local = slice_file_syscall(slice, f); }
         }
         if (!local) { return false; }
         slice->local_mask |= local;
@@ -1652,7 +1797,13 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
         uint64_t reserved[RUN_QUEUE_CPUS] = {0};
         unsigned picks[RUN_QUEUE_CPUS], slots[RUN_QUEUE_CPUS], count = 0, stolen, pinned_count = 0;
         uint16_t pinned[RUN_QUEUE_CPUS];
+        const struct storage_write *next = *next_storage_write();
+        uint64_t storage_caller = next ? next->caller : 0;
+        /* A syscall in the previous broker pass could have mapped the file
+         * after admission. Keep those mappings quiescent for the write. */
+        if (next) { proc_runnable.online = kfile_v7_queued_write(storage_owner, next->handle) ? online & ~1u : 0; }
         unsigned lanes = run_queue_select(&proc_runnable, picks, &stolen);
+        proc_runnable.online = online;
         struct utc_sample file_time;
         uint64_t file_timestamp = lanes && system_utc(&file_time) == UTC_OK ? file_time.seconds : 0;
         steals += stolen;
@@ -1738,7 +1889,8 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
                 .memory = &memory[count],
                 .pressure = &pressure[count],
                 .process = p->thread_stack ? NULL : p,
-                .descriptor_process = space};
+                .descriptor_process = space,
+                .filesystem_busy = storage_caller != 0};
             slots[count++] = slot;
         }
         for (unsigned i = 0; i < count; ++i) {
@@ -1747,7 +1899,11 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
         /* Unpin only what this round pinned: the array has ASID_LIMIT + 1
          * entries and rounds come thousands of times a second (task 582). */
         for (unsigned i = 0; i < pinned_count; ++i) { proc_asid_pinned[pinned[i]] = false; }
-        if (count) {
+        /* Signal delivery while preparing the user slices can cancel a
+         * writer. Pick the surviving job after that work has finished. */
+        struct storage_write **storage = next_storage_write();
+        struct storage_write *job = *storage && (*storage)->caller == storage_caller ? *storage : NULL;
+        if (count || job) {
             if (boot_count) {
                 proc_current = slots[0];
             } else {
@@ -1756,8 +1912,21 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
             uint64_t round_start = timer_ticks();
             irq_restore(flags);
             smp_user_round(
-                slices + boot_count, lanes >> 1, proc_kernel_root, boot_count ? run_boot_slice : NULL, slices);
+                slices + boot_count, lanes >> 1, proc_kernel_root, boot_count ? slices : NULL,
+                job ? run_storage_write
+                    : boot_count ? run_boot_slice
+                                 : NULL,
+                job ? (void *)job : slices);
             (void)irq_save();
+            if (job) {
+                for (unsigned i = 0; i < count; ++i) {
+                    if (slices[i].begin < job->end && slices[i].end > job->begin) {
+                        ++storage_overlap;
+                        break;
+                    }
+                }
+                complete_storage_write(storage);
+            }
             /* The round boundary is the grace period for descriptors that
              * worker CPUs closed: release them before any brokered call. */
             for (unsigned i = 0; i < count; ++i) {

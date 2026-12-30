@@ -990,7 +990,13 @@ stream_fd_transfer(struct process *p, struct numbered_fd fd, uint64_t address, s
     uint64_t owner, token = proc_descriptor_file(space, fd, &owner);
     if (token) {
         if (!reading && !(space->permissions & UOS_ALLOW_FILE_WRITE)) { return UOS_EACCES; }
-        if (!reading) { proc_user_copy(p, address, buffer, (size_t)bytes, false); }
+        if (!reading) {
+            proc_user_copy(p, address, buffer, (size_t)bytes, false);
+            if (proc_queue_storage_write(
+                    owner, token, buffer, bytes, 0, legacy ? STORAGE_WRITE_STDOUT : STORAGE_WRITE_NUMBERED)) {
+                return 0;
+            }
+        }
         size_t count;
         enum fs_result r = reading ? kfile_read(owner, token, buffer, (size_t)bytes, &count)
                                    : kfile_write(owner, token, buffer, (size_t)bytes, &count);

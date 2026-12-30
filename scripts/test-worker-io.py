@@ -71,6 +71,9 @@ def run(kernel, disk, log, check_locks=False):
         guest.wait("App resources restored")
         guest.expect("appterm 5 /boot/WORKIO.ELF f", r"state=faulted code=125")
         guest.wait("App resources restored")
+        # Exercise the transport after timer start so its persistent IRQ
+        # claim is already present in the resource baseline.
+        guest.expect("storagetest", "PASS: read-only storage", 60)
         claims = guest.expect("resinfo", r"Resource claims: (\d+)/16")[1]
         guest.expect("smpstart", "Secondary CPUs online=3")
         guest.expect("smpirq on", "Secondary SGI routes ready")

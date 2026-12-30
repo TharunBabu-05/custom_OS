@@ -106,6 +106,7 @@ enum status {
     HASH_WAIT,
     FILE_LOCK_WAIT,
     WRITEBACK_WAIT,
+    STORAGE_WRITE_WAIT,
     COMPUTE_WAIT, /* long kernel work runs for this caller (compute.c) */
     EXITED,
     FAULTED,
@@ -1080,6 +1081,14 @@ bool proc_wait_arm(struct process *p, enum status status, uint64_t when);
 
 void proc_wait_complete(struct process *p, int64_t result);
 int64_t proc_queue_writeback(struct process *, uint64_t owner, uint64_t handle);
+enum proc_storage_write_kind {
+    STORAGE_WRITE_NUMBERED,
+    STORAGE_WRITE_STDOUT,
+    STORAGE_WRITE_RAW,
+    STORAGE_WRITE_POSITIONED
+};
+bool proc_queue_storage_write(
+    uint64_t owner, uint64_t handle, const void *data, size_t bytes, uint64_t offset, enum proc_storage_write_kind);
 void proc_group_writeback_info(const struct resource_group *, struct uos_cgroup_writeback_info *);
 
 void proc_service_file_hashes(uint64_t flags);

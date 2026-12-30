@@ -197,10 +197,10 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 33 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 34 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
-- **570 (2026-12-30): transport integration verified locally; task still open.**
+- **570 (2026-12-30): done; host and QEMU verified locally, CI pending.**
   VirtIO block and QEMU NVMe attach a queue shared by copies of their block
   device. FAT32, OurFS v7 and swap use the existing block entry points, which
   submit cache misses, staged writes and flushes through that queue. Journal
@@ -237,10 +237,21 @@ what is still open.
   kernel-memory CI group. The host queue has 100% line coverage; its ASan
   and UBSan suite, queued crash replay, 71 native suites and the four-cut
   concurrent v7 workload all passed.
-  The queue wrapper still dispatches synchronously. Parking a filesystem
-  transaction requires resumable filesystem state and exclusive ownership
-  across broker passes. Broker offload, hosted CI and physical Pi USB/SD
-  acceptance remain open.
+  The SMP broker now copies and queues descriptor writes on queued v7
+  storage with a pinned open file description. The next scheduling round
+  runs one write on the boot lane while worker CPUs run user code and
+  non-filesystem fast paths. The journal keeps one owner until completion, and the syscall
+  returns its result only after the transaction finishes. Signal cancellation
+  releases pending work and its pin. Shared mappings keep their quiescence
+  requirements. The four-host-CPU hosted-profile checks measured loaded p95
+  of 14.742 and 14.422 ms against the earlier 35.717 ms and the existing 50 ms
+  budget. Both runs completed all 33 queued writes, and 19 and 17 writes
+  overlapped worker execution. The final shared-mapping guard run measured
+  16.155 ms p95, with 27 of 33 writes overlapping worker execution. The QEMU
+  cut workload covered positioned and numbered
+  writes and independently verified recovery after four cuts. Worker I/O
+  cleanup and the broker fork-storm suite passed. Physical Pi USB/SD
+  fallback verification remains open.
 
 - **601 (2026-12-28): done; QEMU verified locally, CI pending.**
   `drivers/audio/virtio_snd.c` drives QEMU's virtio-sound-device: PCM info,
@@ -754,8 +765,9 @@ stays below **works** until its capture exists.
 
 - **562, 563, 564:** the upper-half kernel, image relocation, read-only data
   and PAC and BTI on the Cortex-A76 with the Pi firmware's memory map.
-- **570, 572, 573:** filesystems on the block queue over USB and SD
-  storage, and a v7-only root on spare media with a power cut.
+- **570:** USB and SD synchronous storage fallback with fsync and reboot
+  on the Pi 5.
+- **572, 573:** a v7-only root on spare media with a power cut.
 - **580, 581, 584:** multicore by default, the one-thread tick stop and PSCI
   idle states with the Pi firmware.
 - **587, 588:** networking on any CPU and IPv6 on the Pi's Ethernet.

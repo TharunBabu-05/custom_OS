@@ -566,5 +566,7 @@ bool syscall_dispatch(struct process *p, struct process *space, struct exception
     }
     if (use_fuse) { fuse_syscall_result(p, f, original); }
     proc_file_defaults(0);
-    return (p->status != HASH_WAIT && p->status != SLEEPING && p->status != POLL_WAIT) || proc_wait_or_schedule(p, f);
+    return (p->status != HASH_WAIT && p->status != SLEEPING && p->status != POLL_WAIT &&
+            p->status != STORAGE_WRITE_WAIT) ||
+        proc_wait_or_schedule(p, f);
 }

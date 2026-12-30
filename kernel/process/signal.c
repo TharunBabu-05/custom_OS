@@ -88,7 +88,7 @@ static bool post_info(struct process *p, const struct uos_siginfo *info)
     if (p->status == IPC_SEND_WAIT || p->status == IPC_RECV_WAIT || p->status == IPC_ACCEPT_WAIT ||
         p->status == UDP_WAIT || p->status == SLEEPING || p->status == INPUT_WAIT || p->status == WORD_WAIT ||
         p->status == POLL_WAIT || p->status == HASH_WAIT || p->status == FILE_LOCK_WAIT ||
-        p->status == WRITEBACK_WAIT) {
+        p->status == WRITEBACK_WAIT || p->status == STORAGE_WRITE_WAIT) {
         if (p->status == INPUT_WAIT && proc_foreground_slot(p) == proc_terminal_owner_on(p->vt)) {
             proc_input_clear_on(p->vt);
         }

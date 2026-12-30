@@ -57,10 +57,17 @@ def fsck(disk, compiler):
     return result.stdout
 
 
-def check(guest, published, durable):
+def start_shell(guest, queued=False):
+    if queued:
+        guest.expect("smpstart", "Secondary CPUs online=3")
+        guest.expect("smpirq on", "Secondary SGI routes ready")
+    guest.expect("appsmpshell" if queued else "appshell", "OurOS EL0 shell")
+
+
+def check(guest, published, durable, queued=False):
     guest.boot(data_expected="/data: OurFS v7", enable_v7=True)
     guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
-    guest.expect("appshell", "OurOS EL0 shell")
+    start_shell(guest, queued)
     for worker in range(2):
         got = guest.expect(f"cat /data/v7-work/result{worker} | hash", r"^([0-9a-f]{64})\s*$").group(1)
         guest.wait(r"^pipeline exit=0$")
@@ -106,6 +113,7 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("--host-compiler", type=Path, required=True)
     parser.add_argument("--cuts", type=int, default=4, choices=range(1, 21))
+    parser.add_argument("--queued", action="store_true", help="Run the cut workload through the VirtIO storage lane")
     args = parser.parse_args()
     logs = ROOT / "build/handoff-test/v7-workload"
     logs.mkdir(parents=True, exist_ok=True)
@@ -113,32 +121,39 @@ def main():
     kernel = ROOT / "build/handoff-test/kernel.bin"
     qemu = ROOT / ".dist/qemu/qemu-system-aarch64.exe"
     published, durable = [set(), set()], [0, 0]
+    options = dict(smp=4, virtio_storage=True, serial_socket=True) if args.queued else {}
     with tempfile.TemporaryDirectory(dir=work) as raw:
-        dirty_budget(args.source, qemu, kernel, Path(raw) / "dirty-budget.img", work)
+        if not args.queued:
+            dirty_budget(args.source, qemu, kernel, Path(raw) / "dirty-budget.img", work)
         disk = Path(raw) / "workload.img"
-        format_v7(args.source, disk, 32)
-        with Guest(qemu, kernel, disk, 0, work / "baseline.log") as guest:
+        format_v7(args.source, disk, 32, path_cow=args.queued)
+        with Guest(qemu, kernel, disk, 0, work / "baseline.log", **options) as guest:
             guest.boot(data_expected="/data: OurFS v7")
-            guest.expect("appshell", "OurOS EL0 shell")
+            start_shell(guest, args.queued)
+            if args.queued:
+                guest.app("run -t 30 /boot/FSCHK.ELF v7-large", r"^PASS: v7 sparse 16 MiB file")
             guest.expect("mkdir /data/v7-work && echo workspace-ready", r"^workspace-ready$")
             status = guest.expect("run -t 30 /boot/FSCHK.ELF v7-work 1", r"^child exit=(\d+)$", 45)
             if status.group(1) != "0":
                 raise RuntimeError(f"Workload failed with exit {status.group(1)}. See {guest.log}")
             guest.expect("exit", "App resources restored")
+            if args.queued:
+                # Four positioned writes from v7-large, then 128 numbered writes.
+                guest.expect("waitinfo", r"^Storage writes queued=132 completed=132 cancelled=0 overlap=\d+ pending=0 ")
             guest.poweroff()
         record(guest.lines, published, durable)
         if durable != [4, 4]:
             raise RuntimeError(f"Baseline workers did not finish: {durable}")
 
         for attempt in range(1, args.cuts+1):
-            with Guest(qemu, kernel, disk, 0, work / f"cut-{attempt}.log") as guest:
-                check(guest, published, durable)
+            with Guest(qemu, kernel, disk, 0, work / f"cut-{attempt}.log", **options) as guest:
+                check(guest, published, durable, args.queued)
                 guest.send(f"run -t 30 /boot/FSCHK.ELF v7-work {attempt*10}")
                 stage = "publish" if attempt % 2 else "durable"
                 guest.wait(rf"^v7 {stage} worker={attempt % 2} generation={attempt*10}$", 45)
                 guest.process.kill()
             record(guest.lines, published, durable)
-            with Guest(qemu, kernel, disk, 0, work / f"recover-{attempt}.log") as guest:
+            with Guest(qemu, kernel, disk, 0, work / f"recover-{attempt}.log", **options) as guest:
                 check(guest, published, durable)
                 guest.expect("exit", "App resources restored")
                 guest.poweroff()

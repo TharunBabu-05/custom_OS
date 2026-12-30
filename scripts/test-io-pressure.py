@@ -21,6 +21,8 @@ SAMPLES = 128
 # Four CPUs: workers cpu1-cpu3. The kernel lists every worker slot (task 619);
 # the slots this guest does not have must stay at zero.
 COMPLETION = r"VirtIO worker batches {} cpu1=(\d+) cpu2=(\d+) cpu3=(\d+)(?: cpu[4-9]=0)* boot=(\d+)"
+STORAGE_WRITE = (r"^Storage writes queued=(\d+) completed=(\d+) cancelled=(\d+) overlap=(\d+) pending=(\d+) "
+                 r"max_dispatch_us=(\d+)$")
 
 
 def counters(guest):
@@ -71,7 +73,7 @@ def completion_counts(guest):
             for kind in ("block","network")}
 
 
-def mixed(qemu, kernel, disk, log, *, idle=False, parked=False):
+def mixed(qemu, kernel, disk, log, *, idle=False, parked=False, require_storage_queue=False):
     with RELEASE["ReleaseGuest"](qemu, kernel, disk, 0, log, smp=4, virtio_storage=True) as guest:
         environment = profile(guest.command, (Path(__file__), ROOT / "scripts/io_pressure_budget.py",
                                               ROOT / "user/applications/perf.c"))
@@ -84,6 +86,9 @@ def mixed(qemu, kernel, disk, log, *, idle=False, parked=False):
         guest.expect("trace start", "Trace recording")
         before = counters(guest)
         previous = completion_counts(guest)
+        if require_storage_queue:
+            guest.wait(r"^VirtIO block completions during storage rounds=0$")
+            guest.expect("waitinfo", r"^Storage writes queued=0 completed=0 cancelled=0 overlap=0 pending=0 ")
         guest.expect("appsmpshell", "OurOS EL0 shell")
         samples,intervals,spans = [],[],[]
         worker_metrics = {}
@@ -128,6 +133,17 @@ def mixed(qemu, kernel, disk, log, *, idle=False, parked=False):
             raise RuntimeError("Mixed workload did not reclaim and restore its mappings")
         completed={kind: [value-old for value,old in zip(row,previous[kind])]
                    for kind,row in completion_counts(guest).items()}
+        if require_storage_queue:
+            boot_completions = int(guest.wait(r"^VirtIO block completions during storage rounds=(\d+)$")[1])
+            queued, finished, cancelled, overlap, pending, dispatch_us = map(
+                int, guest.expect("waitinfo", STORAGE_WRITE).groups())
+            if queued != storage or finished != storage or cancelled or pending or bool(overlap) != bool(storage):
+                raise RuntimeError(f"Incomplete deferred storage: writes={storage}, queued={queued}, completed={finished}, "
+                                   f"cancelled={cancelled}, overlap={overlap}, pending={pending}")
+            if bool(boot_completions) != bool(storage):
+                raise RuntimeError(f"Expected storage lane completions for {storage} writes, observed {boot_completions}")
+            worker_metrics["storage_lane"] = {"queued": queued, "completed": finished, "overlap": overlap,
+                                              "boot_completions": boot_completions, "max_dispatch_us": dispatch_us}
         if parked:
             guest.expect("smpstart 0x1", "Secondary CPUs online=3")
         guest.expect("trace stop","Trace stopped")
@@ -168,6 +184,7 @@ def main():
     parser.add_argument("--host-cpus", type=int, help="Limit this runner and QEMU children to a fixed host CPU count")
     parser.add_argument("--only", choices=("checks", "mixed"))
     parser.add_argument("--hosted-tcg", action="store_true", help="Apply bounded idle calibration for shared hosted Windows TCG")
+    parser.add_argument("--require-storage-queue", action="store_true", help="Verify the broker defers v7 writes")
     args = parser.parse_args()
     if args.host_cpus is not None:
         restrict_cpus(args.host_cpus)
@@ -190,8 +207,9 @@ def main():
         FORMAT(source, disk, 64)
         idle_disk=Path(raw)/"idle.img"
         FORMAT(source,idle_disk,64)
-        baseline_idle=mixed(qemu,kernel,idle_disk,args.output/"idle-load.log",idle=True)
-        measurements = mixed(qemu, kernel, disk, args.output/"mixed-load.log")
+        lane = {"require_storage_queue": args.require_storage_queue}
+        baseline_idle=mixed(qemu,kernel,idle_disk,args.output/"idle-load.log",idle=True, **lane)
+        measurements = mixed(qemu, kernel, disk, args.output/"mixed-load.log", **lane)
         # A shared four-CPU runner occasionally stalls one loaded measurement
         # past the budget (p95 55 ms where 11 ms is typical). The budget does
         # not move: a miss is measured once more on a fresh disk, and the
@@ -201,10 +219,10 @@ def main():
             first_attempt = measurements["latency_us"]
             retry_disk = Path(raw) / "mixed-retry.img"
             FORMAT(source, retry_disk, 64)
-            measurements = mixed(qemu, kernel, retry_disk, args.output/"mixed-load-retry.log")
+            measurements = mixed(qemu, kernel, retry_disk, args.output/"mixed-load-retry.log", **lane)
         parked_disk=Path(raw)/"parked.img"
         FORMAT(source,parked_disk,64)
-        parked=mixed(qemu,kernel,parked_disk,args.output/"parked-load.log",parked=True)
+        parked=mixed(qemu,kernel,parked_disk,args.output/"parked-load.log",parked=True, **lane)
     environment = measurements["environment"]
     budget = latency_budget(baseline_idle, args.hosted_tcg)
     report = {"budget_us":budget, "reference_budget_us": BUDGET_US,

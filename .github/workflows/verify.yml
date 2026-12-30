@@ -514,6 +514,8 @@ jobs:
           $env:PYTHONPATH = $savedPythonPath
           python scripts/test-v7-workload.py $image --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-v7-workload.py $image --host-compiler $env:OUROS_HOST_CC --queued --cuts 2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-scale.py $image --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-scale.py $image --host-compiler $env:OUROS_HOST_CC --inode-scale
@@ -649,9 +651,9 @@ jobs:
           # Signal conformance: SA_SIGINFO, real-time queues, take, event sets (task 576).
           python scripts/test-sigchk-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-io-pressure.py $image --hosted-tcg --output build/handoff-test/io-pressure-baseline
+          python scripts/test-io-pressure.py $image --hosted-tcg --require-storage-queue --output build/handoff-test/io-pressure-baseline
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/test-io-pressure.py $image --hosted-tcg --only mixed --baseline build/handoff-test/io-pressure-baseline/mixed-load.json --output build/handoff-test/io-pressure-repeat
+          python scripts/test-io-pressure.py $image --hosted-tcg --require-storage-queue --only mixed --baseline build/handoff-test/io-pressure-baseline/mixed-load.json --output build/handoff-test/io-pressure-repeat
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-kernel-soak.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

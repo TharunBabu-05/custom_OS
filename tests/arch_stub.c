@@ -119,11 +119,13 @@ struct smp_worker_counts smp_count_workers(void) { return (struct smp_worker_cou
 void smp_user_kick(void) {}
 void smp_user_cut(uint64_t at) { (void)at; }
 void smp_user_round(
-    struct smp_user_slice *slices, unsigned worker_mask, uint64_t kernel_root, void (*run_boot)(void *), void *context)
+    struct smp_user_slice *slices, unsigned worker_mask, uint64_t kernel_root, const struct smp_user_slice *boot_slice,
+    void (*run_boot)(void *), void *context)
 {
     (void)slices;
     (void)worker_mask;
     (void)kernel_root;
+    (void)boot_slice;
     (void)run_boot;
     (void)context;
 }
