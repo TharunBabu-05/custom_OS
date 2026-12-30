@@ -107,6 +107,7 @@ bool kfile_path_busy(const char *canonical, bool removing_directory);
 bool kfile_v7_pinned(unsigned);
 void kfile_v7_moved(unsigned, const char *);
 bool kfile_v7_stream(uint64_t owner, uint64_t handle);
+bool kfile_v7_queued_write(uint64_t owner, uint64_t handle);
 bool kfile_unlink_busy(const char *canonical);
 struct uos_entry;
 bool kfile_slice_path_stat(const char *, struct uos_entry *);

@@ -1165,6 +1165,13 @@ bool kfile_v7_stream(uint64_t owner, uint64_t handle)
     return fd && (fd->flags & KFILE_WRITE) && vfs_on_v7(fd->file->path);
 }
 
+bool kfile_v7_queued_write(uint64_t owner, uint64_t handle)
+{
+    const struct descriptor *fd = lookup(owner, handle);
+    return fd && (fd->flags & KFILE_WRITE) && fd->file->kind == VFS_REGULAR && fd->file->v7_inode && !fd->mapping &&
+        vfs_data_v7_queued() && !mapping_file(fd->file);
+}
+
 enum fs_result kfile_write(uint64_t owner, uint64_t handle, const void *buffer, size_t length, size_t *count)
 { return write_at(owner, handle, buffer, length, 0, false, false, count); }
 enum fs_result

@@ -661,6 +661,7 @@ static enum fs_result repair_v7(const struct ourfs_v7_volume *volume, struct our
 }
 
 bool vfs_data_v7(void) { return v7.inode_count != 0; }
+bool vfs_data_v7_queued(void) { return vfs_data_v7() && v7.device->queue_io != NULL; }
 enum fs_result vfs_data_v7_check(void) { return v7_failed ? FS_IO : vfs_data_v7() ? validate_v7(&v7) : FS_NOT_READY; }
 
 enum fs_result vfs_data_v7_scrub_step(struct ourfs_v7_scrub *cursor, void *buffer)

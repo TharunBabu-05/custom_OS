@@ -150,6 +150,7 @@ void vfs_data_info(void);
 bool vfs_data_failed(void);
 bool vfs_data_mounted(void);
 bool vfs_data_v7(void);
+bool vfs_data_v7_queued(void);
 bool vfs_data_ownership(void);
 enum fs_result vfs_data_snapshot(const char *cwd, const char *source, const char *target);
 enum fs_result vfs_data_snapshot_remove(const char *cwd, const char *path);
