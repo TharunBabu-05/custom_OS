@@ -775,6 +775,7 @@ static uint64_t next_process_deadline(void)
     uint64_t deadline =
         proc_total && !proc_service_slice && proc_budget_seconds ? proc_started + hz * proc_budget_seconds : 0;
     deadline = earlier_deadline(deadline, proc_timer_deadline_ticks(user_timers_next_deadline(), hz));
+    deadline = earlier_deadline(deadline, network_worker_deadline());
     const struct deadline_entry *foreground = deadline_first(&proc_foreground_waits),
                                 *service = deadline_first(&service_waits);
     if (foreground) { deadline = earlier_deadline(deadline, foreground->at); }
@@ -840,7 +841,7 @@ void proc_idle_wait(uint64_t flags)
 #ifdef OUROS_TICKLESS
     console_poll &= !irq_console_interrupts();
 #endif
-    irq_idle_wait(flags, next_process_deadline(), console_poll || network_worker_active() || balloon_poll_needed());
+    irq_idle_wait(flags, next_process_deadline(), console_poll || network_worker_polling() || balloon_poll_needed());
 }
 
 /* The monitor polls console input unless UART receive interrupts are on, so
@@ -851,7 +852,7 @@ void proc_monitor_wait(uint64_t flags)
     ++proc_idles;
     proc_thp_collapse_step();
     irq_idle_wait(
-        flags, next_process_deadline(), !irq_console_interrupts() || network_worker_active() || balloon_poll_needed());
+        flags, next_process_deadline(), !irq_console_interrupts() || network_worker_polling() || balloon_poll_needed());
 }
 
 bool proc_foreground_live(void)

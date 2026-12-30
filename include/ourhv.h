@@ -15,4 +15,5 @@ void ourhv_nat_uplink(
 void ourhv_nat_observe(const uint8_t *frame, size_t bytes, uint64_t now_ms);
 bool ourhv_nat_rx(const uint8_t *frame, size_t bytes, uint64_t now_ms);
 bool ourhv_nat_tx_next(uint64_t now_ms, uint8_t *frame, size_t capacity, size_t *bytes);
+bool ourhv_nat_poll_needed(void);
 #endif

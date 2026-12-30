@@ -14,7 +14,8 @@ struct network_worker {
     struct task_context caller, context;
     void (*entry)(void *);
     void *argument;
-    uint64_t entry_flags, last_poll;
+    uint64_t (*deadline)(void);
+    uint64_t entry_flags, last_poll, wake_at;
     bool stopping, kicked;
 };
 static struct network_worker workers[NETWORK_WORKER_COUNT], *running;
@@ -100,20 +101,57 @@ bool network_worker_active(void)
     }
     return false;
 }
-bool network_worker_pause(void)
+bool network_worker_pause_until(uint64_t (*deadline)(void))
 {
     struct network_worker *w = running;
     if (!w || w->state != WORKER_RUNNING || w->stopping) { return false; }
     uint64_t flags = irq_save();
+    w->deadline = deadline;
+    w->wake_at = deadline ? deadline() : 0;
     w->state = WORKER_WAITING;
     task_context_switch(&w->context, &w->caller);
     irq_restore(flags);
     return !w->stopping;
 }
+bool network_worker_pause(void) { return network_worker_pause_until(0); }
+
+bool network_worker_polling(void)
+{
+    for (unsigned slot = 0; slot < NETWORK_WORKER_COUNT; ++slot) {
+        const struct network_worker *w = &workers[slot];
+        if (w->state == WORKER_RUNNING || (w->state == WORKER_WAITING && !w->wake_at)) { return true; }
+    }
+    return false;
+}
+
+static uint64_t worker_deadline(const struct network_worker *w, uint64_t now)
+{
+    /* A syscall can queue more work while the worker is parked. Keep the
+     * original deadline as a backstop and move earlier when needed. */
+    uint64_t current = w->deadline();
+    if (!current) { return now; }
+    return current < w->wake_at ? current : w->wake_at;
+}
+
+uint64_t network_worker_deadline(void)
+{
+    uint64_t deadline = 0;
+    for (unsigned slot = 0; slot < NETWORK_WORKER_COUNT; ++slot) {
+        const struct network_worker *w = &workers[slot];
+        if (w->state != WORKER_WAITING || !w->wake_at) { continue; }
+        uint64_t now = timer_ticks();
+        if (__atomic_load_n(&w->kicked, __ATOMIC_ACQUIRE)) { return now; }
+        uint64_t at = worker_deadline(w, now);
+        if (!deadline || at < deadline) { deadline = at; }
+    }
+    return deadline;
+}
+
 static bool due(const struct network_worker *w, uint64_t now, uint64_t interval)
 {
     return w->state == WORKER_WAITING &&
-        (__atomic_load_n(&w->kicked, __ATOMIC_ACQUIRE) || now - w->last_poll >= interval);
+        (__atomic_load_n(&w->kicked, __ATOMIC_ACQUIRE) ||
+         (w->wake_at ? now >= worker_deadline(w, now) : now - w->last_poll >= interval));
 }
 
 void network_worker_kick(enum network_worker_slot slot)
@@ -157,7 +195,7 @@ void network_worker_service(void)
         struct network_worker *w = &workers[slot];
         if (due(w, now, interval)) {
             w->last_poll = now;
-            __atomic_store_n(&w->kicked, false, __ATOMIC_RELEASE);
+            (void)__atomic_exchange_n(&w->kicked, false, __ATOMIC_ACQ_REL);
             resume(w);
         }
     }

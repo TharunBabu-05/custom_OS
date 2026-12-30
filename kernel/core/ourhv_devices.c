@@ -852,6 +852,15 @@ bool ourhv_nat_rx(const uint8_t *frame, size_t bytes, uint64_t now_ms)
 bool ourhv_nat_tx_next(uint64_t now_ms, uint8_t *frame, size_t capacity, size_t *bytes)
 { return hv_nat_next_uplink(nat_state(), now_ms, frame, capacity, bytes); }
 
+bool ourhv_nat_poll_needed(void)
+{
+    const struct hv_nat *nat = nat_state();
+    for (unsigned i = 0; i < HV_NAT_VMS; ++i) {
+        if (nat->guests[i].active) { return true; }
+    }
+    return nat->queue_count != 0;
+}
+
 static void address_part(uint64_t *address, unsigned offset, uint32_t value)
 {
     if (offset & 4) {

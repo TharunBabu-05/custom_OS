@@ -11,6 +11,12 @@ bool network_worker_stop_on(enum network_worker_slot);
 bool network_worker_start(void (*entry)(void *), void *argument);
 bool network_worker_active(void);
 bool network_worker_pause(void);
+/* A parked worker may supply an absolute deadline from its current
+ * protocol state. Zero requests the normal poll or an immediate wake if
+ * the worker previously parked with a deadline. */
+bool network_worker_pause_until(uint64_t (*deadline)(void));
+bool network_worker_polling(void);
+uint64_t network_worker_deadline(void);
 bool network_worker_due(void);
 /* IRQ-safe: make a waiting worker due now, without waiting for its poll
  * interval. network_worker_kicked() says whether any kick is pending. */
