@@ -231,6 +231,9 @@ what is still open.
   test also checked refusal with one allowed CPU, an init child on CPU 2,
   and real TCP echo plus a supervised worker probe in the server profile.
   The diagnostic hotplug and lifecycle suites each passed 100 cycles.
+  A later hosted-QEMU-equivalent run hit the known missing SGI setup
+  reply during live re-online. Re-signalling the existing route request
+  inside its original timeout passed both 100-cycle hotplug checks.
   The startup regression passed with four CPUs, an opt-out and two CPUs,
   with equal page counts after shell exit. The four-CPU scheduler checks
   and one mixed SMP soak iteration passed. Pi 5 header and Zero 2 W

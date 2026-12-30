@@ -955,12 +955,21 @@ static unsigned resident_mask(void)
     return mask;
 }
 
-static bool wait_value(const uint64_t *field, uint64_t value, uint64_t start, uint64_t hz)
+static bool wait_value(const uint64_t *field, uint64_t value, uint64_t start, uint64_t timeout, bool wake_route)
 {
+    uint64_t interval = timer_frequency() / 100 + 1, next_wake = interval, elapsed;
     do {
         if (acquire(field) == value) { return true; }
+        elapsed = timer_ticks() - start;
+        if (wake_route && elapsed >= next_wake && elapsed < timeout) {
+            /* A just-restarted CPU may still be entering its unrouted WFE
+             * loop. Re-signal the same mailbox request. The worker's seen
+             * sequence makes applying the route an at-most-once operation. */
+            wake_workers();
+            next_wake = elapsed + interval;
+        }
         __asm__ volatile("yield");
-    } while (timer_ticks() - start < hz);
+    } while (elapsed < timeout);
     return false;
 }
 
@@ -987,7 +996,7 @@ static bool route_workers(unsigned mask, bool enable)
     for (unsigned i = 0; i < worker_count; ++i) {
         if (!(mask & (1u << i))) { continue; }
         struct smp_worker *w = &smp_workers[i];
-        bool replied = wait_value(&w->reply, request, start, hz);
+        bool replied = wait_value(&w->reply, request, start, hz, true);
         if (!replied || !stack_intact(w) ||
             (enable ? !target_mask(acquire(&w->irq_state)) : acquire(&w->irq_state) != 0)) {
             cpu_label(w);
@@ -1093,7 +1102,7 @@ static bool ipi_exchange(unsigned mask, unsigned op, unsigned *replies)
     for (unsigned i = 0; complete && i < worker_count; ++i) {
         if (!(mask & (1u << i))) { continue; }
         struct smp_worker *w = &smp_workers[i];
-        if (!wait_value(&w->ipi_reply, request, start, hz)) {
+        if (!wait_value(&w->ipi_reply, request, start, hz, false)) {
             complete = false;
         } else if (acquire(&w->ipi_verified)) {
             ++*replies;
