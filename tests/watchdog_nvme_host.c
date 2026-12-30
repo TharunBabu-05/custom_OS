@@ -240,7 +240,14 @@ int main(int argc, char **argv)
     for (int shift = 9; shift <= 12; shift += 3) {
         struct nv_mock nm = {.cap = 0x0f00003fu, .cap_hi = 32u, .lba_shift = (unsigned)shift, .step = 4u};
         uint64_t dma_base = (uint64_t)(uintptr_t)dma_mem + 0x1000000000ULL;
-        const struct nvme_io_ops ops = {&nm, nv_rd, nv_wr, nv_ticks, 1000000ULL, dma_base, dma_mem, false};
+        const struct nvme_io_ops ops = {
+            .context = &nm,
+            .read32 = nv_rd,
+            .write32 = nv_wr,
+            .ticks = nv_ticks,
+            .hz = 1000000ULL,
+            .dma_base = dma_base,
+            .phys_base = dma_mem};
         struct nvme_controller ctrl;
         assert(nvme_core_init(&ctrl, &ops));
         struct block_device bdev;

@@ -299,8 +299,14 @@ bool x86_pc_storage_attach(
     pci_command(bdf, previous | 0x406);
     sata.clock_us = clock_us;
     if (is_nvme) {
-        const struct nvme_io_ops ops = {(void *)base,           nv_read,     nv_write, nv_clock, 1000000,
-                                        (uintptr_t)nvme_memory, nvme_memory, false};
+        const struct nvme_io_ops ops = {
+            .context = (void *)base,
+            .read32 = nv_read,
+            .write32 = nv_write,
+            .ticks = nv_clock,
+            .hz = 1000000,
+            .dma_base = (uintptr_t)nvme_memory,
+            .phys_base = nvme_memory};
         /* Firmware may leave its admin queue enabled after ExitBootServices. */
         nv_write((void *)base, 0x0c, UINT32_MAX);
         nv_write((void *)base, 0x14, 0);

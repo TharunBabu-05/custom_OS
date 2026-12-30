@@ -1,6 +1,7 @@
-/* Modern virtio-mmio split queue, one outstanding request, interrupts suppressed.
+/* Modern virtio-mmio split queue, one outstanding request.
  * Queue/bounce buffers stay in reserved kernel BSS, even after a timeout. */
 #include "block.h"
+#include "block_queue.h"
 #include "console.h"
 #include "cpu.h"
 #if defined(__riscv)
@@ -12,6 +13,7 @@ static inline void io_barrier(void) { __asm__ volatile("fence iorw, iorw" ::: "m
 #include "wifi.h"
 #include "xhci_test.h"
 #include "smp.h"
+#include "irq.h"
 #define VIRTIO_BASE 0x0a000000UL
 #define VIRTIO_STRIDE 0x200
 #define VIRTIO_SLOTS 32
@@ -39,9 +41,10 @@ static struct {
     uint32_t type, reserved;
     uint64_t sector;
 } request __attribute__((aligned(16)));
-static volatile unsigned char bounce[512] __attribute__((aligned(16)));
+static volatile unsigned char bounce[BLOCK_MAX_BATCH_SECTORS * 512] __attribute__((aligned(16)));
 static volatile unsigned char completion;
 static uintptr_t base;
+static struct block_queue request_queue;
 static bool ready, writable;
 static uint32_t discard_limit, discard_alignment;
 static uint64_t attached_capacity;
@@ -64,6 +67,8 @@ static struct {
 } diagnostics;
 #if !defined(__riscv)
 static bool usb_backend;
+static struct irq_peripheral_route block_route;
+static uint64_t completion_irqs;
 #endif
 static uint32_t rd(unsigned offset)
 {
@@ -81,6 +86,23 @@ static void address(unsigned offset, uintptr_t value)
     wr(offset, (uint32_t)value);
     wr(offset + 4, (uint32_t)(value >> 32));
 }
+#if !defined(__riscv)
+static bool block_irq_ack(void *context)
+{
+    (void)context;
+    uint32_t irq = rd(0x60);
+    if (irq) { wr(0x64, irq); }
+    if (irq & 1u) { ++completion_irqs; }
+    return true;
+}
+
+static void enable_block_irq(void)
+{
+    if (block_route.ticket || !irq_timer_running()) { return; }
+    unsigned id = 48 + (unsigned)((base - VIRTIO_BASE) / VIRTIO_STRIDE);
+    (void)irq_peripheral_open(&block_route, "virtio-blk", id, false, block_irq_ack, NULL, NULL);
+}
+#endif
 enum {
     BLK_IN = 0,
     BLK_OUT = 1,
@@ -107,7 +129,7 @@ static bool restart(void)
 
 struct blk_completion {
     uint16_t previous;
-    unsigned type;
+    unsigned type, count;
     unsigned char status;
     bool valid;
 };
@@ -118,12 +140,13 @@ static void validate_completion(unsigned cpu, void *context)
     struct blk_completion *done = context;
     io_barrier();
     done->status = completion;
-    unsigned expected = done->type == BLK_IN && !done->status ? 513 : 1;
+    unsigned expected = done->type == BLK_IN && !done->status ? done->count * 512 + 1 : 1;
     done->valid = used.index == (uint16_t)(done->previous + 1) && used.ring[done->previous % 8].id == 0 &&
         used.ring[done->previous % 8].length >= expected && done->status <= 2;
 }
 
-static enum block_result transfer_once(unsigned type, uint64_t lba, const unsigned char *input, unsigned char *output)
+static enum block_result
+transfer_once(unsigned type, uint64_t lba, const unsigned char *input, unsigned char *output, unsigned count)
 {
     if (!ready) { return BLOCK_NOT_READY; }
     request.type = type;
@@ -131,13 +154,21 @@ static enum block_result transfer_once(unsigned type, uint64_t lba, const unsign
     request.sector = lba;
     completion = 0xff;
     if (input) {
-        for (unsigned i = 0; i < 512; ++i) { bounce[i] = input[i]; }
+        for (unsigned i = 0; i < count * 512; ++i) { bounce[i] = input[i]; }
     }
     descriptors[0] = (struct descriptor){(uintptr_t)&request, sizeof(request), 1, type == BLK_FLUSH ? 2 : 1};
     descriptors[1] =
-        (struct descriptor){(uintptr_t)bounce, type == BLK_DISCARD ? 16u : 512u, type == BLK_IN ? 3 : 1, 2};
+        (struct descriptor){(uintptr_t)bounce, type == BLK_DISCARD ? 16u : count * 512, type == BLK_IN ? 3 : 1, 2};
     descriptors[2] = (struct descriptor){(uintptr_t)&completion, 1, 2, 0};
     uint16_t previous = used.index, index = avail.index;
+#if !defined(__riscv)
+    enable_block_irq();
+    uint64_t flags;
+    __asm__ volatile("mrs %0, daif" : "=r"(flags));
+    bool interrupt_wait = block_route.bound && !(flags & 0x80) && irq_timer_running();
+    if (interrupt_wait) { flags = irq_save(); }
+    avail.flags = interrupt_wait ? 0 : 1;
+#endif
     avail.ring[index % 8] = 0;
     io_barrier();
     avail.index = (uint16_t)(index + 1);
@@ -148,13 +179,22 @@ static enum block_result transfer_once(unsigned type, uint64_t lba, const unsign
         if (timer_ticks() - start >= hz * 2) {
             ready = false;
             wr(0x70, rd(0x70) | 128);
+#if !defined(__riscv)
+            if (interrupt_wait) { irq_restore(flags); }
+#endif
             return BLOCK_TIMEOUT;
         }
+#if !defined(__riscv)
+        if (interrupt_wait) { irq_idle_wait(flags, start + hz * 2, true); }
+#endif
     }
     io_barrier();
+#if !defined(__riscv)
+    if (interrupt_wait) { irq_restore(flags); }
+#endif
     uint32_t irq = rd(0x60);
     if (irq) { wr(0x64, irq); }
-    struct blk_completion done = {.previous = previous, .type = type};
+    struct blk_completion done = {.previous = previous, .type = type, .count = count};
 #if !defined(__riscv)
     if (!smp_io_complete(SMP_IO_BLOCK, validate_completion, &done))
 #endif
@@ -167,23 +207,25 @@ static enum block_result transfer_once(unsigned type, uint64_t lba, const unsign
     }
     if (done.status) { return done.status == 2 ? BLOCK_UNSUPPORTED : BLOCK_IO; }
     if (output) {
-        for (unsigned i = 0; i < 512; ++i) { output[i] = bounce[i]; }
+        for (unsigned i = 0; i < count * 512; ++i) { output[i] = bounce[i]; }
     }
     return BLOCK_OK;
 }
 
-static enum block_result transfer_sector(unsigned type, uint64_t lba, const unsigned char *input, unsigned char *output)
+static enum block_result
+transfer_range(unsigned type, uint64_t lba, const unsigned char *input, unsigned char *output, unsigned count)
 {
+    if (!count || count > BLOCK_MAX_BATCH_SECTORS) { return BLOCK_ARGUMENT; }
     ++diagnostics.submitted;
     diagnostics.last_opcode = type;
     diagnostics.last_lba = lba;
-    enum block_result result = transfer_once(type, lba, input, output);
+    enum block_result result = transfer_once(type, lba, input, output, count);
     diagnostics.initial = result;
     bool retried =
         type == BLK_IN && (result == BLOCK_TIMEOUT || result == BLOCK_IO || result == BLOCK_NOT_READY) && restart();
     if (retried) {
         ++diagnostics.retries;
-        result = transfer_once(type, lba, input, output);
+        result = transfer_once(type, lba, input, output, count);
     }
     diagnostics.result = result;
     if (result == BLOCK_OK) {
@@ -205,18 +247,28 @@ static enum block_result transfer_sector(unsigned type, uint64_t lba, const unsi
 static enum block_result read_sector(void *context, uint64_t lba, unsigned char *data)
 {
     (void)context;
-    return transfer_sector(BLK_IN, lba, NULL, data);
+    return transfer_range(BLK_IN, lba, NULL, data, 1);
 }
 
 static enum block_result write_sector(void *context, uint64_t lba, const unsigned char *data)
 {
     (void)context;
-    return transfer_sector(BLK_OUT, lba, data, NULL);
+    return transfer_range(BLK_OUT, lba, data, NULL, 1);
+}
+static enum block_result read_batch(void *context, uint64_t lba, unsigned char *data, unsigned count)
+{
+    (void)context;
+    return transfer_range(BLK_IN, lba, NULL, data, count);
+}
+static enum block_result write_batch(void *context, uint64_t lba, const unsigned char *data, unsigned count)
+{
+    (void)context;
+    return transfer_range(BLK_OUT, lba, data, NULL, count);
 }
 static enum block_result flush_sectors(void *context)
 {
     (void)context;
-    return transfer_sector(BLK_FLUSH, 0, NULL, NULL);
+    return transfer_range(BLK_FLUSH, 0, NULL, NULL, 1);
 }
 static enum block_result discard_sectors(void *context, uint64_t lba, unsigned sectors)
 {
@@ -229,7 +281,7 @@ static enum block_result discard_sectors(void *context, uint64_t lba, unsigned s
         unsigned char range[512] = {0};
         for (unsigned i = 0; i < 8; ++i) { range[i] = (unsigned char)(lba >> (i * 8)); }
         for (unsigned i = 0; i < 4; ++i) { range[8 + i] = (unsigned char)(count >> (i * 8)); }
-        enum block_result r = transfer_sector(BLK_DISCARD, 0, range, NULL);
+        enum block_result r = transfer_range(BLK_DISCARD, 0, range, NULL, 1);
         if (r != BLOCK_OK) { return r; }
         lba += count;
         sectors -= count;
@@ -324,12 +376,19 @@ bool platform_storage_attach(struct block_device *device, uintptr_t dtb)
     attached_capacity = capacity;
     attached_writable = writable;
     *device = (struct block_device){
-        .name = "qemu-virtio-blk", .sectors = capacity, .capacity_known = true, .read = read_sector};
+        .name = "qemu-virtio-blk",
+        .sectors = capacity,
+        .capacity_known = true,
+        .read = read_sector,
+        .read_batch = read_batch,
+        .batch_sectors = BLOCK_MAX_BATCH_SECTORS};
     if (writable) {
         device->write = write_sector;
+        device->write_batch = write_batch;
         device->flush = flush_sectors;
     }
     if (discard_limit) { device->discard = discard_sectors; }
+    block_queue_attach(&request_queue, device);
     ready = true;
     return true;
 }
@@ -344,7 +403,12 @@ enum block_result platform_storage_quiesce(void)
     wr(0x70, 0);
     uint64_t start = timer_ticks(), limit = timer_frequency();
     do {
-        if (rd(0x70) == 0) { return BLOCK_OK; }
+        if (rd(0x70) == 0) {
+#if !defined(__riscv)
+            if (!irq_peripheral_close(&block_route, true)) { return BLOCK_IO; }
+#endif
+            return BLOCK_OK;
+        }
     } while (timer_ticks() - start < limit);
     return BLOCK_TIMEOUT;
 }
@@ -399,6 +463,17 @@ void platform_storage_info(void)
     console_write(block_error(diagnostics.initial));
     console_write(" result=");
     console_write(block_error(diagnostics.result));
+    console_write("\n");
+    console_write("VirtIO block queue submitted=");
+    console_u64(request_queue.stats.submitted);
+    console_write(" completed=");
+    console_u64(request_queue.stats.completed);
+    console_write(" flushes=");
+    console_u64(request_queue.stats.flushes);
+    console_write(" irq_completions=");
+    console_u64(completion_irqs);
+    console_write(" fua_writes=");
+    console_u64(request_queue.stats.fua_writes);
     console_write("\n");
     uint64_t first = diagnostics.submitted > REQUEST_HISTORY ? diagnostics.submitted - REQUEST_HISTORY : 0;
     for (uint64_t i = first; i < diagnostics.submitted; ++i) {

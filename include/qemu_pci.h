@@ -19,6 +19,7 @@ struct pci_msix {
     uint32_t saved[4];
     uint16_t cap, control, irq;
     struct irq_worker_route route;
+    struct irq_peripheral_route boot_route;
 };
 bool qemu_pci_msix_open(
     struct pci_msix *, const struct qemu_pci *, unsigned vector, const char *cpu, bool (*ack)(void *), void *);

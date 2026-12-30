@@ -46,7 +46,7 @@
     },
     "x86_64": {
       "maturity": "partial",
-      "source_sha256": "8118ba6b53d7d3f927d328e959973802a115daa12f426ed47562a6bcfff73c77",
+      "source_sha256": "5f2687fe7372450c09658d3976f678d1c5acf9b0e2a57276456d9729cf72ed4f",
       "physical_captures": 0,
       "documentation_links": 1,
       "last_capture": null,
@@ -133,7 +133,7 @@
     },
     "Local filesystems and package management": {
       "maturity": "works",
-      "source_sha256": "b32015658fe6e0af2aed20f6f6b51ffd17d366cc1ace52ad3b41c037a7212470",
+      "source_sha256": "c2cac34213b77959b531898f9e0f17c30f6770a461bfe26f03ee1279777326cf",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-storage-migration-power-cut-2026-11-27.txt",
@@ -144,7 +144,7 @@
     },
     "OurFS v7": {
       "maturity": "partial",
-      "source_sha256": "131f8683f262b0c37ca956e1fc24cfaec79158716fec6c31ceb62752d27dbdf0",
+      "source_sha256": "89975c0eb2848c93ebf56cf7500b36718efdd7bb357b7e6d931058f69068e8cd",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -188,7 +188,7 @@
     },
     "WPA3 Wi-Fi, DNS and ping": {
       "maturity": "works",
-      "source_sha256": "37a0640667973dbeea974368a92587a82dc2a8b26440b6333a29ac47e834afe9",
+      "source_sha256": "b83c77897d7dd43a761ae7cd212dd7bca2cbaa09d485163b87339375f48a600d",
       "physical_captures": 3,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -253,7 +253,7 @@
     },
     "Pi 5 external PCIe and NVMe": {
       "maturity": "probe-only",
-      "source_sha256": "1a23578380ef3c3ff2205b32233fa66a96401550a27096962bc2f0d6e1216b65",
+      "source_sha256": "9fb4a1f519f0afd68a8ab1c5dc2ec387b349eff90bc37bc068e012ec52d94e5a",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-pcie-inventory-pass-2026-11-24.txt",

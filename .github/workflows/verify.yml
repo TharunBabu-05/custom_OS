@@ -349,6 +349,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-swap-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-swap-qemu.py $image --virtio-storage --mib 384
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-oom-policy-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-asid-qemu.py $image
@@ -861,6 +863,7 @@ jobs:
             build/handoff-test/v7-workload/**/*.log
             build/handoff-test/v7-scale/**/*.log
             build/handoff-test/v7-capacity/**/*.log
+            build/block-queue-qemu/**/*.log
             build/v7-maintenance-ci/**/*.log
             build/v7-maintenance-ci/transports/matrix.json
             build/package-lifecycle-ci/*.log

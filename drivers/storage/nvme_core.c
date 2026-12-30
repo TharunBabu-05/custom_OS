@@ -67,6 +67,7 @@ enum block_result nvme_core_submit(
             nv->ready = false;
             return BLOCK_TIMEOUT;
         }
+        if (id == 1u && nv->ops.wait_completion) { nv->ops.wait_completion(cq + 3, q->phase, start + limit); }
     }
 #ifdef __aarch64__
     __asm__ volatile("dmb sy" ::: "memory");

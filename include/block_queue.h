@@ -19,8 +19,7 @@
  *   - A write with BLOCK_REQ_FUA is followed by a device flush before it
  *     completes.
  * The caller owns each request and its buffer until its completion runs. */
-enum block_op { BLOCK_OP_READ, BLOCK_OP_WRITE, BLOCK_OP_FLUSH };
-enum { BLOCK_REQ_FUA = 1, BLOCK_QUEUE_MERGE_MAX = 64 };
+enum { BLOCK_QUEUE_MERGE_MAX = 64 };
 struct block_request {
     struct block_request *next;
     enum block_op op;
@@ -31,13 +30,16 @@ struct block_request {
     void *context;
 };
 struct block_queue_stats {
-    uint64_t submitted, completed, dispatches, merged, deadline_dispatches, flushes, failures;
+    uint64_t submitted, completed, dispatches, merged, deadline_dispatches, flushes, failures, fua_writes;
 };
 struct block_queue {
     const struct block_device *device;
     struct block_request *pending; /* submission order */
     uint64_t head, sequence, read_deadline, write_deadline;
     struct block_queue_stats stats;
+    struct block_device transport;
+    unsigned pending_writes;
+    bool raw, running;
 };
 
 /* Deadlines are in the caller's clock units (now passed to submit and run). */
@@ -47,4 +49,7 @@ bool block_queue_submit(struct block_queue *, struct block_request *, uint64_t n
 /* Dispatch at most budget device operations; returns how many ran. */
 unsigned block_queue_run(struct block_queue *, uint64_t now, unsigned budget);
 bool block_queue_idle(const struct block_queue *);
+/* Attach a boot-CPU-owned transport. Copies of device share the same queue;
+ * the transport and the queue must live until all mounts are detached. */
+void block_queue_attach(struct block_queue *, struct block_device *);
 #endif

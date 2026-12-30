@@ -107,7 +107,7 @@ enum fs_result ourfs_v7_commit(const struct ourfs_v7_journal *log,const struct o
     }
     sha256_final(&hash,header+SEAL);
     if (block_flush(log->device)!=BLOCK_OK || interrupted(log,OURFS_V7_BEFORE_PUBLICATION,0) ||
-        block_write(log->device,log->start,header)!=BLOCK_OK || block_flush(log->device)!=BLOCK_OK ||
+        block_write_fua(log->device,log->start,header)!=BLOCK_OK ||
         interrupted(log,OURFS_V7_AFTER_PUBLICATION,0)) { return FS_IO; }
     for (unsigned i=0;i<count;++i) {
         if (block_write(log->device,edits[i].lba,edits[i].bytes)!=BLOCK_OK) { return FS_IO; }

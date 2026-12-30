@@ -9,6 +9,7 @@ enum { DISK = 4096 };
 static unsigned char disk[DISK][512];
 static char trace[512];
 static unsigned completions, failures;
+static bool fail_io, fail_flush;
 
 static void note(const char *text)
 {
@@ -18,6 +19,7 @@ static void note(const char *text)
 static enum block_result fake_read(void *context, uint64_t lba, unsigned char *sector)
 {
     (void)context;
+    if (fail_io) { return BLOCK_IO; }
     char text[24];
     snprintf(text, sizeof(text), "r%llu", (unsigned long long)lba);
     note(text);
@@ -46,6 +48,14 @@ static enum block_result fake_flush(void *context)
 {
     (void)context;
     note("f");
+    return fail_flush ? BLOCK_IO : BLOCK_OK;
+}
+static enum block_result fake_write_batch(void *context, uint64_t lba, const unsigned char *bytes, unsigned count)
+{
+    for (unsigned i = 0; i < count; ++i) {
+        enum block_result result = fake_write(context, lba + i, bytes + i * 512u);
+        if (result != BLOCK_OK) { return result; }
+    }
     return BLOCK_OK;
 }
 static const struct block_device device = {
@@ -56,6 +66,7 @@ static const struct block_device device = {
     .write = fake_write,
     .flush = fake_flush,
     .read_batch = fake_batch,
+    .write_batch = fake_write_batch,
     .batch_sectors = 8};
 
 static void done(struct block_request *r, enum block_result result)
@@ -104,6 +115,45 @@ int main(void)
     for (unsigned i = 0; i < 4; ++i) { assert(block_queue_submit(&q, writes[i], 100)); }
     assert(block_queue_run(&q, 101, 16) == 4);
     assert(!strcmp(trace, "w300 f w20 w30 f") && disk[30][0] == 0xa5 && q.stats.flushes == 2);
+
+    /* Submission order is required for overlapping requests, even when a
+     * younger read has an expired deadline. */
+    trace[0] = 0;
+    struct block_request prior = request(BLOCK_OP_WRITE, 42, 1, buffers[5]);
+    struct block_request later = request(BLOCK_OP_READ, 42, 1, buffers[6]);
+    later.deadline = 1;
+    assert(
+        block_queue_submit(&q, &prior, 100) && !block_queue_submit(&q, &prior, 100) &&
+        block_queue_submit(&q, &later, 100));
+    assert(block_queue_run(&q, 101, 16) == 2);
+    assert(!strcmp(trace, "w42 r42") && buffers[6][0] == 0xa5);
+
+    /* A boot-volume copy shares the same transport queue. Public block I/O
+     * and FUA reach that queue with exactly one completion apiece. */
+    struct block_device queued = device;
+    block_queue_attach(&q, &queued);
+    struct block_device mounted = queued;
+    trace[0] = 0;
+    assert(block_write(&queued, 17, buffers[5]) == BLOCK_OK);
+    assert(block_flush(&mounted) == BLOCK_OK);
+    assert(block_write_fua(&mounted, 18, buffers[5]) == BLOCK_OK);
+    assert(block_read(&mounted, 18, buffers[6]) == BLOCK_OK);
+    assert(!strcmp(trace, "w17 f w18 f r18") && buffers[6][0] == 0xa5);
+    assert(q.stats.submitted == 4 && q.stats.completed == 4 && q.stats.flushes == 2 && q.stats.fua_writes == 1);
+
+    assert(mounted.queue_io(mounted.queue_context, BLOCK_OP_WRITE, 18, buffers[5], 2, 0) == BLOCK_OK);
+    assert(mounted.queue_io(mounted.queue_context, BLOCK_OP_READ, 18, buffers[6], 2, 0) == BLOCK_OK);
+    assert(!memcmp(buffers[5], buffers[6], 1024));
+    fail_io = true;
+    assert(block_read(&mounted, 18, buffers[6]) == BLOCK_IO);
+    fail_io = false;
+    fail_flush = true;
+    assert(block_write_fua(&mounted, 19, buffers[5]) == BLOCK_IO && q.stats.fua_writes == 1);
+    fail_flush = false;
+    assert(mounted.queue_io(mounted.queue_context, BLOCK_OP_READ, DISK, buffers[6], 1, 0) == BLOCK_ARGUMENT);
+    q.running = true;
+    assert(block_queue_run(&q, 0, 1) == 0 && block_read(&mounted, 18, buffers[6]) == BLOCK_NOT_READY);
+    q.running = false;
 
     /* Invalid requests are refused without queueing. */
     struct block_request bad = request(BLOCK_OP_READ, DISK - 1, 2, buffers[0]);

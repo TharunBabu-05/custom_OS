@@ -200,6 +200,48 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 33 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **570 (2026-12-30): transport integration verified locally; task still open.**
+  VirtIO block and QEMU NVMe attach a queue shared by copies of their block
+  device. FAT32, OurFS v7 and swap use the existing block entry points, which
+  submit cache misses, staged writes and flushes through that queue. Journal
+  publication uses a flush followed by a FUA write. Overlapping reads and
+  writes retain submission order. The VirtIO transport supports up to eight
+  sectors per request, and both QEMU transports wait on completion interrupts
+  when the boot CPU can receive them, with polling for masked or unrouted
+  callers. Host crash replay covered 4,745 queued images and 38 durable log
+  publications. QEMU verified the 4 MiB file and NVMe FAT32 file after an
+  abrupt stop, observed 8,565 VirtIO and 673 NVMe interrupts, and counted 129
+  successful VirtIO FUA writes. The loaded latency tests passed under the
+  existing budgets (p95 40.705 ms initially, 42.735 ms after suppressing
+  device interrupts on the masked polling path). With the test restricted to
+  four host CPUs, loaded p95 was 32.123 ms on the prior kernel and 35.717 ms
+  with the queue. Both passed the existing 50 ms p95 budget.
+  Rebuilding the exact pre-change revision `2ecb4dc` from a source archive
+  and running the same app on both kernels measured sequential 4 MiB
+  write/read times of 1,474/1,235 ms before and 1,204/1,213 ms after;
+  64 random 4 KiB write/read times were 532/272 ms before and 384/243 ms
+  after. A second paired run measured 1,080/1,109 ms before and
+  1,246/1,196 ms after, with random times of 446/276 ms before and
+  375/226 ms after. These are local QEMU measurements with the same fixture
+  and app. The separate NVMe v7 benchmark compares direct polling and queued
+  interrupts in the same kernel, using a disposable 32 MiB fixture. Its full
+  run measured 5,669/781 ms and 6,498/982 ms for sequential writes and reads,
+  and 410/88 ms and 369/55 ms for random writes and reads, respectively.
+  Both NVMe modes preserved the expected file after an abrupt stop. The
+  queue recorded 88,079 interrupts, with zero in direct mode.
+  Masked callers suppress VirtIO interrupts and poll the used ring; other
+  callers arm interrupts before notification to avoid a lost sleep wakeup.
+  The VirtIO swap test moved a 384 MiB working set through a 256 MiB guest
+  in 274 s, verified 86,959 page-outs and 47,616 page-ins with no errors,
+  and completed 2,194,392 queue requests. It joins the USB swap test in the
+  kernel-memory CI group. The host queue has 100% line coverage; its ASan
+  and UBSan suite, queued crash replay, 71 native suites and the four-cut
+  concurrent v7 workload all passed.
+  The queue wrapper still dispatches synchronously. Parking a filesystem
+  transaction requires resumable filesystem state and exclusive ownership
+  across broker passes. Broker offload, hosted CI and physical Pi USB/SD
+  acceptance remain open.
+
 - **601 (2026-12-28): done; QEMU verified locally, CI pending.**
   `drivers/audio/virtio_snd.c` drives QEMU's virtio-sound-device: PCM info,
   48 kHz stereo S16 parameters, prepare/start/stop/release, and four

@@ -11,6 +11,7 @@
  * state after one of the operations: never a partial operation, and never
  * older than the last operation whose writes a flush made durable. */
 #include "block.h"
+#include "block_queue.h"
 #include "ourfs_v7.h"
 #include <assert.h>
 #include <stdio.h>
@@ -213,8 +214,15 @@ static uint32_t next_random(void)
     return random_state;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    bool queued = argc == 2 && !strcmp(argv[1], "--queued");
+    assert(argc == 1 || queued);
+    struct block_queue live_queue, image_queue;
+    if (queued) {
+        block_queue_attach(&live_queue, &live_disk);
+        block_queue_attach(&image_queue, &image_disk);
+    }
     events = malloc(sizeof(*events) * LOG_MAX);
     assert(events);
     build_paths();
@@ -302,5 +310,13 @@ int main(void)
         "PASS: OurFS v7 recovered %u crash images (%u writes, %u flushes, %u operations) to a whole operation's "
         "state, never older than the last flushed one.\n",
         points, event_count, flushes, OPS);
+    if (queued) {
+        assert(
+            live_queue.stats.fua_writes && live_queue.stats.submitted == live_queue.stats.completed &&
+            image_queue.stats.submitted == image_queue.stats.completed);
+        printf(
+            "PASS: queued recovery exercised %llu durable log publications.\n",
+            (unsigned long long)live_queue.stats.fua_writes);
+    }
     return 0;
 }

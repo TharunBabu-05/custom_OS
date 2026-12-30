@@ -156,6 +156,19 @@ static void remember(const struct block_device *device, uint64_t lba, const unsi
     slot->valid |= 1u << sector_slot(lba);
 }
 
+static enum block_result transport_read(const struct block_device *d, uint64_t lba, void *data, unsigned count)
+{
+    if (d->queue_io) { return d->queue_io(d->queue_context, BLOCK_OP_READ, lba, data, count, 0); }
+    return count == 1 ? d->read(d->context, lba, data) : d->read_batch(d->context, lba, data, count);
+}
+
+static enum block_result
+transport_write(const struct block_device *d, uint64_t lba, const void *data, unsigned count, unsigned flags)
+{
+    if (d->queue_io) { return d->queue_io(d->queue_context, BLOCK_OP_WRITE, lba, (void *)data, count, flags); }
+    return count == 1 ? d->write(d->context, lba, data) : d->write_batch(d->context, lba, data, count);
+}
+
 static enum block_result read_window(const struct block_device *device, uint64_t lba, void *sector, unsigned contiguous)
 {
     if (!device || !device->read || !sector || !contiguous) { return BLOCK_ARGUMENT; }
@@ -167,7 +180,7 @@ static enum block_result read_window(const struct block_device *device, uint64_t
             return state;
         }
     }
-    if (!device->cached || !backing) { return device->read(device->context, lba, sector); }
+    if (!device->cached || !backing) { return transport_read(device, lba, sector, 1); }
     struct cache_page *e = cache_find(device, lba);
     if (e) {
         ++cache_hits;
@@ -182,12 +195,12 @@ static enum block_result read_window(const struct block_device *device, uint64_t
         ++count;
     }
     if (count == 1) {
-        enum block_result r = device->read(device->context, lba, sector);
+        enum block_result r = transport_read(device, lba, sector, 1);
         if (r == BLOCK_OK) { remember(device, lba, sector); }
         return r;
     }
     unsigned char data[BLOCK_MAX_BATCH_SECTORS * 512];
-    enum block_result r = device->read_batch(device->context, lba, data, count);
+    enum block_result r = transport_read(device, lba, data, count);
     if (r != BLOCK_OK) { return r; }
     ++read_ahead_batches;
     read_ahead_sectors += count - 1;
@@ -243,7 +256,9 @@ static enum block_result drain_oldest(const struct block_device *device)
             }
         }
         unsigned total = count + from_next;
-        enum block_result result = device->write_batch(device->context, page->first + first, bytes, total);
+        enum block_result result = device->queue_io
+            ? transport_write(device, page->first + first, bytes, total, 0)
+            : device->write_batch(device->context, page->first + first, bytes, total);
         if (result != BLOCK_OK) { return result; }
         block_cache_invalidate(device, page->first + first, total);
         page->dirty &= ~(((1u << count) - 1) << first);
@@ -312,7 +327,8 @@ void block_discard_staged(const struct block_device *device)
     }
 }
 
-enum block_result block_write(const struct block_device *device, uint64_t lba, const void *sector)
+static enum block_result
+write_sector(const struct block_device *device, uint64_t lba, const void *sector, unsigned flags)
 {
     if (!device || !sector) { return BLOCK_ARGUMENT; }
     if (lba >= device->sectors) { return BLOCK_RANGE; }
@@ -325,9 +341,22 @@ enum block_result block_write(const struct block_device *device, uint64_t lba, c
     /* Any write through the same transport makes a cached copy stale. */
     struct cache_page *e = cache_find(device, lba);
     if (e) { e->valid &= ~(1u << sector_slot(lba)); }
-    enum block_result r = device->write(device->context, lba, sector);
+    enum block_result r = transport_write(device, lba, sector, 1, flags);
     if (r == BLOCK_OK && device->io_stats) { ++device->io_stats->write_sectors; }
     return r;
+}
+enum block_result block_write(const struct block_device *device, uint64_t lba, const void *sector)
+{ return write_sector(device, lba, sector, 0); }
+
+enum block_result block_write_fua(const struct block_device *device, uint64_t lba, const void *sector)
+{
+    bool queued = device && device->queue_io;
+    enum block_result result = write_sector(device, lba, sector, queued ? BLOCK_REQ_FUA : 0);
+    if (result != BLOCK_OK) { return result; }
+    if (!queued) { return block_flush(device); }
+    ++syncs;
+    if (device->io_stats) { ++device->io_stats->flushes; }
+    return BLOCK_OK;
 }
 enum block_result block_flush(const struct block_device *device)
 {
@@ -337,7 +366,8 @@ enum block_result block_flush(const struct block_device *device)
         enum block_result result = drain_stage(device);
         if (result != BLOCK_OK) { return result; }
     }
-    enum block_result result = device->flush(device->context);
+    enum block_result result = device->queue_io ? device->queue_io(device->queue_context, BLOCK_OP_FLUSH, 0, NULL, 0, 0)
+                                                : device->flush(device->context);
     if (result == BLOCK_OK) {
         ++syncs;
         if (device->io_stats) { ++device->io_stats->flushes; }

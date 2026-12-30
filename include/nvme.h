@@ -21,6 +21,9 @@ struct nvme_io_ops {
     uint64_t dma_base;
     void *phys_base;
     bool msix_irq;
+    /* Optional interrupt wait for QEMU I/O completions. The adapter checks
+     * the CQ phase again with interrupts masked before sleeping. */
+    void (*wait_completion)(volatile uint32_t *, unsigned phase, uint64_t deadline);
 };
 
 struct nvme_controller {

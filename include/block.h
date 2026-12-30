@@ -14,6 +14,8 @@ enum block_result {
     BLOCK_STALL
 };
 enum { BLOCK_BATCH_SECTORS = 3, BLOCK_MAX_BATCH_SECTORS = 8 };
+enum block_op { BLOCK_OP_READ, BLOCK_OP_WRITE, BLOCK_OP_FLUSH };
+enum { BLOCK_REQ_FUA = 1 };
 struct block_io_stats {
     uint64_t read_sectors, write_sectors, flushes, write_batches;
     unsigned dirty_pages;
@@ -37,6 +39,10 @@ struct block_device {
     enum block_result (*discard)(void *context, uint64_t lba, unsigned sectors);
     struct block_io_stats *io_stats;
     unsigned batch_sectors; /* Zero uses the legacy controller limit. */
+    /* Optional queue at the transport boundary. Cache and fault accounting
+     * remain in the block layer; callers still own their buffers until return. */
+    void *queue_context;
+    enum block_result (*queue_io)(void *, enum block_op, uint64_t, void *, unsigned, unsigned);
 };
 /* Sectors one read_batch call may move on this device. */
 unsigned block_batch_limit(const struct block_device *);
@@ -46,6 +52,7 @@ enum block_result block_read_window(const struct block_device *device, uint64_t 
  * The owner must keep the cache frozen until all readers have returned. */
 bool block_cache_peek(const struct block_device *, uint64_t lba, void *buffer);
 enum block_result block_write(const struct block_device *device, uint64_t lba, const void *sector);
+enum block_result block_write_fua(const struct block_device *device, uint64_t lba, const void *sector);
 enum block_result block_flush(const struct block_device *device);
 enum block_result block_discard(const struct block_device *, uint64_t lba, unsigned sectors);
 /* A boot-CPU transaction may queue dirty sectors across several pages.

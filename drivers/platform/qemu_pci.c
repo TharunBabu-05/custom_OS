@@ -181,7 +181,7 @@ bool qemu_pci_msix_open(
     void *context)
 {
     uintptr_t frame = v2m_frame();
-    if (!irq || !pci || !frame || !pci->ticket || irq->route.ticket || !cpu || !ack) { return false; }
+    if (!irq || !pci || !frame || !pci->ticket || irq->route.ticket || irq->boot_route.ticket || !ack) { return false; }
     unsigned cap = pci_find_capability(pci->config, 0x11);
     if (!cap || cap > 0xf4) { return false; }
     uint16_t control = (uint16_t)(pci_config_read(pci->config, cap) >> 16);
@@ -200,8 +200,10 @@ bool qemu_pci_msix_open(
     irq->control = control;
     for (unsigned i = 0; i < 4; ++i) { irq->saved[i] = pci_config_read(irq->table, i * 4); }
     for (unsigned id = first; id < first + count; ++id) {
-        if (!irq_worker_open(&irq->route, "qemu-msix", id, cpu, true, ack, context)) {
-            if (irq->route.ticket) { return false; }
+        bool opened = cpu ? irq_worker_open(&irq->route, "qemu-msix", id, cpu, true, ack, context)
+                          : irq_peripheral_open(&irq->boot_route, "qemu-msix", id, true, ack, NULL, context);
+        if (!opened) {
+            if (irq->route.ticket || irq->boot_route.ticket) { return false; }
             continue;
         }
         irq->irq = (uint16_t)id;
@@ -218,10 +220,12 @@ bool qemu_pci_msix_open(
 }
 bool qemu_pci_msix_close(struct pci_msix *irq, bool source_quiesced)
 {
-    if (!irq->route.ticket) { return true; }
+    if (!irq->route.ticket && !irq->boot_route.ticket) { return true; }
     pci_config_write16(irq->config, irq->cap + 2, irq->control | 0x4000);
     pci_config_write(irq->table, 12, 1);
-    if (!irq_worker_close(&irq->route, source_quiesced)) { return false; }
+    if (!irq_worker_close(&irq->route, source_quiesced) || !irq_peripheral_close(&irq->boot_route, source_quiesced)) {
+        return false;
+    }
     for (unsigned i = 0; i < 4; ++i) { pci_config_write(irq->table, i * 4, irq->saved[i]); }
     pci_config_write16(irq->config, irq->cap + 2, irq->control);
     *irq = (struct pci_msix){0};
@@ -229,8 +233,8 @@ bool qemu_pci_msix_close(struct pci_msix *irq, bool source_quiesced)
 }
 bool qemu_pci_msix_forget(struct pci_msix *irq)
 {
-    if (!irq->route.ticket) { return true; }
-    if (!irq_worker_close(&irq->route, true)) { return false; }
+    if (!irq->route.ticket && !irq->boot_route.ticket) { return true; }
+    if (!irq_worker_close(&irq->route, true) || !irq_peripheral_close(&irq->boot_route, true)) { return false; }
     *irq = (struct pci_msix){0};
     return true;
 }

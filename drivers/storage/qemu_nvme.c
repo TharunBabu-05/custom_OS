@@ -4,13 +4,16 @@
 #include "device_binding.h"
 #include "dma_mapping.h"
 #include "nvme.h"
+#include "block_queue.h"
 #include "vfs.h"
 #include "storage_cut.h"
 #include "console.h"
 #include "cpu.h"
 #include "crypto.h"
+#include "heap.h"
 #include "memory.h"
 #include "mmu.h"
+#include "ourfs_v7.h"
 #include "resources.h"
 #include "smmuv3.h"
 #include "smp.h"
@@ -19,6 +22,7 @@
 
 struct nvme_slot {
     struct nvme_controller core;
+    struct block_queue request_queue;
     struct qemu_pci pci;
     struct smmu_domain domain;
     struct pci_msix msix;
@@ -29,6 +33,8 @@ struct nvme_slot {
     uint64_t physical;
     unsigned ticket;
     uint32_t namespace_id;
+    uint64_t completion_irqs;
+    bool poll_only;
 };
 static struct nvme_slot controller[2];
 enum removable_transport { REMOVABLE_NONE, REMOVABLE_NVME, REMOVABLE_USB };
@@ -136,20 +142,39 @@ static bool release_domain(void *context, enum device_remove mode)
 
 static bool signal_ack(void *context)
 {
-    (void)context;
+    struct nvme_slot *nv = context;
+    if (!nv->irq_cpu) { ++nv->completion_irqs; }
     return true;
 }
 
 static bool acquire_irq(void *context)
 {
     struct nvme_slot *nv = context;
-    return !nv->irq_cpu || (!smmu_enabled() && qemu_pci_msix_open(&nv->msix, &nv->pci, 0, nv->irq_cpu, signal_ack, nv));
+    nv->completion_irqs = 0;
+    if (nv->poll_only) { return true; }
+    if (!smmu_enabled() && irq_timer_running() &&
+        qemu_pci_msix_open(&nv->msix, &nv->pci, 0, nv->irq_cpu, signal_ack, nv)) {
+        return true;
+    }
+    /* Explicit worker diagnostics require their requested route. An ordinary
+     * mount can poll if the controller or interrupt route is unavailable. */
+    return !nv->irq_cpu && !nv->msix.route.ticket && !nv->msix.boot_route.ticket;
 }
 
 static bool release_irq(void *context, enum device_remove mode)
 {
     struct nvme_slot *nv = context;
     return mode == DEVICE_SURPRISE ? qemu_pci_msix_forget(&nv->msix) : qemu_pci_msix_close(&nv->msix, true);
+}
+
+static void wait_completion(volatile uint32_t *status, unsigned phase, uint64_t deadline)
+{
+    uint64_t flags;
+    __asm__ volatile("mrs %0, daif" : "=r"(flags));
+    if (flags & 0x80) { return; }
+    flags = irq_save();
+    if (((*status >> 16) & 1u) != phase) { irq_idle_wait(flags, deadline, true); }
+    irq_restore(flags);
 }
 
 static bool acquire_controller(void *context)
@@ -163,7 +188,8 @@ static bool acquire_controller(void *context)
         .hz = timer_frequency(),
         .dma_base = nv->dma.segment[0].bus,
         .phys_base = (void *)(uintptr_t)nv->physical,
-        .msix_irq = nv->msix.irq != 0};
+        .msix_irq = nv->msix.irq != 0,
+        .wait_completion = nv->msix.boot_route.bound ? wait_completion : NULL};
     if (nvme_core_init_namespace(&nv->core, &ops, nv->namespace_id)) { return true; }
     console_write("NVMe controller enable or Identify failed, CSTS=");
     console_hex(read_reg((void *)nv->pci.mmio, 0x1c));
@@ -209,6 +235,100 @@ static bool start_namespace(struct nvme_slot *nv, uintptr_t dtb, unsigned index,
 static bool start(struct nvme_slot *nv, uintptr_t dtb, unsigned index, const char *irq_cpu)
 { return start_namespace(nv, dtb, index, irq_cpu, 0); }
 
+enum { BENCH_PAGE = 4096, BENCH_PAGES = 1024, BENCH_RANDOM = 64, BENCH_FIRST = 2048, BENCH_MIB = 32 };
+static const char bench_path[] = "/queue-bench";
+
+static bool benchmark_spare(const struct block_device *device, struct ourfs_v7_volume *volume)
+{
+    static const char signature[] = "OUROS-NVME-BENCH-V1";
+    unsigned char mbr[512];
+    size_t length;
+    bool committed, directory;
+    uint64_t bytes;
+    return device->sectors == BENCH_FIRST + BENCH_MIB * 2048 && block_read(device, 0, mbr) == BLOCK_OK &&
+        crypto_equal(mbr, signature, sizeof(signature)) && ourfs_v7_volume_open(volume, device, BENCH_FIRST) == FS_OK &&
+        volume->blocks == BENCH_MIB * 256 && (volume->features & OURFS_V7_PATH_COW) &&
+        ourfs_v7_check(&volume->journal, &committed) == FS_OK && !committed &&
+        ourfs_v7_read(volume, "/bench-fixture", 0, mbr, sizeof(mbr), &length) == FS_OK && length == sizeof(signature) &&
+        crypto_equal(mbr, signature, length) && ourfs_v7_stat(volume, bench_path, &directory, &bytes) == FS_NOT_FOUND;
+}
+
+static bool benchmark_phase(
+    const struct ourfs_v7_volume *volume, struct ourfs_v7_mutation *work, unsigned inode, unsigned char *page,
+    bool random, bool write)
+{
+    unsigned pages = random ? BENCH_RANDOM : BENCH_PAGES;
+    for (unsigned i = 0; i < pages; ++i) {
+        unsigned index = random ? (i * 73 + 19) % BENCH_PAGES : i;
+        unsigned char value = (unsigned char)(random ? 255 - i : index % 251);
+        unsigned offset = index * BENCH_PAGE;
+        if (write) {
+            memset(page, value, BENCH_PAGE);
+            if (ourfs_v7_patch_inode(volume, work, inode, BENCH_PAGES * BENCH_PAGE, offset, page, BENCH_PAGE) !=
+                FS_OK) {
+                return false;
+            }
+        } else {
+            size_t count;
+            if (ourfs_v7_read_inode(volume, inode, offset, page, BENCH_PAGE, &count) != FS_OK || count != BENCH_PAGE) {
+                return false;
+            }
+            for (unsigned j = 0; j < BENCH_PAGE; ++j) {
+                if (page[j] != value) { return false; }
+            }
+        }
+    }
+    return !write || block_flush(volume->device) == BLOCK_OK;
+}
+
+static void nvme_benchmark(uintptr_t dtb, bool direct)
+{
+    struct nvme_slot *nv = &controller[0];
+    if (nv->binding.state != DEVICE_DETACHED) {
+        console_write("NVMe benchmark needs a detached spare.\n");
+        return;
+    }
+    nv->poll_only = direct;
+    bool attached = start(nv, dtb, 0, NULL);
+    nv->poll_only = false;
+    if (!attached) {
+        console_write("NVMe benchmark attachment failed.\n");
+        return;
+    }
+    struct block_device disk;
+    nvme_core_block_device(&nv->core, "nvme", true, &disk);
+    if (!direct) { block_queue_attach(&nv->request_queue, &disk); }
+    struct ourfs_v7_volume volume;
+    unsigned inode;
+    bool ok = benchmark_spare(&disk, &volume);
+    struct ourfs_v7_mutation *work = ok ? kmalloc(sizeof(*work)) : NULL;
+    unsigned char *page = work ? kmalloc(BENCH_PAGE) : NULL;
+    ok = page && ourfs_v7_replace(&volume, work, bench_path, 0, 0, NULL, 0, false) == FS_OK &&
+        ourfs_v7_file_id(&volume, bench_path, &inode) == FS_OK;
+    uint64_t times[4], hz = timer_frequency();
+    for (unsigned i = 0; ok && i < 4; ++i) {
+        uint64_t start = timer_ticks();
+        ok = benchmark_phase(&volume, work, inode, page, i >= 2, !(i & 1));
+        times[i] = (timer_ticks() - start) * 1000000 / hz;
+    }
+    if (page) { (void)kfree(page); }
+    if (work) { (void)kfree(work); }
+    uint64_t interrupts = nv->completion_irqs;
+    if (!shutdown(nv) || !ok) {
+        console_write("NVMe benchmark failed or spare fixture refused.\n");
+        return;
+    }
+    static const char *const fields[] = {" seq_write_us=", " seq_read_us=", " random_write_us=", " random_read_us="};
+    console_write(direct ? "NVMe v7 bench direct" : "NVMe v7 bench queued");
+    for (unsigned i = 0; i < 4; ++i) {
+        console_write(fields[i]);
+        console_u64(times[i]);
+    }
+    console_write(" irq_completions=");
+    console_u64(interrupts);
+    console_write("\n");
+}
+
 bool qemu_nvme_fault(unsigned index)
 {
     if (index >= 2u || !controller[index].core.ready) { return false; }
@@ -220,6 +340,7 @@ bool qemu_nvme_attach(uintptr_t dtb, unsigned index, struct block_device *device
 {
     if (index >= 2u || !device || !start(&controller[index], dtb, index, NULL)) { return false; }
     nvme_core_block_device(&controller[index].core, "nvme", true, device);
+    block_queue_attach(&controller[index].request_queue, device);
     return true;
 }
 
@@ -249,6 +370,11 @@ static bool write_fixture(struct nvme_controller *nv)
 
 bool qemu_nvme_command(const char *line, uintptr_t dtb)
 {
+    bool direct = qemu_command_is(line, "nvmebench direct");
+    if (direct || qemu_command_is(line, "nvmebench")) {
+        nvme_benchmark(dtb, direct);
+        return true;
+    }
     if (qemu_command_is(line, "nvmetest smmu-pair")) {
         struct nvme_slot *first = &controller[0], *second = &controller[1];
         if (!smmu_enabled() || first->binding.state != DEVICE_DETACHED || second->binding.state != DEVICE_DETACHED) {
@@ -292,6 +418,16 @@ bool qemu_nvme_command(const char *line, uintptr_t dtb)
             console_write(" sectors=");
             console_u64(controller[0].core.sectors);
             console_write(vfs_removable_mounted() ? " mount=/removable\n" : " unmounted\n");
+            const struct block_queue_stats *stats = &controller[0].request_queue.stats;
+            console_write("NVMe block queue submitted=");
+            console_u64(stats->submitted);
+            console_write(" completed=");
+            console_u64(stats->completed);
+            console_write(" flushes=");
+            console_u64(stats->flushes);
+            console_write(" irq_completions=");
+            console_u64(controller[0].completion_irqs);
+            console_write("\n");
         } else {
             console_write("not attached\n");
         }
@@ -351,6 +487,7 @@ bool qemu_nvme_command(const char *line, uintptr_t dtb)
             return true;
         } else {
             nvme_core_block_device(&controller[0].core, "nvme", true, &device);
+            block_queue_attach(&controller[0].request_queue, &device);
             removable = REMOVABLE_NVME;
         }
         bool writable = qemu_command_is(line, "removable mount rw") || qemu_command_is(line, "removable mount usb rw");

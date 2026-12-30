@@ -438,6 +438,67 @@ static int v7_stream(void)
     return 0;
 }
 
+/* Task 570: identical timed workload before and after a transport change. */
+static int v7_queue_bench(void)
+{
+    enum { PAGE_BYTES = 4096, PAGES = 1024, RANDOM_PAGES = 64, RUN_PAGES = UOS_V7_STREAM_BYTES / PAGE_BYTES };
+    int64_t mapping = uos_mmap(NULL, UOS_V7_STREAM_BYTES, UOS_READ | UOS_WRITE, UOS_MAP_PRIVATE | UOS_MAP_ANON, 0, 0);
+    if (mapping <= 0) { return 1; }
+    unsigned char *buffer = (void *)(uintptr_t)mapping;
+    int64_t fd = uos_open("/data/queue-bench", UOS_READ | UOS_WRITE | UOS_CREATE | UOS_TRUNC);
+    if (fd < 0) {
+        (void)uos_munmap(buffer, UOS_V7_STREAM_BYTES);
+        return 2;
+    }
+    int result = 3;
+    uint64_t start = (uint64_t)uos_time_us();
+    for (unsigned page = 0; page < PAGES; page += RUN_PAGES) {
+        for (unsigned i = 0; i < RUN_PAGES; ++i) { memset(buffer + i * PAGE_BYTES, (page + i) % 251, PAGE_BYTES); }
+        if (uos_pwrite(fd, buffer, UOS_V7_STREAM_BYTES, (uint64_t)page * PAGE_BYTES) != UOS_V7_STREAM_BYTES) {
+            goto done;
+        }
+    }
+    if (uos_sync()) { goto done; }
+    uint64_t sequential_write = (uint64_t)uos_time_us() - start;
+    start = (uint64_t)uos_time_us();
+    for (unsigned page = 0; page < PAGES; ++page) {
+        for (unsigned sector = 0; sector < PAGE_BYTES; sector += 512) {
+            if (uos_pread(fd, buffer + sector, 512, (uint64_t)page * PAGE_BYTES + sector) != 512) { goto done; }
+        }
+        for (unsigned i = 0; i < PAGE_BYTES; ++i) {
+            if (buffer[i] != page % 251) { goto done; }
+        }
+    }
+    uint64_t sequential_read = (uint64_t)uos_time_us() - start;
+    start = (uint64_t)uos_time_us();
+    for (unsigned i = 0; i < RANDOM_PAGES; ++i) {
+        unsigned page = (i * 73 + 19) % PAGES;
+        memset(buffer, 255 - i, PAGE_BYTES);
+        if (uos_pwrite(fd, buffer, PAGE_BYTES, (uint64_t)page * PAGE_BYTES) != PAGE_BYTES) { goto done; }
+    }
+    if (uos_sync()) { goto done; }
+    uint64_t random_write = (uint64_t)uos_time_us() - start;
+    start = (uint64_t)uos_time_us();
+    for (unsigned i = 0; i < RANDOM_PAGES; ++i) {
+        unsigned page = (i * 73 + 19) % PAGES;
+        for (unsigned sector = 0; sector < PAGE_BYTES; sector += 512) {
+            if (uos_pread(fd, buffer + sector, 512, (uint64_t)page * PAGE_BYTES + sector) != 512) { goto done; }
+        }
+        for (unsigned j = 0; j < PAGE_BYTES; ++j) {
+            if (buffer[j] != 255 - i) { goto done; }
+        }
+    }
+    printf(
+        "Block file bench seq_write_us=%llu seq_read_us=%llu random_write_us=%llu random_read_us=%llu\n",
+        (unsigned long long)sequential_write, (unsigned long long)sequential_read, (unsigned long long)random_write,
+        (unsigned long long)((uint64_t)uos_time_us() - start));
+    result = 0;
+done:
+    if (uos_close(fd)) { result = 4; }
+    if (uos_munmap(buffer, UOS_V7_STREAM_BYTES)) { result = 4; }
+    return result;
+}
+
 static int v7_mapping(const char *mode)
 {
     const char *path = "/data/mapped";
@@ -658,6 +719,7 @@ int app_main(void)
     if (uos_argc() != 2 || uos_arg(1, mode, sizeof(mode)) <= 0) { return 2; }
     if (!strcmp(mode, "v7-large")) { return v7_large(); }
     if (!strcmp(mode, "v7-stream")) { return v7_stream(); }
+    if (!strcmp(mode, "v7-queue")) { return v7_queue_bench(); }
     if (!strcmp(mode, "v7-many")) { return v7_create_many(); }
     if (!strcmp(mode, "v7-quota")) { return v7_quota_worker(); }
     if (!strcmp(mode, "v7-lifetime")) { return v7_lifetime(false); }
