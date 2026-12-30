@@ -29,7 +29,8 @@
 enum { NET_HEADER = 12 };
 static struct virtio_mmio nic;
 static uint16_t rx_index, tx_index;
-static bool tx_pending, ready, sockets;
+static unsigned tx_pending, tx_peak, offered_pairs;
+static bool ready, sockets;
 /* Completions arrive by interrupt (task 530): the handler acknowledges the
  * device and makes the network worker due at once. The 10 ms poll stays
  * for protocol timers, and `qnet irq off` keeps the polled path. */
@@ -68,33 +69,42 @@ static struct {
     struct ethernet_ipv4 ipv4;
     uint8_t mac[6];
     uint16_t rx, tx;
-    bool tx_pending, online;
+    unsigned tx_pending;
+    bool online;
 } backup;
 static bool primary_paused;
 static uint8_t primary_secret[32];
 
 static uint64_t milliseconds(void *ctx);
-static enum block_result
-queue_send(struct virtio_mmio *device, uint16_t *index, bool *pending, const void *frame, size_t bytes, uint64_t *count)
+static enum block_result queue_send(
+    struct virtio_mmio *device, uint16_t *index, unsigned *pending, const void *frame, size_t bytes, uint64_t *count)
 {
     if (!device->base || bytes < 14 || bytes > VIRTIO_BUFFER_SIZE - NET_HEADER) { return BLOCK_ARGUMENT; }
     struct virtio_queue *q = &device->queues[1];
-    if (*pending) {
+    for (unsigned i = 0; i < VIRTIO_QUEUE_SIZE && *pending; ++i) {
         unsigned length;
         int id = virtio_queue_pop(q, index, &length);
-        if (id == -1) { return BLOCK_NOT_READY; }
-        if (id != 0 || length) { return BLOCK_IO; }
-        *pending = false;
+        if (id == -1) { break; }
+        if (id < 0 || length || !(*pending & (1u << id))) { return BLOCK_IO; }
+        *pending &= ~(1u << id);
     }
+    unsigned free = ((1u << VIRTIO_QUEUE_SIZE) - 1) & ~*pending;
+    if (!free) { return BLOCK_NOT_READY; }
     unsigned interface = device == &backup.nic ? UOS_FW_QEMU_SECONDARY : UOS_FW_QEMU_PRIMARY;
     if (!firewall_frame_on(interface, UOS_FW_OUT, frame, bytes, milliseconds(NULL))) { return BLOCK_OK; }
-    uint8_t *buffer = q->buffers[0];
+    unsigned id = (unsigned)__builtin_ctz(free);
+    uint8_t *buffer = q->buffers[id];
     memset(buffer, 0, NET_HEADER);
     memcpy(buffer + NET_HEADER, frame, bytes);
-    virtio_mmio_submit(device, 1, 0, (unsigned)bytes + NET_HEADER, false);
+    virtio_mmio_submit(device, 1, id, (unsigned)bytes + NET_HEADER, false);
     virtio_mmio_write(device->base, VMMIO_NOTIFY, 1);
-    *pending = true;
-    if (count) { ++*count; }
+    *pending |= 1u << id;
+    if (count) {
+        ++*count;
+        unsigned depth = 0;
+        for (unsigned bits = *pending; bits; bits &= bits - 1) { ++depth; }
+        if (depth > tx_peak) { tx_peak = depth; }
+    }
     return BLOCK_OK;
 }
 
@@ -388,7 +398,7 @@ static bool backup_start(const uint8_t address[4], const uint8_t gateway[4])
         return false;
     }
     backup.rx = backup.tx = 0;
-    backup.tx_pending = false;
+    backup.tx_pending = 0;
     for (unsigned i = 0; i < VIRTIO_QUEUE_SIZE; ++i) {
         virtio_mmio_submit(&backup.nic, 0, i, VIRTIO_BUFFER_SIZE, true);
     }
@@ -851,6 +861,14 @@ static bool start(void)
     }
     uint32_t generation = virtio_mmio_read(nic.base, VMMIO_CONFIG_GENERATION);
     for (unsigned i = 0; i < 6; ++i) { mac[i] = *(volatile uint8_t *)(nic.base + VMMIO_CONFIG + i); }
+    /* Read the device's offered MQ capacity. The control queue would be
+     * needed to activate extra pairs; the current backend uses pair zero. */
+    virtio_mmio_write(nic.base, VMMIO_FEATURE_SEL, 0);
+    offered_pairs = 1;
+    if (virtio_mmio_read(nic.base, VMMIO_FEATURES) & (1u << 22)) {
+        volatile const uint8_t *config = (const void *)(nic.base + VMMIO_CONFIG);
+        offered_pairs = (unsigned)config[8] | (unsigned)config[9] << 8;
+    }
     if (virtio_mmio_read(nic.base, VMMIO_CONFIG_GENERATION) != generation || (mac[0] & 1)) {
         (void)virtio_mmio_release(&nic);
         return false;
@@ -858,7 +876,7 @@ static bool start(void)
     rx_index = 0;
     tx_index = 0;
     received = sent = 0;
-    tx_pending = false;
+    tx_pending = tx_peak = 0;
     dhcp = (struct dhcp_client){0};
     renewal = (struct dhcp_renewal){0};
     probe = (struct netprobe){0};
@@ -1292,6 +1310,10 @@ bool qemu_network_command(const char *line)
         console_u64(dns.ttl);
         console_write(" CNAME_hops=");
         console_u64(dns.cnames);
+        console_write(" queue_pairs=1 offered_pairs=");
+        console_u64(offered_pairs);
+        console_write(" tx_peak=");
+        console_u64(tx_peak);
         console_write("\n");
         if (ready) {
             console_write("IPv6 link-local=");

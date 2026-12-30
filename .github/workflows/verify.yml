@@ -786,6 +786,8 @@ jobs:
           & scripts/test-virtio-net-qemu.ps1 -Image $image
           python scripts/test-virtio-net-irq-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-virtio-net-irq-qemu.py $image --socket-smp
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-distributed-qemu.py --image $image --fixtures build/handoff-test/distributed-fixtures --only multicast
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Remote attestation over HTTPS and five tampering cases (task 595).
@@ -850,6 +852,8 @@ jobs:
             build/handoff-test/network-services/*.pcap
             build/handoff-test/network-services/network-regression.json
             build/handoff-test/network-services/service-fairness.json
+            build/virtio-net-irq/*.json
+            build/virtio-net-irq/*.log
             build/network-resilience/*.json
             build/network-resilience/*.pcap
             build/network-boot/*.log

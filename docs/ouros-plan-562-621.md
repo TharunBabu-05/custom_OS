@@ -200,6 +200,34 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 34 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **587 (2026-12-30): partial; multicore socket calls verified locally.**
+  Raw TCP connect, accept, status, read, write, shutdown and close, and UDP
+  open, nonblocking receive, send and close can run in user slices. A
+  per-protocol admission lock protects table lifetimes and token-striped
+  locks serialize aliases while allowing independent data calls. Numbered
+  socket data calls share those guards. Blocking waits, thread-owned raw
+  calls, descriptor installation and other policy-sensitive operations
+  retain the broker path. Connect events are reported to the security
+  monitor at the round boundary before further syscalls. VirtIO-net can have
+  up to eight transmit descriptors outstanding and validates completion
+  identity before reclaiming a slot. The QEMU user-network backend reports
+  one offered hardware pair even with `mq=on`.
+  The four-stream fixture pins one echo server to each CPU. With the same
+  four streams on one CPU it measured 521 KiB/s, and 694 KiB/s on four CPUs
+  (1.33x). All 1 MiB of echoed data matched. The 6,123 local data calls were
+  distributed 1,531/1,530/1,531/1,531 across CPUs 0–3, with zero brokered
+  data calls. TCP connect and UDP echo also passed on the debug kernel;
+  worker I/O lock checks and the broker fork-storm regression passed.
+  The original IRQ, packet-capture, IPv4/IPv6-only and 14-case PKIX
+  regressions passed on the refreshed local fixture. The signed deployment,
+  listener rollout, admission quota and HTTP/SSH fairness tests also passed.
+  Host OpenSSL interoperability and the complete TLS 1.3 QEMU suite passed,
+  including session resumption, HTTPS range resume, trust persistence,
+  DNS fallback, firewall enforcement and fragment reassembly.
+  `--socket-smp` runs the functional check in CI, and `--require-scaling` enforces the
+  remaining 2.5x acceptance target. The software flow queues, parallel
+  protocol service and numbered socket lifecycle calls are still open.
+
 - **570 (2026-12-30): done; host and QEMU verified locally, CI pending.**
   VirtIO block and QEMU NVMe attach a queue shared by copies of their block
   device. FAT32, OurFS v7 and swap use the existing block entry points, which

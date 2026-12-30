@@ -1310,11 +1310,132 @@ brokered:
     return 0;
 }
 
-/* Descriptor installation and socket packet processing run at the round
- * boundary. Within a round, aliases serialize on the same socket token. */
+/* Link service runs at the round boundary. A short admission lock protects
+ * socket table identity across slices; independent data calls hold only
+ * their token stripe. Lifecycle calls require every admitted data call to
+ * have returned before they can allocate, recycle or detach a socket. */
+struct slice_socket_table {
+    struct smp_lock gate, stripe[16];
+    bool active[SMP_LOCK_SLOTS];
+};
+static struct slice_socket_table slice_sockets[2];
+
+static bool slice_socket_enter(bool udp, uint64_t token, bool lifecycle, uint64_t hz)
+{
+    struct slice_socket_table *table = &slice_sockets[udp];
+    unsigned cpu = smp_current_slot();
+    if (!smp_lock_acquire_class(&table->gate, cpu, timer_ticks(), hz / 1000 + 1, LOCK_SOCKET)) { return false; }
+    if (lifecycle) {
+        for (unsigned i = 0; i < SMP_LOCK_SLOTS; ++i) {
+            if (__atomic_load_n(&table->active[i], __ATOMIC_ACQUIRE)) {
+                smp_lock_release(&table->gate, cpu);
+                return false;
+            }
+        }
+        return true;
+    }
+    __atomic_store_n(&table->active[cpu], true, __ATOMIC_RELEASE);
+    smp_lock_release(&table->gate, cpu);
+    if (smp_lock_acquire_class(&table->stripe[token % 16], cpu, timer_ticks(), hz / 1000 + 1, LOCK_SOCKET)) {
+        return true;
+    }
+    __atomic_store_n(&table->active[cpu], false, __ATOMIC_RELEASE);
+    return false;
+}
+
+static void slice_socket_leave(bool udp, uint64_t token, bool lifecycle)
+{
+    struct slice_socket_table *table = &slice_sockets[udp];
+    unsigned cpu = smp_current_slot();
+    if (lifecycle) {
+        smp_lock_release(&table->gate, cpu);
+    } else {
+        smp_lock_release(&table->stripe[token % 16], cpu);
+        __atomic_store_n(&table->active[cpu], false, __ATOMIC_RELEASE);
+    }
+}
+
+static unsigned slice_raw_socket(struct smp_user_slice *slice, struct exception_frame *f)
+{
+    struct process *p = (struct process *)slice->process;
+    uint64_t call = ARCH_SYSCALL_NUMBER(f), token = ARCH_SYSCALL_ARG(f, 0), address = ARCH_SYSCALL_ARG(f, 1),
+             bytes = ARCH_SYSCALL_ARG(f, 2);
+    bool udp = call >= UOS_SYS_UDP_OPEN && call <= UOS_SYS_UDP_CLOSE;
+    if (!udp && !(call >= UOS_SYS_TCP_OPEN && call <= UOS_SYS_TCP_CLOSE) && call != UOS_SYS_TCP_ACCEPT &&
+        call != UOS_SYS_TCP_SHUTDOWN) {
+        return 0;
+    }
+    if (!p || !slice->raw_sockets || proc_poll_tables || !(slice->permissions & UOS_ALLOW_NETWORK)) { return 0; }
+    bool opening = call == UOS_SYS_TCP_OPEN || call == UOS_SYS_UDP_OPEN;
+    if (!opening && proc_numbered_socket_token(p, token, udp)) { return 0; }
+    bool reading = call == UOS_SYS_TCP_READ || call == UOS_SYS_UDP_RECV;
+    bool writing = call == UOS_SYS_TCP_WRITE || call == UOS_SYS_UDP_SEND;
+    bool lifecycle = !reading && !writing && call != UOS_SYS_TCP_STATUS && call != UOS_SYS_TCP_SHUTDOWN;
+    if (call == UOS_SYS_UDP_RECV && ARCH_SYSCALL_ARG(f, 3)) { return 0; }
+    unsigned char buffer[UDP_IPV6_BYTES];
+    struct uos_tcp_peer tcp_peer;
+    struct uos_udp_peer udp_peer;
+    if (reading || writing) {
+        if (bytes > (udp ? sizeof(buffer) : UOS_TCP_MAX_BYTES) || !slice_user_access(address, (size_t)bytes, reading)) {
+            return 0;
+        }
+        if (writing) { slice_usercopy(address, buffer, (size_t)bytes, false); }
+    } else if (opening) {
+        if (udp) {
+            if (p->namespaces.signed_sandbox || !slice_user_access(token, sizeof(udp_peer), false)) { return 0; }
+            slice_usercopy(token, &udp_peer, sizeof(udp_peer), false);
+        } else {
+            if (slice->connect_port || !slice_user_access(token, sizeof(tcp_peer), false)) { return 0; }
+            slice_usercopy(token, &tcp_peer, sizeof(tcp_peer), false);
+            if (!tcp_peer.port || !proc_sandbox_tcp(p, &tcp_peer)) { return 0; }
+        }
+    }
+    if (!slice_socket_enter(udp, token, lifecycle, slice->counter_hz)) { return 0; }
+    uint64_t now = proc_ticks_ms(timer_ticks(), slice->counter_hz), owner = p->owner;
+    int64_t result;
+    switch (call) {
+        case UOS_SYS_TCP_OPEN:
+            slice->connect_port = tcp_peer.port;
+            result = tcp_open(owner, &tcp_peer, now);
+            break;
+        case UOS_SYS_TCP_ACCEPT:
+            p->net_server = true;
+            result = tcp_accept(owner, token);
+            break;
+        case UOS_SYS_TCP_STATUS: result = tcp_status(owner, token); break;
+        case UOS_SYS_TCP_CLOSE:
+            result = address == UOS_TCP_CLOSE_ABORT ? tcp_abort(owner, token, now) : tcp_close(owner, token, now);
+            break;
+        case UOS_SYS_TCP_SHUTDOWN: result = tcp_shutdown_write(owner, token); break;
+        case UOS_SYS_TCP_WRITE: result = tcp_write(owner, token, buffer, (size_t)bytes); break;
+        case UOS_SYS_TCP_READ: result = tcp_read(owner, token, buffer, (size_t)bytes); break;
+        case UOS_SYS_UDP_OPEN:
+            result = address == UOS_UDP_LARGE ? udp_open_large(owner, &udp_peer)
+                : address == UOS_UDP_DNS      ? udp_open_dns(owner, &udp_peer)
+                                              : udp_open(owner, &udp_peer);
+            break;
+        case UOS_SYS_UDP_CLOSE: result = udp_close(owner, token); break;
+        case UOS_SYS_UDP_SEND:
+        case UOS_SYS_UDP_RECV:
+            if (bytes > udp_capacity(owner, token)) {
+                result = UOS_EMSGSIZE;
+            } else if (reading) {
+                result = udp_recv(owner, token, buffer, (size_t)bytes);
+            } else {
+                result = udp_send(owner, token, buffer, (size_t)bytes, now);
+            }
+            break;
+        default: result = UOS_ERROR; break;
+    }
+    slice_socket_leave(udp, token, lifecycle);
+    if (reading && result > 0) { slice_usercopy(address, buffer, (size_t)result, true); }
+    if ((writing && result > 0) || lifecycle || call == UOS_SYS_TCP_SHUTDOWN) { network_worker_kick_all(); }
+    ARCH_SYSCALL_RESULT(f) = (uint64_t)result;
+    return udp ? LOCAL_UDP : LOCAL_TCP;
+}
+
 static unsigned slice_socket_syscall(struct smp_user_slice *slice, struct exception_frame *f)
 {
-    static struct smp_lock locks[16];
     const struct process *p = slice->descriptor_process;
     bool legacy = ARCH_SYSCALL_NUMBER(f) == UOS_SYS_STDIN || ARCH_SYSCALL_NUMBER(f) == UOS_SYS_WRITE;
     bool reading = legacy ? ARCH_SYSCALL_NUMBER(f) == UOS_SYS_STDIN : ARCH_SYSCALL_ARG(f, 0) == UOS_NFD_READ;
@@ -1360,9 +1481,7 @@ static unsigned slice_socket_syscall(struct smp_user_slice *slice, struct except
     unsigned char
         buffer[(unsigned)UOS_TCP_MAX_BYTES > (unsigned)UOS_UDP_MAX_BYTES ? UOS_TCP_MAX_BYTES : UOS_UDP_MAX_BYTES];
     if (!reading) { slice_usercopy(address, buffer, (size_t)bytes, false); }
-    unsigned cpu = smp_current_slot();
-    struct smp_lock *lock = &locks[fd.token % (sizeof(locks) / sizeof(*locks))];
-    if (!smp_lock_acquire(lock, cpu, timer_ticks(), slice->counter_hz / 10000)) { return 0; }
+    if (!slice_socket_enter(udp, fd.token, false, slice->counter_hz)) { return 0; }
     uint64_t owner = proc_fd_owner(p, fd);
     int64_t result;
     if (udp) {
@@ -1373,7 +1492,7 @@ static unsigned slice_socket_syscall(struct smp_user_slice *slice, struct except
         result = reading ? tcp_read(owner, fd.token, buffer, (size_t)bytes)
                          : tcp_write(owner, fd.token, buffer, (size_t)bytes);
     }
-    smp_lock_release(lock, cpu);
+    slice_socket_leave(udp, fd.token, false);
     if (!reading && result > 0) { network_worker_kick_all(); }
     if (reading && result > 0) { slice_usercopy(address, buffer, (size_t)result, true); }
     ARCH_SYSCALL_RESULT(f) = (uint64_t)result;
@@ -1561,6 +1680,9 @@ static unsigned slice_string_syscall(struct smp_user_slice *slice, struct except
 static bool slice_syscall(struct smp_user_slice *slice, struct exception_frame *f)
 {
     if (slice->budgeted && slice->begin && timer_ticks() >= smp_slice_deadline(slice, slice->begin)) { return false; }
+    /* Publish a connect event before the caller makes another system call
+     * that could change the security monitor's view of the process. */
+    if (slice->connect_port && arch_frame_trap(f) == ARCH_TRAP_SYSCALL) { return false; }
     if (proc_syscall_rule(slice->syscall_filter, f)) { return false; }
     if (arch_frame_trap(f) == ARCH_TRAP_FP && slice->fp && !slice->fp_live) {
         /* First FP access in this process: zeroed registers, then retry. */
@@ -1594,6 +1716,7 @@ static bool slice_syscall(struct smp_user_slice *slice, struct exception_frame *
             if (slice->process && !proc_poll_tables) { local = slice_pipe_syscall(slice, f); }
             if (slice->io_wait_bytes) { return false; }
             if (!local) { local = slice_socket_syscall(slice, f); }
+            if (!local) { local = slice_raw_socket(slice, f); }
             if (slice->io_wait_bytes) { return false; }
             if (!local && !slice->filesystem_busy) { local = slice_namespace_syscall(slice, f); }
             if (!local && !slice->filesystem_busy) { local = slice_descriptor_syscall(slice, f); }
@@ -1611,6 +1734,7 @@ static bool slice_syscall(struct smp_user_slice *slice, struct exception_frame *
 /* Calls made inside multicore rounds: answered on the calling CPU, or ended
  * the slice so the boot CPU finishes them at the round boundary. */
 static uint64_t slice_calls[2][UOS_SYS_LAST + 1], broker_violations, broker_violation_call;
+static uint64_t socket_data_cpu[RUN_QUEUE_CPUS];
 
 /* The calls the boot CPU broker still owns (task 531): every call not
  * listed here always ends the slice and is finished by the boot CPU. The
@@ -1648,6 +1772,17 @@ bool proc_broker_owns(uint64_t number)
         case UOS_SYS_FSTAT:
         case UOS_SYS_READ:
         case UOS_SYS_PREAD: return false;
+        case UOS_SYS_TCP_OPEN:
+        case UOS_SYS_TCP_ACCEPT:
+        case UOS_SYS_TCP_STATUS:
+        case UOS_SYS_TCP_READ:
+        case UOS_SYS_TCP_WRITE:
+        case UOS_SYS_TCP_CLOSE:
+        case UOS_SYS_TCP_SHUTDOWN:
+        case UOS_SYS_UDP_OPEN:
+        case UOS_SYS_UDP_SEND:
+        case UOS_SYS_UDP_RECV:
+        case UOS_SYS_UDP_CLOSE: return false;
         default: return true;
     }
 }
@@ -1659,6 +1794,12 @@ bool process_slice_syscall(struct smp_user_slice *slice, struct exception_frame 
     bool handled = slice_syscall(slice, f);
     if (number <= UOS_SYS_LAST) {
         __atomic_fetch_add(&slice_calls[handled][number], 1, __ATOMIC_RELAXED);
+        if (handled &&
+            (number == UOS_SYS_TCP_READ || number == UOS_SYS_TCP_WRITE || number == UOS_SYS_UDP_RECV ||
+             number == UOS_SYS_UDP_SEND)) {
+            unsigned cpu = smp_current_worker() ? smp_current_slot() + 1 : 0;
+            if (cpu < RUN_QUEUE_CPUS) { __atomic_fetch_add(&socket_data_cpu[cpu], 1, __ATOMIC_RELAXED); }
+        }
         if (handled && proc_broker_owns(number)) {
             __atomic_store_n(&broker_violation_call, number, __ATOMIC_RELAXED);
             __atomic_fetch_add(&broker_violations, 1, __ATOMIC_RELAXED);
@@ -1679,12 +1820,18 @@ void proc_slice_call_counts(uint64_t number, uint64_t *local, uint64_t *brokered
     *brokered = number <= UOS_SYS_LAST ? __atomic_load_n(&slice_calls[0][number], __ATOMIC_RELAXED) : 0;
 }
 
+uint64_t proc_slice_socket_cpu(unsigned cpu)
+{ return cpu < RUN_QUEUE_CPUS ? __atomic_load_n(&socket_data_cpu[cpu], __ATOMIC_RELAXED) : 0; }
+
 void proc_slice_calls_reset(void)
 {
     __atomic_store_n(&broker_violations, 0, __ATOMIC_RELAXED);
     for (unsigned i = 0; i <= UOS_SYS_LAST; ++i) {
         __atomic_store_n(&slice_calls[0][i], 0, __ATOMIC_RELAXED);
         __atomic_store_n(&slice_calls[1][i], 0, __ATOMIC_RELAXED);
+    }
+    for (unsigned cpu = 0; cpu < RUN_QUEUE_CPUS; ++cpu) {
+        __atomic_store_n(&socket_data_cpu[cpu], 0, __ATOMIC_RELAXED);
     }
 }
 
@@ -1890,7 +2037,8 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
                 .pressure = &pressure[count],
                 .process = p->thread_stack ? NULL : p,
                 .descriptor_process = space,
-                .filesystem_busy = storage_caller != 0};
+                .filesystem_busy = storage_caller != 0,
+                .raw_sockets = !p->thread_stack && !proc_thread_count(p)};
             slots[count++] = slot;
         }
         for (unsigned i = 0; i < count; ++i) {
@@ -1940,6 +2088,9 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags)
                 uint64_t elapsed = slices[i].end - slices[i].begin;
                 if (elapsed > longest) { longest = elapsed; }
                 struct process *p = proc_task_at(slots[i]);
+                if (slices[i].connect_port) {
+                    proc_secmon(p, SECMON_NET, 0, SECMON_CONNECT, slices[i].connect_port, NULL);
+                }
                 for (struct resource_group *g = p->group; g; g = g->parent) { g->reserved -= reserved[i]; }
                 proc_group_account(p->group, slices[i].begin, slices[i].end);
                 edf_charge(&p->edf, elapsed);

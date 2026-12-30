@@ -12,6 +12,7 @@ results are written to build/virtio-net-irq/results.json.
 import argparse
 import json
 from pathlib import Path
+import re
 import runpy
 import shutil
 import socket
@@ -32,11 +33,19 @@ class Transcript:
 
     def __init__(self):
         self.lines = []
+        self.all_lines = []
 
     def capture(self, stream, emit):
         for line in stream:
-            self.lines.append(line.decode(errors="replace").rstrip())
+            decoded = line.decode(errors="replace").rstrip()
+            self.lines.append(decoded)
+            self.all_lines.append(decoded)
             emit(line)
+
+    def save(self, name):
+        output = ROOT / "build/virtio-net-irq"
+        output.mkdir(parents=True, exist_ok=True)
+        (output / name).write_text("\n".join(self.all_lines) + "\n", encoding="utf-8")
 
     def assertion(self, marker):
         pass
@@ -54,12 +63,12 @@ def free_port():
         return probe.getsockname()[1]
 
 
-def boot(kernel, disk, cpus, ports):
+def boot(kernel, disk, cpus, ports, mq=False):
     forwards = "".join(f",hostfwd=tcp:127.0.0.1:{host}-:{7000 + i}" for i, host in enumerate(ports))
     args = [str(DIAG["QEMU"]), "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76", "-smp", str(cpus),
             "-m", "256", "-display", "none", "-monitor", "none", "-serial", "stdio", "-kernel", str(kernel),
             "-append", "ouros.startup=monitor", "-global", "virtio-mmio.force-legacy=false", "-device",
-            "virtio-rng-device", "-device", "virtio-net-device,netdev=lan", "-netdev",
+            "virtio-rng-device", "-device", "virtio-net-device,netdev=lan" + (",mq=on" if mq else ""), "-netdev",
             f"user,id=lan,restrict=off{forwards}", "-device", "qemu-xhci,id=xhci,p3=0", "-drive",
             f"file={disk},if=none,format=raw,id=media", "-device", "usb-storage,bus=xhci.0,drive=media"]
     return subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -124,11 +133,12 @@ def link_up(guest, mode):
     raise AssertionError("virtio-net did not become ready")
 
 
-def servers(guest, count):
+def servers(guest, count, cpus=None):
     # TCPSRV prints the port in a second write, so the shell prompt can land
     # inside the line; wait for the prefix once per server.
     for i in range(count):
-        guest.send(f"bg 90 /boot/TCPSRV.ELF {7000 + i} 90")
+        affinity = f" {1 << (i % cpus)}" if cpus else ""
+        guest.send(f"bg 90 /boot/TCPSRV.ELF {7000 + i} 90{affinity}")
         guest.wait("tcpsrv: listening on port", 30)
         time.sleep(0.3)
     time.sleep(0.5)
@@ -172,24 +182,28 @@ def single_cpu(kernel, image, directory, mode):
         finally:
             process.kill()
             process.wait()
+            log.save(f"single-{mode}.log")
     return {"median_ms": round(statistics.median(times), 3), "p90_ms": round(sorted(times)[179], 3),
             "stream_kib_s": round(len(STREAM) / seconds / 1024), "irqs": irqs}
 
 
-def four_cpus(kernel, image, directory, mode):
-    disk = Path(directory) / f"four-{mode}.img"
+def four_streams(kernel, image, directory, mode, cpus=4, socket_counters=False):
+    disk = Path(directory) / f"four-{mode}-{cpus}.img"
     shutil.copyfile(image, disk)
     ports = [free_port() for _ in range(4)]
     log = Transcript()
-    with boot(kernel, disk, 4, ports) as process:
+    with boot(kernel, disk, cpus, ports, mq=socket_counters) as process:
         guest = Console(process, log)
         try:
             link_up(guest, mode)
-            guest.check("smpstart", "Secondary CPUs online=3")
-            guest.check("smpirq on", "Secondary SGI routes ready")
-            guest.check("appsmpshell", "OurOS EL0 shell", 20)
+            if cpus == 4:
+                guest.check("smpstart", "Secondary CPUs online=3")
+                guest.check("smpirq on", "Secondary SGI routes ready")
+            if socket_counters:
+                guest.check("kernellatency reset", "Kernel latency counters reset")
+            guest.check("appsmpshell" if cpus == 4 else "appshell", "OurOS EL0 shell", 20)
             time.sleep(0.5)
-            servers(guest, 4)
+            servers(guest, 4, cpus if socket_counters else None)
             results = [None] * 4
 
             def stream(index):
@@ -204,23 +218,97 @@ def four_cpus(kernel, image, directory, mode):
             elapsed = time.perf_counter() - start
             assert all(results), results
             irqs = finish(guest, log, 4)
+            calls = {}
+            if socket_counters:
+                line = guest.check("kernellatency", "Raw socket data calls local=")
+                calls = {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", line)}
+                line = guest.wait("Raw socket data CPUs", 15)
+                lanes = [int(value) for value in re.findall(r"cpu\d+=(\d+)", line)]
+                calls["cpu_calls"] = lanes
+                assert sum(lanes) == calls["local"], calls
+                if cpus == 4:
+                    assert len(lanes) >= 4 and all(lanes[:4]), calls
+                lifecycle = guest.wait("Raw TCP connection calls open_local=", 15)
+                details = {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", lifecycle)}
+                calls["accept_local"] = details["accept_local"]
+                calls["close_local"] = details["close_local"]
+                if cpus == 4:
+                    assert calls["accept_local"] > 0 and calls["close_local"] > 0, calls
+                line = guest.check("qnet", "virtio-net ready")
+                calls.update({key: int(value) for key, value in re.findall(r"(queue_pairs|offered_pairs|tx_peak)=(\d+)", line)})
+                assert 1 <= calls["tx_peak"] <= 8 and 1 <= calls["queue_pairs"] <= calls["offered_pairs"], calls
         finally:
             process.kill()
             process.wait()
-    return {"total_kib_s": round(4 * len(STREAM) / elapsed / 1024), "seconds": round(elapsed, 2), "irqs": irqs}
+            log.save(f"{'socket' if socket_counters else 'irq'}-four-{mode}-{cpus}.log")
+    return {"total_kib_s": round(4 * len(STREAM) / elapsed / 1024), "seconds": round(elapsed, 2), "irqs": irqs,
+            **calls}
+
+
+def client_smp(kernel, image, directory):
+    disk = Path(directory) / "clients.img"
+    shutil.copyfile(image, disk)
+    tcp_echo = runpy.run_path(str(ROOT / "scripts/perf-bench.py"))["tcp_echo"]
+    udp_echo = runpy.run_path(str(ROOT / "scripts/test-network-services.py"))["udp_echo"]
+    log = Transcript()
+    with boot(kernel, disk, 4, [], mq=True) as process:
+        guest = Console(process, log)
+        try:
+            link_up(guest, "on")
+            guest.check("smpstart", "Secondary CPUs online=3")
+            guest.check("smpirq on", "Secondary SGI routes ready")
+            guest.check("kernellatency reset", "Kernel latency counters reset")
+            guest.check("appsmpshell", "OurOS EL0 shell", 20)
+            time.sleep(0.5)
+            with tcp_echo(16384) as port:
+                guest.check(f"run -t 35 /boot/TCPCHK.ELF 10.0.2.2 {port} echo", "PASS: TCP echoed 16384 bytes", 45)
+                guest.wait("child exit=0", 20)
+            with udp_echo() as port:
+                guest.check(f"run /boot/UDPCHK.ELF 10.0.2.2 {port} pcap-fixture", "PASS: UDP echo matched", 30)
+                guest.wait("child exit=0", 20)
+            guest.check("exit", "App resources restored", 30)
+            guest.send("kernellatency")
+            line = guest.wait("Raw TCP connection calls open_local=", 15)
+            calls = {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", line)}
+            assert calls["open_local"] > 0 and calls["close_local"] > 0, calls
+        finally:
+            process.kill()
+            process.wait()
+            log.save("socket-clients.log")
+    print(f"PASS: raw TCP and UDP clients echoed data on multicore; {calls}", flush=True)
+    return calls
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("image", type=Path)
     parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.bin")
+    parser.add_argument("--socket-smp", action="store_true", help="Compare four identical streams on one and four CPUs")
+    parser.add_argument("--require-scaling", action="store_true", help="Require the Task 587 scaling target of 2.5x")
     options = parser.parse_args()
+    if options.require_scaling and not options.socket_smp:
+        parser.error("--require-scaling requires --socket-smp")
     kernel, image = options.kernel.resolve(), options.image.resolve()
     record = {}
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
+        if options.socket_smp:
+            for cpus in (1, 4):
+                record[str(cpus)] = four_streams(kernel, image, directory, "on", cpus, socket_counters=True)
+                print(f"{cpus} CPU(s): {record[str(cpus)]}", flush=True)
+            record["speedup"] = record["4"]["total_kib_s"] / record["1"]["total_kib_s"]
+            record["clients"] = client_smp(kernel, image, directory)
+            output = ROOT / "build/virtio-net-irq"
+            output.mkdir(parents=True, exist_ok=True)
+            (output / "socket-smp.json").write_text(json.dumps(record, indent=2) + "\n")
+            assert record["4"]["local"] > 0 and record["4"]["brokered"] == 0, record
+            print(f"PASS: four identical streams; multicore speedup {record['speedup']:.2f}x (target 2.5x); "
+                  f"raw I/O local={record['4']['local']} brokered={record['4']['brokered']}.", flush=True)
+            if options.require_scaling and record["speedup"] < 2.5:
+                raise RuntimeError(f"Task 587 scaling target missed: {record['speedup']:.2f}x < 2.5x")
+            return
         for mode in ("off", "on"):
             record[mode] = {"one_cpu": single_cpu(kernel, image, directory, mode),
-                            "four_cpus": four_cpus(kernel, image, directory, mode)}
+                            "four_cpus": four_streams(kernel, image, directory, mode)}
     output = ROOT / "build/virtio-net-irq"
     output.mkdir(parents=True, exist_ok=True)
     (output / "results.json").write_text(json.dumps(record, indent=2) + "\n")

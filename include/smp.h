@@ -67,12 +67,13 @@ struct smp_user_slice {
     const struct process *descriptor_process;
     const uint8_t *syscall_filter;
     unsigned local_mask;
+    unsigned connect_port; /* deferred security monitor event at the round boundary */
     unsigned io_wait_slot;
     size_t io_wait_bytes;
     bool io_wait_read, io_wait_stream;
     uint64_t local_calls, local_brokered;
     uint64_t pipe_bytes_read, pipe_bytes_written;
-    bool irq_ok, deadline_hit, precise, isolated, budgeted, debug_child, filesystem_busy;
+    bool irq_ok, deadline_hit, precise, isolated, budgeted, debug_child, filesystem_busy, raw_sockets;
 };
 static inline uint64_t smp_slice_deadline(const struct smp_user_slice *slice, uint64_t begin)
 {

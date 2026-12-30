@@ -1,4 +1,4 @@
-/* TCPSRV.ELF [port] [seconds]: a one-connection TCP echo server.
+/* TCPSRV.ELF [port] [seconds] [CPU mask]: a one-connection TCP echo server.
  * Listens on the port (default 7000), waits up to the given number of
  * seconds (default 30) for a client, echoes every byte until the client
  * closes its side, then closes and reports the byte count. Requires an
@@ -183,8 +183,13 @@ int app_main(void)
         seconds = parse(text, 30, 300);
     }
     if (!port || !seconds) {
-        uos_puts("Usage: tcpsrv [port 1..65535] [seconds 1..300]\n");
+        uos_puts("Usage: tcpsrv [port 1..65535] [seconds 1..300] [CPU mask 1..255]\n");
         return 2;
+    }
+    if (!http && !secure && !ipv6 && uos_argc() == 4) {
+        if (uos_arg(3, text, sizeof(text)) <= 0) { return 2; }
+        unsigned mask = parse(text, 0, 255);
+        if (!mask || uos_sched_control(UOS_SCHED_AFFINITY, 0, mask)) { return 2; }
     }
     struct uos_ipv6_peer endpoint = {.port = (uint16_t)port};
     int64_t listener = ipv6 ? uos_ipv6_socket(dual ? UOS_IPV6_TCP_LISTEN_DUAL : UOS_IPV6_TCP_LISTEN, &endpoint)

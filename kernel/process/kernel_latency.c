@@ -74,6 +74,40 @@ static void slice_call_info(void)
     console_write(" brokered_permille=");
     console_u64(local + brokered ? brokered * 1000 / (local + brokered) : 0);
     console_write("\n");
+    uint64_t socket_local = 0, socket_brokered = 0;
+    const unsigned data_calls[] = {UOS_SYS_TCP_WRITE, UOS_SYS_TCP_READ, UOS_SYS_UDP_SEND, UOS_SYS_UDP_RECV};
+    for (unsigned i = 0; i < sizeof(data_calls) / sizeof(*data_calls); ++i) {
+        uint64_t l, b;
+        proc_slice_call_counts(data_calls[i], &l, &b);
+        socket_local += l;
+        socket_brokered += b;
+    }
+    console_write("Raw socket data calls local=");
+    console_u64(socket_local);
+    console_write(" brokered=");
+    console_u64(socket_brokered);
+    console_write("\n");
+    console_write("Raw socket data CPUs");
+    for (unsigned cpu = 0; cpu < RUN_QUEUE_CPUS; ++cpu) {
+        console_write(" cpu");
+        console_u64(cpu);
+        console_write("=");
+        console_u64(proc_slice_socket_cpu(cpu));
+    }
+    console_write("\n");
+    uint64_t open_local, open_brokered, accept_local, accept_brokered, close_local, close_brokered;
+    proc_slice_call_counts(UOS_SYS_TCP_OPEN, &open_local, &open_brokered);
+    proc_slice_call_counts(UOS_SYS_TCP_ACCEPT, &accept_local, &accept_brokered);
+    proc_slice_call_counts(UOS_SYS_TCP_CLOSE, &close_local, &close_brokered);
+    console_write("Raw TCP connection calls open_local=");
+    console_u64(open_local);
+    console_write(" accept_local=");
+    console_u64(accept_local);
+    console_write(" close_local=");
+    console_u64(close_local);
+    console_write(" brokered=");
+    console_u64(open_brokered + accept_brokered + close_brokered);
+    console_write("\n");
     unsigned owned = 0;
     for (uint64_t n = 0; n <= UOS_SYS_LAST; ++n) { owned += proc_broker_owns(n); }
     uint64_t last, violations = proc_broker_violations(&last);
