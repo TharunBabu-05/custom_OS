@@ -25,7 +25,10 @@ void __attribute__((section(".user.text"))) rv_user_fixture(unsigned slot)
     bool ok = call(UOS_SYS_WRITE, RV_KERNEL, 1) == UOS_EFAULT &&
         call(UOS_SYS_WRITE, RV_USER_STACK + RV_PAGE - 1, 2) == UOS_EFAULT &&
         call(UOS_SYS_WRITE, (uintptr_t)hello, sizeof(hello) - 1) == sizeof(hello) - 1 &&
-        call(UOS_SYS_WRITE, RV_USER_STACK, 2) == 2;
+        call(UOS_SYS_WRITE, RV_USER_STACK, 2) == 2 && call(UOS_SYS_STDIN, RV_USER_CODE, 9) == UOS_EFAULT &&
+        call(UOS_SYS_STDIN, RV_USER_STACK + 16, 9) == 9;
+    for (unsigned i = 0; i < 8; ++i) { ok &= stack[16 + i] == '1' + i; }
+    ok &= stack[24] == 0;
     (void)call(UOS_SYS_EXIT, ok ? 42 + slot : 1, 0);
     for (;;) {}
 }

@@ -208,6 +208,10 @@ what is still open.
   a procedure-call kernel context switch, a real SATP snapshot and
   IRQ save/restore through the shared interface. The QEMU boot
   self-test exercises 1,000 context switches and nested IRQ masking.
+  The active Sv39 root is now used to check user data permissions
+  before byte and word copies. The two-hart user fixture exercises
+  writable stack copies, read-only code rejection, invalid ranges,
+  and restoration of supervisor interrupt and SUM state.
   The shared process and scheduler code now interprets saved IRQ state
   through the architecture interface on all targets. The existing
   RV64 runtime and its VFS remain in use until the shared kernel can
@@ -236,7 +240,9 @@ what is still open.
   session used 2.78 timer interrupts per second versus 100.23 in polling
   mode, with correct echo and close after the idle period. The network
   CI group exercises both paths. Active protocol work that needs polling
-  keeps its existing service interval. Physical Pi validation remains open.
+  keeps its existing service interval. All 71 native host suites passed,
+  along with the three-architecture shell and persistence matrix and
+  Pi 5 and Zero 2 W kernel builds. Physical Pi validation remains open.
 
 - **580 (2026-12-30), done on AArch64 QEMU.** The shell, desktop,
   user-space init and headless server startup paths share automatic CPU

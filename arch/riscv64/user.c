@@ -63,20 +63,36 @@ unsigned rv_user_trap(struct exception_frame *frame)
         return finish(p);
     }
     if (regs[RV_A7] == UOS_SYS_WRITE) {
-        const char *data = NULL;
         uint64_t address = regs[RV_A0], length = regs[RV_A1];
         uint64_t code_size = (uintptr_t)__user_end - (uintptr_t)__user_start;
-        if (length <= 128 && address >= RV_USER_CODE && address - RV_USER_CODE < code_size &&
-            length <= code_size - (address - RV_USER_CODE)) {
-            data = __user_start + (address - RV_USER_CODE);
-        } else if (length <= 128 && address >= RV_USER_STACK && address - RV_USER_STACK < RV_PAGE &&
-                   length <= RV_PAGE - (address - RV_USER_STACK)) {
-            data = (const char *)p->stack + (address - RV_USER_STACK);
+        char data[128];
+        bool code = address >= RV_USER_CODE && address - RV_USER_CODE < code_size &&
+            length <= code_size - (address - RV_USER_CODE);
+        bool stack = address >= RV_USER_STACK && address - RV_USER_STACK < RV_PAGE &&
+            length <= RV_PAGE - (address - RV_USER_STACK);
+        bool valid = length <= sizeof(data) && (code || stack) && arch_user_page_accessible(address, false);
+        if (valid) {
+            for (size_t i = 0; i < length; ++i) { data[i] = (char)arch_user_load8(address + i); }
+            rv_write(data, (size_t)length);
         }
-        if (data) { rv_write(data, (size_t)length); }
-        regs[RV_A0] = data ? length : (uint64_t)UOS_EFAULT;
+        regs[RV_A0] = valid ? length : (uint64_t)UOS_EFAULT;
+    } else if (regs[RV_A7] == UOS_SYS_STDIN) {
+        uint64_t address = regs[RV_A0], length = regs[RV_A1];
+        bool valid = length == 9 && !(address & 7) && address >= RV_USER_CODE && address < RV_USER_STACK + RV_PAGE &&
+            (address & (RV_PAGE - 1)) <= RV_PAGE - length && arch_user_page_accessible(address, true);
+        if (valid) {
+            arch_user_store64(address, UINT64_C(0x3837363534333231));
+            arch_user_store8(address + 8, 0);
+            valid = arch_user_load64(address) == UINT64_C(0x3837363534333231) && !arch_user_load8(address + 8);
+        }
+        regs[RV_A0] = valid ? length : (uint64_t)UOS_EFAULT;
     } else {
         regs[RV_A0] = (uint64_t)UOS_ERROR;
+    }
+    uint64_t status;
+    __asm__ volatile("csrr %0,sstatus" : "=r"(status));
+    if (!ARCH_IRQ_MASKED(status) || (status & (1ULL << 18)) || arch_user_page_accessible(RV_KERNEL, false)) {
+        rv_fail("RV64 user-copy status or supervisor permissions");
     }
     arch_frame_set_pc(frame, arch_frame_pc(frame) + 4);
     return 0;
@@ -95,5 +111,6 @@ bool rv_user_check(void)
     enter(0, 2);
     if (!tasks[0].faulted) { return false; }
     rv_print("PASS: RV64 U-mode write and exit on separate Sv39 roots, invalid buffers and supervisor access denied\n");
+    rv_print("PASS: RV64 checked byte and word user copies, read-only pages and SUM restoration\n");
     return true;
 }

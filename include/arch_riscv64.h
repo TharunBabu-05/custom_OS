@@ -145,25 +145,77 @@ static inline void arch_user_registers_restore(uint64_t sp, uint64_t thread_poin
     (void)thread_pointer;
 }
 
-static inline bool arch_user_page_accessible(uint64_t page, bool write)
-{
-    (void)page;
-    (void)write;
-    return false; /* the RV64 layer translates through the page tables */
-}
-static inline uint64_t arch_user_load64(uint64_t address) { return *(const volatile uint64_t *)(uintptr_t)address; }
-static inline void arch_user_store64(uint64_t address, uint64_t word)
-{ *(volatile uint64_t *)(uintptr_t)address = word; }
-static inline unsigned char arch_user_load8(uint64_t address)
-{ return *(const volatile unsigned char *)(uintptr_t)address; }
-static inline void arch_user_store8(uint64_t address, unsigned char value)
-{ *(volatile unsigned char *)(uintptr_t)address = value; }
-
 static inline uint64_t arch_address_space_current(void)
 {
     uint64_t root;
     __asm__ volatile("csrr %0,satp" : "=r"(root));
     return root;
+}
+
+/* The RV64 kernel identity maps its page tables. Walk the active Sv39
+ * root with the same leaf permission requirements as a user data access.
+ * The caller holds the address space stable until the copy finishes. */
+static inline bool arch_user_page_accessible(uint64_t page, bool write)
+{
+    const uint64_t ppn_mask = (1ULL << 44) - 1;
+    uint64_t satp = arch_address_space_current();
+    if (satp >> 60 != 8 || page >= ARCH_USER_ADDRESS_LIMIT) { return false; }
+    const volatile uint64_t *table = (const volatile uint64_t *)(uintptr_t)((satp & ppn_mask) << 12);
+    for (int level = 2; level >= 0; --level) {
+        uint64_t pte = table[(page >> (12 + level * 9)) & 511];
+        if (!(pte & 1) || (pte >> 54) || ((pte & 4) && !(pte & 2))) { return false; }
+        uint64_t ppn = (pte >> 10) & ppn_mask;
+        if (pte & 14) {
+            uint64_t low = (1ULL << (level * 9)) - 1;
+            unsigned required = write ? 0x16 : 0x12; /* U, R and optionally W */
+            return !(ppn & low) && (pte & required) == required;
+        }
+        if (!level || (pte & 0xd0)) { return false; } /* nonleaf U/A/D must be clear */
+        table = (const volatile uint64_t *)(uintptr_t)(ppn << 12);
+    }
+    return false;
+}
+
+/* A checked caller uses SUM for precisely one load/store. Restore its
+ * previous value as well as its interrupt state before leaving the copy. */
+static inline uint64_t arch_user_access_begin(void)
+{
+    uint64_t status, sum = 1ULL << 18;
+    __asm__ volatile("csrrci %0,sstatus,2; csrs sstatus,%1" : "=&r"(status) : "r"(sum) : "memory");
+    return status;
+}
+static inline void arch_user_access_end(uint64_t status)
+{
+    uint64_t sum = 1ULL << 18;
+    if (!(status & sum)) { __asm__ volatile("csrc sstatus,%0" ::"r"(sum) : "memory"); }
+    if (!ARCH_IRQ_MASKED(status)) { __asm__ volatile("csrsi sstatus,2" ::: "memory"); }
+}
+static inline uint64_t arch_user_load64(uint64_t address)
+{
+    uint64_t status = arch_user_access_begin(), word;
+    __asm__ volatile("ld %0,0(%1)" : "=r"(word) : "r"(address) : "memory");
+    arch_user_access_end(status);
+    return word;
+}
+static inline void arch_user_store64(uint64_t address, uint64_t word)
+{
+    uint64_t status = arch_user_access_begin();
+    __asm__ volatile("sd %0,0(%1)" ::"r"(word), "r"(address) : "memory");
+    arch_user_access_end(status);
+}
+static inline unsigned char arch_user_load8(uint64_t address)
+{
+    uint64_t status = arch_user_access_begin();
+    unsigned char byte;
+    __asm__ volatile("lbu %0,0(%1)" : "=r"(byte) : "r"(address) : "memory");
+    arch_user_access_end(status);
+    return byte;
+}
+static inline void arch_user_store8(uint64_t address, unsigned char value)
+{
+    uint64_t status = arch_user_access_begin();
+    __asm__ volatile("sb %0,0(%1)" ::"r"(value), "r"(address) : "memory");
+    arch_user_access_end(status);
 }
 static inline void arch_task_context_entry(struct task_context *context, uint64_t pc) { context->ra = pc; }
 
