@@ -1323,9 +1323,10 @@ static void finish_io(unsigned cpu, void *context)
     job->complete(cpu, job->context);
 }
 
-bool smp_io_complete(enum smp_io_kind kind, smp_hv_fn complete, void *context)
+bool smp_io_complete_routed(enum smp_io_kind kind, smp_hv_fn complete, void *context, unsigned *routed)
 {
     unsigned mask;
+    if (routed) { *routed = 0; }
     if ((unsigned)kind >= SMP_IO_KINDS || !complete || smp_current_worker()) { return false; }
     if (kind == SMP_IO_BLOCK && user_storage_round) {
         /* Leave worker EL0 slices alone during the boot-lane write. The
@@ -1352,6 +1353,8 @@ bool smp_io_complete(enum smp_io_kind kind, smp_hv_fn complete, void *context)
     uint64_t elapsed = timer_ticks() - begin;
     if (elapsed > io_batch_peak) { io_batch_peak = elapsed; }
     ++io_batches[kind][slot];
+    /* Valid for related jobs during this same quiescent I/O pass. */
+    if (routed) { *routed = mask; }
     return true;
 }
 

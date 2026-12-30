@@ -102,7 +102,10 @@ void smp_hv_round(
 void smp_hv_kick(unsigned worker_mask);
 enum smp_io_kind { SMP_IO_BLOCK, SMP_IO_NET, SMP_IO_KINDS };
 /* Run a bounded completion callback synchronously on one routed worker.
- * Return false before dispatch if the worker pool is busy or unavailable. */
-bool smp_io_complete(enum smp_io_kind kind, smp_hv_fn complete, void *context);
+ * Return false before dispatch if the worker pool is busy or unavailable.
+ * A requested mask may be reused only in the same quiescent I/O pass. */
+bool smp_io_complete_routed(enum smp_io_kind kind, smp_hv_fn complete, void *context, unsigned *routed);
+static inline bool smp_io_complete(enum smp_io_kind kind, smp_hv_fn complete, void *context)
+{ return smp_io_complete_routed(kind, complete, context, NULL); }
 #endif
 #endif

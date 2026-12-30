@@ -742,12 +742,12 @@ int64_t tcp_read(uint64_t owner, uint64_t handle, void *data, size_t n)
     if (!n) { return 0; }
     unsigned count = min((unsigned)n, s->rx_bytes);
     if (!count) { return s->peer_fin ? 0 : UOS_EAGAIN; }
-    unsigned char *p = data;
-    for (unsigned i = 0; i < count; ++i) {
-        p[i] = s->rx[s->rx_head];
-        s->rx[s->rx_head++] = 0;
-        s->rx_head %= RX_BYTES;
-    }
+    unsigned first = min(count, RX_BYTES - s->rx_head);
+    memcpy(data, s->rx + s->rx_head, first);
+    memcpy((unsigned char *)data + first, s->rx, count - first);
+    memset(s->rx + s->rx_head, 0, first);
+    memset(s->rx, 0, count - first);
+    s->rx_head = (s->rx_head + count) % RX_BYTES;
     s->rx_bytes -= count;
     s->ack = true;
     return count;
@@ -1088,7 +1088,7 @@ static void acknowledge(struct connection *s, uint32_t ack)
     s->due = 0;
     if (s->fin_sent) {
         s->fin_acked = true;
-        ++counters.fin_acked;
+        __atomic_fetch_add(&counters.fin_acked, 1, __ATOMIC_RELAXED);
         return;
     }
     if (count > s->tx_bytes) { count = s->tx_bytes; }
@@ -1120,8 +1120,7 @@ static void acknowledge(struct connection *s, uint32_t ack)
         }
     }
     s->congestion = min(s->congestion, tx_capacity(s) + 3u * s->mss);
-    /* Shift the unacknowledged bytes down; a forward copy is safe here. */
-    for (unsigned i = count; i < s->tx_bytes; ++i) { s->tx[i - count] = s->tx[i]; }
+    memmove(s->tx, s->tx + count, s->tx_bytes - count);
     memset(s->tx + s->tx_bytes - count, 0, count);
     s->tx_bytes -= count;
     /* After a go-back-N rewind, never resend data the peer now holds. */
@@ -1160,19 +1159,26 @@ receive_payload(struct connection *s, const unsigned char *payload, uint32_t seq
     }
     unsigned contiguous = accepted;
     if (s->owner) {
-        for (unsigned i = 0; i < accepted; ++i) {
-            if (!pending_byte(s, seq + i)) { s->rx[(s->rx_head + s->rx_bytes + i) % RX_BYTES] = payload[i]; }
-        }
-        while (contiguous < room && pending_byte(s, seq + contiguous)) { ++contiguous; }
-        for (unsigned i = 0; i < contiguous && s->pending_bytes; ++i) {
-            unsigned index = (seq + i) % RX_BYTES;
-            if (pending_byte(s, seq + i)) {
-                s->pending[index / 8] &= (unsigned char)~(1u << (index % 8));
-                --s->pending_bytes;
+        if (!s->pending_bytes) {
+            unsigned tail = (s->rx_head + s->rx_bytes) % RX_BYTES;
+            unsigned first = min(accepted, RX_BYTES - tail);
+            memcpy(s->rx + tail, payload, first);
+            memcpy(s->rx, payload + first, accepted - first);
+        } else {
+            for (unsigned i = 0; i < accepted; ++i) {
+                if (!pending_byte(s, seq + i)) { s->rx[(s->rx_head + s->rx_bytes + i) % RX_BYTES] = payload[i]; }
+            }
+            while (contiguous < room && pending_byte(s, seq + contiguous)) { ++contiguous; }
+            for (unsigned i = 0; i < contiguous && s->pending_bytes; ++i) {
+                unsigned index = (seq + i) % RX_BYTES;
+                if (pending_byte(s, seq + i)) {
+                    s->pending[index / 8] &= (unsigned char)~(1u << (index % 8));
+                    --s->pending_bytes;
+                }
             }
         }
         s->rx_bytes += contiguous;
-        counters.bytes_rx += contiguous;
+        __atomic_fetch_add(&counters.bytes_rx, contiguous, __ATOMIC_RELAXED);
     }
     s->expect += contiguous;
     if ((flags & TCP_FIN) && contiguous == bytes && rx_room(s) != 0) {
@@ -1338,39 +1344,70 @@ static void receive_syn(
     slot->window = (uint16_t)net_be16(t + 14);
     slot->window_seq = net_be32(t + 4);
 }
-void tcp_receive_on(enum net_link_id interface, const void *frame, size_t n)
+static bool valid_frame(enum net_link_id interface, const unsigned char *p, size_t n)
 {
-    if ((unsigned)interface >= NET_LINK_COUNT) { return; }
+    if ((unsigned)interface >= NET_LINK_COUNT) { return false; }
     const struct tcp_link *l = &links[interface];
-    const unsigned char *p = frame;
-    if (!l->online || !p || n < 42 || n > 1514 || !net_equal(p, l->mac, 6) || !mac_valid(p + 6) ||
-        net_equal(p + 6, l->mac, 6)) {
-        return;
-    }
-    unsigned type = net_be16(p + 12);
-    if (type == 0x806) {
-        receive_arp(interface, p);
-        return;
-    }
-    if (type != 0x800 || n < 54) { return; }
+    return l->online && p && n >= 42 && n <= 1514 && net_equal(p, l->mac, 6) && mac_valid(p + 6) &&
+        !net_equal(p + 6, l->mac, 6);
+}
+
+static bool receive_header4(enum net_link_id interface, const unsigned char *p, size_t n, struct tcp_rx_work *work)
+{
+    if (net_be16(p + 12) != 0x800 || n < 54) { return false; }
     const unsigned char *v = p + 14, *t = p + 34;
     unsigned length = net_be16(v + 2), header = (t[12] >> 4) * 4;
     if (v[0] != 0x45 || v[9] != 6 || !v[8] || length > n - 14 || length < 40 || header < 20 || header > length - 20 ||
-        (net_be16(v + 6) & ~0x4000u) || !net_equal(v + 16, l->ip, 4) || net_checksum(v, 20, 0)) {
-        return;
+        (net_be16(v + 6) & ~0x4000u) || !net_equal(v + 16, links[interface].ip, 4) || net_checksum(v, 20, 0)) {
+        return false;
     }
+    *work = (struct tcp_rx_work){.segment = t, .slot = SLOT_COUNT, .header = header, .bytes = length - 20 - header};
     for (unsigned i = 0; i < SLOT_COUNT; ++i) {
         struct connection *s = &sockets[i];
         if (s->interface == interface && !s->v6 && s->phase >= SYN && s->phase <= TIME_WAIT &&
             s->port == net_be16(t + 2) && s->peer.port == net_be16(t) && net_equal(s->mac, p + 6, 6) &&
             net_equal(s->peer.ipv4, v + 12, 4)) {
-            if (!net_transport_checksum(v, t, length - 20, 6)) { receive_segment(s, t, header, length - 20 - header); }
-            return;
+            work->slot = i;
+            break;
         }
     }
-    if ((t[13] & (TCP_SYN | TCP_ACK | TCP_RST | TCP_FIN)) == TCP_SYN && length - 20 == header &&
-        !net_transport_checksum(v, t, length - 20, 6)) {
-        receive_syn(interface, p + 6, v + 12, v + 16, t, header, false);
+    return true;
+}
+
+bool tcp_rx_prepare(enum net_link_id interface, const void *frame, size_t n, struct tcp_rx_work *work)
+{
+    if (trace_port || !work || !valid_frame(interface, frame, n) || !receive_header4(interface, frame, n, work)) {
+        return false;
+    }
+    return work->slot < SLOT_COUNT && sockets[work->slot].phase == OPEN &&
+        (work->segment[13] & (TCP_SYN | TCP_RST | TCP_FIN | TCP_ACK)) == TCP_ACK;
+}
+
+static bool valid_tcp_checksum(const struct tcp_rx_work *work)
+{ return !net_transport_checksum(work->segment - 20, work->segment, work->header + work->bytes, 6); }
+
+bool tcp_rx_apply(const struct tcp_rx_work *work)
+{
+    if (!valid_tcp_checksum(work)) { return false; }
+    receive_segment(&sockets[work->slot], work->segment, work->header, work->bytes);
+    return true;
+}
+
+void tcp_receive_on(enum net_link_id interface, const void *frame, size_t n)
+{
+    const unsigned char *p = frame;
+    if (!valid_frame(interface, p, n)) { return; }
+    if (net_be16(p + 12) == 0x806) {
+        receive_arp(interface, p);
+        return;
+    }
+    struct tcp_rx_work work;
+    if (!receive_header4(interface, p, n, &work)) { return; }
+    if (work.slot < SLOT_COUNT) {
+        (void)tcp_rx_apply(&work);
+    } else if ((work.segment[13] & (TCP_SYN | TCP_ACK | TCP_RST | TCP_FIN)) == TCP_SYN && !work.bytes &&
+               valid_tcp_checksum(&work)) {
+        receive_syn(interface, p + 6, p + 26, p + 30, work.segment, work.header, false);
     }
 }
 

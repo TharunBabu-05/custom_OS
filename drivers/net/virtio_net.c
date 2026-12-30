@@ -30,6 +30,8 @@ enum { NET_HEADER = 12 };
 static struct virtio_mmio nic;
 static uint16_t rx_index, tx_index;
 static unsigned tx_pending, tx_peak, offered_pairs;
+static uint64_t flow_rx_cpu[1 + SMP_WORKER_LIMIT], flow_parallel_batches;
+static unsigned next_flow_worker;
 static bool ready, sockets;
 /* Completions arrive by interrupt (task 530): the handler acknowledges the
  * device and makes the network worker due at once. The 10 ms poll stays
@@ -77,7 +79,8 @@ static uint8_t primary_secret[32];
 
 static uint64_t milliseconds(void *ctx);
 static enum block_result queue_send(
-    struct virtio_mmio *device, uint16_t *index, unsigned *pending, const void *frame, size_t bytes, uint64_t *count)
+    struct virtio_mmio *device, uint16_t *index, unsigned *pending, const void *frame, size_t bytes, uint64_t *count,
+    bool notify)
 {
     if (!device->base || bytes < 14 || bytes > VIRTIO_BUFFER_SIZE - NET_HEADER) { return BLOCK_ARGUMENT; }
     struct virtio_queue *q = &device->queues[1];
@@ -97,7 +100,7 @@ static enum block_result queue_send(
     memset(buffer, 0, NET_HEADER);
     memcpy(buffer + NET_HEADER, frame, bytes);
     virtio_mmio_submit(device, 1, id, (unsigned)bytes + NET_HEADER, false);
-    virtio_mmio_write(device->base, VMMIO_NOTIFY, 1);
+    if (notify) { virtio_mmio_write(device->base, VMMIO_NOTIFY, 1); }
     *pending |= 1u << id;
     if (count) {
         ++*count;
@@ -110,7 +113,7 @@ static enum block_result queue_send(
 
 static enum block_result frame_send(void *ctx, const void *frame, size_t bytes)
 {
-    if (ctx == &backup) { return queue_send(&backup.nic, &backup.tx, &backup.tx_pending, frame, bytes, NULL); }
+    if (ctx == &backup) { return queue_send(&backup.nic, &backup.tx, &backup.tx_pending, frame, bytes, NULL, true); }
     if (!nic.base || bytes < 14 || bytes > VIRTIO_BUFFER_SIZE - NET_HEADER) { return BLOCK_ARGUMENT; }
     const uint8_t *p = frame;
     unsigned type = net_be16(p + 12);
@@ -123,7 +126,7 @@ static enum block_result frame_send(void *ctx, const void *frame, size_t bytes)
         }
         return tunnel_output(p + 14, ip_bytes) == FS_AGAIN ? BLOCK_NOT_READY : BLOCK_OK;
     }
-    return queue_send(&nic, &tx_index, &tx_pending, frame, bytes, &sent);
+    return queue_send(&nic, &tx_index, &tx_pending, frame, bytes, &sent, ctx != &nic);
 }
 static uint64_t milliseconds(void *ctx)
 {
@@ -241,6 +244,76 @@ struct received_batch {
     bool bad;
 };
 
+/* The transport owns the DMA ring; the protocol lanes own independently
+ * validated socket slots until the batch joins. No descriptor is returned
+ * to the device during this interval. */
+struct flow_batch {
+    struct tcp_rx_work work[VIRTIO_QUEUE_SIZE];
+    unsigned count;
+};
+struct flow_job {
+    const struct flow_batch *batch;
+    unsigned entries;
+};
+
+static void apply_flow_job(unsigned cpu, const struct flow_job *job)
+{
+    for (unsigned i = 0; i < job->batch->count; ++i) {
+        if ((job->entries & (1u << i)) && tcp_rx_apply(&job->batch->work[i])) { ++flow_rx_cpu[cpu]; }
+    }
+}
+
+static void flow_worker(unsigned slot, void *context) { apply_flow_job(slot + 1, context); }
+static void flow_boot(void *context) { apply_flow_job(0, context); }
+
+static void drain_flows(struct flow_batch *batch, unsigned mask)
+{
+    if (!batch->count) { return; }
+    unsigned groups[VIRTIO_QUEUE_SIZE] = {0}, count = 0;
+    for (unsigned i = 0; i < batch->count; ++i) {
+        unsigned group = 0;
+        for (; group < count; ++group) {
+            if (batch->work[__builtin_ctz(groups[group])].slot == batch->work[i].slot) { break; }
+        }
+        if (group == count) { ++count; }
+        groups[group] |= 1u << i;
+    }
+    unsigned workers = 0;
+    for (unsigned bits = mask; bits; bits &= bits - 1) { ++workers; }
+    if (workers >= count) { workers = count - 1; }
+    struct flow_job jobs[1 + SMP_WORKER_LIMIT] = {0};
+    for (unsigned i = 0; i < count; ++i) {
+        struct flow_job *job = &jobs[i % (workers + 1)];
+        job->batch = batch;
+        job->entries |= groups[i];
+    }
+    if (workers) {
+        smp_hv_fn lanes[SMP_WORKER_LIMIT];
+        void *contexts[SMP_WORKER_LIMIT];
+        unsigned selected[SMP_WORKER_LIMIT] = {0}, used = 0;
+        for (unsigned i = 0; i < workers; ++i) {
+            while (!(mask & (1u << next_flow_worker))) { next_flow_worker = (next_flow_worker + 1) % SMP_WORKER_LIMIT; }
+            unsigned bit = 1u << next_flow_worker;
+            selected[next_flow_worker] = i + 1;
+            next_flow_worker = (next_flow_worker + 1) % SMP_WORKER_LIMIT;
+            mask &= ~bit;
+            used |= bit;
+        }
+        unsigned lane = 0;
+        for (unsigned slot = 0; slot < SMP_WORKER_LIMIT; ++slot) {
+            if (selected[slot]) {
+                lanes[lane] = flow_worker;
+                contexts[lane++] = &jobs[selected[slot]];
+            }
+        }
+        smp_hv_round(lanes, contexts, used, flow_boot, &jobs[0]);
+        ++flow_parallel_batches;
+    } else {
+        flow_boot(&jobs[0]);
+    }
+    batch->count = 0;
+}
+
 static void receive_completions(unsigned cpu, void *context)
 {
     (void)cpu;
@@ -278,8 +351,12 @@ static enum block_result poll(void *ctx)
 {
     (void)ctx;
     struct received_batch batch = {0};
+    struct flow_batch flows = {0};
+    unsigned routed = 0;
     if (nic.queues->used.index != rx_index) {
-        if (!smp_io_complete(SMP_IO_NET, receive_completions, &batch)) { receive_completions(0, &batch); }
+        if (!smp_io_complete_routed(SMP_IO_NET, receive_completions, &batch, &routed)) {
+            receive_completions(0, &batch);
+        }
         if (batch.bad) { return BLOCK_IO; }
     }
     for (unsigned i = 0; i < batch.count; ++i) {
@@ -309,11 +386,10 @@ static enum block_result poll(void *ctx)
                 }
             }
             if (net_be16(p + 12) == 0x86dd) {
+                drain_flows(&flows, routed);
                 if (p != original || !virtual_forward(p, bytes)) {
                     ipv6_receive(&ipv6, p, bytes, now, frame_send, receive_transport6, NULL);
                 }
-                virtio_mmio_submit(&nic, 0, (unsigned)id, VIRTIO_BUFFER_SIZE, true);
-                virtio_mmio_write(nic.base, VMMIO_NOTIFY, 0);
                 continue;
             }
             dhcp_receive(&dhcp, p, bytes);
@@ -321,12 +397,15 @@ static enum block_result poll(void *ctx)
             netprobe_receive(&probe, p, bytes);
             if (sockets) {
                 if (p == original) { ourhv_nat_observe(p, bytes, now); }
-                if (p == original && net_be16(p + 12) == 0x0800 && ourhv_nat_rx(p, bytes, now)) {
-                    virtio_mmio_submit(&nic, 0, (unsigned)id, VIRTIO_BUFFER_SIZE, true);
-                    virtio_mmio_write(nic.base, VMMIO_NOTIFY, 0);
+                if (p == original && net_be16(p + 12) == 0x0800 && ourhv_nat_rx(p, bytes, now)) { continue; }
+                udp_receive(p, bytes, milliseconds(NULL));
+                if (p == original && tcp_rx_prepare(NET_LINK_PRIMARY, p, bytes, &flows.work[flows.count])) {
+                    ++flows.count;
                     continue;
                 }
-                udp_receive(p, bytes, milliseconds(NULL));
+                /* SYN/RST/FIN, ARP, reassembly and tracing can change shared
+                 * protocol state. Finish queued data before that work. */
+                drain_flows(&flows, routed);
                 tcp_receive(p, bytes);
                 unsigned char reply[VIRTIO_BUFFER_SIZE];
                 size_t n = ethernet_ipv4_reply(&ipv4, mac, p, bytes, reply, sizeof(reply));
@@ -335,10 +414,16 @@ static enum block_result poll(void *ctx)
                 }
             }
         }
-        virtio_mmio_submit(&nic, 0, (unsigned)id, VIRTIO_BUFFER_SIZE, true);
-        virtio_mmio_write(nic.base, VMMIO_NOTIFY, 0);
     }
+    drain_flows(&flows, routed);
+    for (unsigned i = 0; i < batch.count; ++i) {
+        virtio_mmio_submit(&nic, 0, (unsigned)batch.entries[i].id, VIRTIO_BUFFER_SIZE, true);
+    }
+    if (batch.count) { virtio_mmio_write(nic.base, VMMIO_NOTIFY, 0); }
     virtio_mmio_ack(nic.base);
+    /* Reposting can complete another receive before the acknowledge. Keep
+     * that work due even if the acknowledge also cleared its interrupt. */
+    if (nic_route.ticket && nic.queues->used.index != rx_index) { network_worker_kick(NETWORK_WORKER_DEFAULT); }
     return BLOCK_OK;
 }
 static bool link_ready(void *ctx)
@@ -371,6 +456,21 @@ static enum block_result tcp_send_frame(void *ctx, const struct tcp_packet *pack
     unsigned char frame[TCP_FRAME_MAX];
     size_t bytes;
     return tcp_encode(packet, frame, sizeof(frame), &bytes) ? frame_send(ctx, frame, bytes) : BLOCK_ARGUMENT;
+}
+
+static enum block_result service_primary_tcp(uint64_t now)
+{
+    enum block_result result = BLOCK_OK;
+    uint64_t first = sent;
+    /* Each protocol turn sends at most one packet. Give other protocols
+     * a turn after at most one ring's worth, even on a fast peer. */
+    for (unsigned i = 0; i < VIRTIO_QUEUE_SIZE; ++i) {
+        uint64_t prior = sent;
+        result = tcp_service(tcp_send_frame, &nic, now);
+        if (result != BLOCK_OK || sent == prior) { break; }
+    }
+    if (sent != first) { virtio_mmio_write(nic.base, VMMIO_NOTIFY, 1); }
+    return result;
 }
 static bool backup_stop(void)
 {
@@ -802,7 +902,7 @@ static void run(void *ctx)
         tunnel_ingress(now);
         outcome = udp_service(udp_send_frame, NULL, now);
         if (outcome != BLOCK_OK && outcome != BLOCK_NOT_READY) { break; }
-        outcome = tcp_service(tcp_send_frame, NULL, now);
+        outcome = service_primary_tcp(now);
         if (outcome != BLOCK_OK && outcome != BLOCK_NOT_READY) { break; }
         uint8_t nat_frame[VIRTIO_BUFFER_SIZE - NET_HEADER];
         size_t nat_bytes = 0;
@@ -877,6 +977,9 @@ static bool start(void)
     tx_index = 0;
     received = sent = 0;
     tx_pending = tx_peak = 0;
+    memset(flow_rx_cpu, 0, sizeof(flow_rx_cpu));
+    flow_parallel_batches = 0;
+    next_flow_worker = 0;
     dhcp = (struct dhcp_client){0};
     renewal = (struct dhcp_renewal){0};
     probe = (struct netprobe){0};
@@ -1314,6 +1417,15 @@ bool qemu_network_command(const char *line)
         console_u64(offered_pairs);
         console_write(" tx_peak=");
         console_u64(tx_peak);
+        console_write("\n");
+        console_write("VirtIO TCP receive parallel_batches=");
+        console_u64(flow_parallel_batches);
+        for (unsigned cpu = 0; cpu <= SMP_WORKER_LIMIT; ++cpu) {
+            console_write(" cpu");
+            console_u64(cpu);
+            console_write("=");
+            console_u64(flow_rx_cpu[cpu]);
+        }
         console_write("\n");
         if (ready) {
             console_write("IPv6 link-local=");

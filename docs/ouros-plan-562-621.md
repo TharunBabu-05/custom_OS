@@ -200,7 +200,7 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 34 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
-- **587 (2026-12-30): partial; multicore socket calls verified locally.**
+- **587 (2026-12-30), partial.** Multicore socket calls passed local verification.
   Raw TCP connect, accept, status, read, write, shutdown and close, and UDP
   open, nonblocking receive, send and close can run in user slices. A
   per-protocol admission lock protects table lifetimes and token-striped
@@ -224,9 +224,28 @@ what is still open.
   Host OpenSSL interoperability and the complete TLS 1.3 QEMU suite passed,
   including session resumption, HTTPS range resume, trust persistence,
   DNS fallback, firewall enforcement and fragment reassembly.
-  `--socket-smp` runs the functional check in CI, and `--require-scaling` enforces the
-  remaining 2.5x acceptance target. The software flow queues, parallel
-  protocol service and numbered socket lifecycle calls are still open.
+  The single-pair VirtIO backend now groups established IPv4 TCP segments
+  by connection and processes independent queues across available CPUs.
+  Ingress policy stays ordered, each connection receives its frames in FIFO
+  order, and each receiving lane validates its transport checksums before
+  touching socket state. Control and trace processing stays on the boot
+  CPU. RX buffers return to the device after the batch joins. TCP transmit
+  batches publish up to one ring of descriptors per device notification.
+  Ordered TCP data also uses bulk copies across the receive ring, with the
+  existing reassembly logic handling out-of-order bytes.
+  `--socket-smp` checks distinct echoed streams, receive work on all four
+  CPUs, and at least 99% local raw data calls. A bounded lock wait may fall
+  back to the broker when the host deschedules the CPU holding the lock.
+  `--require-scaling` separately enforces the 2.5x throughput target.
+  The Clang QEMU build echoed 1 MiB with all four CPUs processing both
+  socket calls and TCP receive work. It logged 370 parallel receive
+  batches, 5,124 local data calls and 9 broker fallbacks, with zero TCP
+  retransmissions. Aggregate throughput was 647 KiB/s on four CPUs and
+  379 KiB/s on one CPU (1.71x). The GCC QEMU build echoed the same 1 MiB
+  at 708 versus 496 KiB/s (1.43x), with 372 parallel batches, 5,122 local
+  data calls, 13 broker fallbacks and zero TCP retransmissions. The
+  scaling goal, numbered socket lifecycle and hardware multiqueue remain
+  open.
 
 - **570 (2026-12-30): done; host and QEMU verified locally, CI pending.**
   VirtIO block and QEMU NVMe attach a queue shared by copies of their block

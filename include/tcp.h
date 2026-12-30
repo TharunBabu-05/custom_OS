@@ -38,7 +38,9 @@ bool tcp_encode(const struct tcp_packet *, void *, size_t, size_t *);
 bool tcp_packet_pending(const struct tcp_packet *);
 typedef enum block_result (*tcp_transmit)(void *, const struct tcp_packet *);
 
-/* Same single-core cooperative ownership as UDP. A null peer MAC is ARP. */
+/* Link service and table changes need exclusive access. Socket data calls
+ * can overlap on distinct slots with caller-managed lifetime guards.
+ * A null peer MAC in a transmit packet requests ARP. */
 bool tcp_link_up(
     const unsigned char mac[6], const unsigned char ip[4], const unsigned char mask[4], const unsigned char secret[32]);
 void tcp_link_down(void);
@@ -46,6 +48,16 @@ bool tcp_link_up_on(enum net_link_id, const uint8_t *, const uint8_t *, const ui
 void tcp_link_down_on(enum net_link_id);
 bool tcp_set_gateway_on(enum net_link_id, const uint8_t *);
 void tcp_receive_on(enum net_link_id, const void *, size_t);
+/* Classify an established IPv4 data/ACK segment while the socket table is
+ * quiescent. The frame must remain live until the receiving CPU checks its
+ * transport checksum and applies it. Distinct slots may run concurrently.
+ * Control, trace and unmatched packets use tcp_receive_on instead. */
+struct tcp_rx_work {
+    const uint8_t *segment;
+    unsigned slot, header, bytes;
+};
+bool tcp_rx_prepare(enum net_link_id, const void *, size_t, struct tcp_rx_work *);
+bool tcp_rx_apply(const struct tcp_rx_work *);
 enum block_result tcp_service_on(enum net_link_id, tcp_transmit, void *, uint64_t);
 bool tcp_route4(const uint8_t *peer, enum net_link_id *, uint8_t source[4], uint8_t hop[4]);
 void tcp_enable_loopback(void);

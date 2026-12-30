@@ -390,6 +390,60 @@ static void passive(void)
     tcp_link_down();
     assert(!tcp_open_count());
 }
+static void prepared_receive(void)
+{
+    assert(tcp_link_up(local_mac, local_ip, mask, secret));
+    int64_t listener = tcp_listen(1, 8080), handles[2];
+    uint32_t acknowledgments[2];
+    assert(listener > 0);
+    for (unsigned i = 0; i < 2; ++i) {
+        frame_from(remote_mac, remote_ip, (uint16_t)(40001 + i), 8080, TCP_SYN, 5000, 0, 1024, NULL, 0);
+        tick(10 + i);
+        acknowledgments[i] = last.seq + 1;
+        frame_from(
+            remote_mac, remote_ip, (uint16_t)(40001 + i), 8080, TCP_ACK, 5001, acknowledgments[i], 1024, NULL, 0);
+        handles[i] = tcp_accept(1, listener);
+        assert(handles[i] > 0);
+    }
+    unsigned char frames[3][TCP_FRAME_MAX];
+    const char payload[] = "abc";
+    size_t lengths[3];
+    struct tcp_rx_work work[3], rejected;
+    for (unsigned i = 0; i < 3; ++i) {
+        struct tcp_packet packet = {
+            .local_mac = remote_mac,
+            .local_ip = remote_ip,
+            .peer_mac = local_mac,
+            .peer_ip = local_ip,
+            .local_port = (uint16_t)(40001 + i % 2),
+            .peer_port = 8080,
+            .seq = 5001 + i / 2,
+            .ack = acknowledgments[i % 2],
+            .window = 1024,
+            .flags = TCP_ACK | TCP_PSH,
+            .payload = &payload[i],
+            .bytes = 1};
+        assert(tcp_encode(&packet, frames[i], sizeof(frames[i]), &lengths[i]));
+        assert(tcp_rx_prepare(NET_LINK_PRIMARY, frames[i], lengths[i], &work[i]));
+    }
+    assert(work[0].slot == work[2].slot && work[0].slot != work[1].slot);
+    frames[0][50] ^= 1;
+    assert(tcp_rx_prepare(NET_LINK_PRIMARY, frames[0], lengths[0], &rejected) && !tcp_rx_apply(&rejected));
+    frames[0][50] ^= 1;
+    assert(!tcp_rx_prepare(NET_LINK_PRIMARY, frames[0], 53, &rejected));
+    tcp_trace_start(8080);
+    assert(!tcp_rx_prepare(NET_LINK_PRIMARY, frames[0], lengths[0], &rejected));
+    tcp_trace_stop();
+    /* Independent lanes may finish out of order, with each lane FIFO. */
+    assert(tcp_rx_apply(&work[1]) && tcp_rx_apply(&work[0]) && tcp_rx_apply(&work[2]));
+    char data[2];
+    assert(tcp_read(1, handles[0], data, sizeof(data)) == 2 && !memcmp(data, "ac", 2));
+    assert(tcp_read(1, handles[1], data, sizeof(data)) == 1 && data[0] == 'b');
+    tcp_close_owner(1, 20);
+    tcp_link_down();
+    puts("PASS: prepared TCP receive validates frames, preserves each flow's order and honors tracing fallback.");
+}
+
 static void listener_quota(void)
 {
     assert(tcp_link_up(local_mac, local_ip, mask, secret));
@@ -678,6 +732,7 @@ int main(void)
     large_window();
     newreno_and_sack();
     passive();
+    prepared_receive();
     listener_quota();
     passive_peer_first_close();
     time_wait_reuse();
