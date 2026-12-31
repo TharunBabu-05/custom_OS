@@ -200,6 +200,15 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 36 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **573 (2026-12-31), partial.** Compressed v7 volumes now have per-file
+  compression policy inherited from directories. `datacompress` reports
+  and updates the policy. Host tests verified inheritance, raw and compressed
+  blocks, random offsets, at least 2:1 encoded size for repeated bytes,
+  reboot and corruption handling. QEMU compared decoded bytes across
+  restart, then recovered two abruptly stopped compressed workloads and
+  passed offline `fsck-v7`. Physical allocation units still occupy 4 KiB;
+  space-saving packed extents and the physical power-cut capture remain open.
+
 - **600 (2026-12-31), partial.** The retained widget scene supports
   equal-sized horizontal and vertical box layout, forward and reverse
   focus traversal, keyboard menu selection and button activation. UFM

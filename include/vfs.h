@@ -124,6 +124,7 @@ enum fs_result vfs_move_in(const char *root, const char *cwd, const char *source
 enum fs_result vfs_lresolve(const char *cwd, const char *path, char *absolute, bool *directory);
 enum fs_result vfs_metadata(const char *, struct fs_metadata *);
 enum fs_result vfs_chmod(const char *, unsigned);
+enum fs_result vfs_data_compression(const char *, bool *enabled, bool set);
 enum fs_result vfs_chown(const char *, unsigned uid, unsigned gid);
 bool vfs_write_denied(const char *);
 enum fs_result vfs_link(const char *cwd, const char *source, const char *target);

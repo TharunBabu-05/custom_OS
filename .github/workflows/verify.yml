@@ -518,6 +518,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-workload.py $image --host-compiler $env:OUROS_HOST_CC --queued --cuts 2
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-v7-workload.py $image --host-compiler $env:OUROS_HOST_CC --compressed --cuts 2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-scale.py $image --host-compiler $env:OUROS_HOST_CC
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-v7-scale.py $image --host-compiler $env:OUROS_HOST_CC --inode-scale

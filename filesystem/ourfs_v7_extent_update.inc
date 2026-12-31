@@ -5,6 +5,7 @@ struct extent_update {
     const unsigned char *payload;
     uint64_t size,old_size,offset,end;
     unsigned owner;
+    bool compress;
 };
 
 static bool zero_block(const unsigned char *data)
@@ -68,7 +69,7 @@ static enum fs_result edit_leaf(const struct extent_update *edit,const unsigned 
                 unsigned char packed[V7_BLOCK_BYTES];
                 const unsigned char *stored=work->block;
                 size_t bytes;
-                if ((v->features&OURFS_V7_COMPRESSED) && lz4_pack(work->block,sizeof(work->block),packed+16,
+                if (edit->compress && lz4_pack(work->block,sizeof(work->block),packed+16,
                         V7_BLOCK_BYTES-OURFS_V7_SECTOR-16,&bytes)) {
                     memcpy(packed,compressed_magic,8);put64(packed+8,bytes);
                     sectors=(unsigned)((bytes+16+OURFS_V7_SECTOR-1)/OURFS_V7_SECTOR);
@@ -195,7 +196,8 @@ static enum fs_result replace_inode_data(const struct ourfs_v7_volume *v,struct 
     struct ourfs_v7_volume internal=*v;
     internal.uid=0; /* Preserve untouched bytes even on write-only descriptors. */
     struct extent_update edit={.volume=&internal,.work=work,.backing_inode=preserve && root && !reuse ? inode : NULL,
-        .payload=payload,.size=size,.old_size=preserve ? old_size : 0,.offset=offset,.end=offset+bytes,.owner=id};
+        .payload=payload,.size=size,.old_size=preserve ? old_size : 0,.offset=offset,.end=offset+bytes,.owner=id,
+        .compress=(v->features&OURFS_V7_COMPRESSED) && !get64(inode+INODE_COMPRESSION_OFF)};
     r=edit_tree(&edit,0,level,before,before_level,&next);
     if (r!=FS_OK) { return r; }
     while (next.block && level && size<=subtree_span(level-1)*V7_BLOCK_BYTES) {

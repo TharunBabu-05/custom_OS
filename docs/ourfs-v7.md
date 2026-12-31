@@ -306,4 +306,10 @@ compression-aware reader. Use a logical backup and restore to migrate files
 between formats. LZ4 reduces the number of sectors written for compressible
 data. Each logical block still reserves one 4 KiB allocation unit and retains
 the checksum of its decoded bytes. Existing release images use the standard
-uncompressed format.
+uncompressed format. On a compressed volume, `datacompress /data/PATH`
+shows the policy. Use `datacompress /data/PATH on` or `off` to control
+compression of newly written blocks. New files and directories inherit
+their parent's policy. Existing allocated blocks retain their encoding
+until changed. The root directory uses the volume default. Older readers
+that support the compressed format can still read and validate the data,
+although older writers do not apply the per-inode policy.

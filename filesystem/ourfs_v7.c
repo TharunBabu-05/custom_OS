@@ -50,7 +50,8 @@ enum {
     INODE_NAME_NEXT = 152,
     INODE_SNAPSHOT = 160,
     INODE_QUOTA_NODES = 168,
-    INODE_QUOTA_BLOCKS = 176
+    INODE_QUOTA_BLOCKS = 176,
+    INODE_COMPRESSION_OFF = 184 /* Non-root inode; root uses its own layout. */
 };
 enum {
     ROOT_FREE_HINT = 40,
@@ -494,6 +495,9 @@ enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *v, void *workspac
         if (!kind && n != 1) {
             if (!same(inode, empty, sizeof(inode))) { return FS_CORRUPT; }
             continue;
+        }
+        if (n > 1 && (v->features & OURFS_V7_COMPRESSED) && get64(inode + INODE_COMPRESSION_OFF) > 1) {
+            return FS_CORRUPT;
         }
         if (n > 1 && kind == V7_STAGED_REGULAR && !parent && same(inode + 32, empty, 64)) {
             if (!owner_fields_valid(v, inode)) { return FS_CORRUPT; }
@@ -1195,6 +1199,12 @@ static enum fs_result new_inode(
     put64(inode, kind);
     put64(inode + 8, parent);
     memcpy(inode + 32, name, sizeof(name));
+    if ((v->features & OURFS_V7_COMPRESSED) && parent != 1) {
+        unsigned char ancestor[OURFS_V7_SECTOR];
+        r = inode_at_mut(v, work, parent, ancestor);
+        if (r != FS_OK) { return r; }
+        put64(inode + INODE_COMPRESSION_OFF, get64(ancestor + INODE_COMPRESSION_OFF));
+    }
     if (v->features & OURFS_V7_OWNERS) {
         unsigned mode = kind == V7_DIRECTORY ? 0777 : 0666;
         put64(inode + INODE_MODE, MODE_PRESENT | (mode & ~v->umask));
@@ -1399,6 +1409,28 @@ enum fs_result ourfs_v7_chown(
     return publish_inode(v, work, id, inode);
 }
 
+enum fs_result ourfs_v7_compression(
+    const struct ourfs_v7_volume *v, struct ourfs_v7_mutation *work, const char *path, bool *enabled, bool set)
+{
+    if (!enabled || (set && !work)) { return FS_BAD_ARGUMENT; }
+    if (!(v->features & OURFS_V7_COMPRESSED)) { return FS_UNSUPPORTED; }
+    unsigned id;
+    unsigned char inode[OURFS_V7_SECTOR];
+    enum fs_result r = lookup(v, path, &id, inode);
+    if (r != FS_OK) { return r; }
+    if (id == 1 && set) { return FS_UNSUPPORTED; }
+    if (!set) {
+        *enabled = id == 1 || !get64(inode + INODE_COMPRESSION_OFF);
+        return FS_OK;
+    }
+    if (v->uid && v->uid != get64(inode + INODE_UID)) { return FS_ACCESS; }
+    if (get64(inode + INODE_SNAPSHOT)) { return FS_READ_ONLY; }
+    r = mutation_begin(v, work);
+    if (r != FS_OK) { return r; }
+    put64(inode + INODE_COMPRESSION_OFF, !*enabled);
+    return publish_inode(v, work, id, inode);
+}
+
 static enum fs_result may_remove(const struct ourfs_v7_volume *v, const unsigned char *inode)
 {
     if (!v->uid) { return FS_OK; }
@@ -1440,6 +1472,9 @@ enum fs_result ourfs_v7_stage_file(
     unsigned slot;
     r = new_inode(v, work, path, V7_REGULAR, &slot, inode);
     if (r != FS_OK) { return r; }
+    if (exists && (v->features & OURFS_V7_COMPRESSED)) {
+        put64(inode + INODE_COMPRESSION_OFF, get64(old + INODE_COMPRESSION_OFF));
+    }
     if (exists && (v->features & OURFS_V7_PATH_COW) && get64(old + INODE_RADIX) == 1) {
         put64(inode + 16, get64(old + 16));
         put64(inode + 24, get64(old + 24));

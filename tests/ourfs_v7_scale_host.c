@@ -545,6 +545,42 @@ static void compressed_trim(void)
         }
     }
     assert(packed);
+    uint64_t payload_bytes = 0;
+    for (unsigned i = 0; i < 8; ++i) { payload_bytes |= (uint64_t)m.bytes[packed + 8 + i] << (8 * i); }
+    assert(payload_bytes && payload_bytes + 16 <= sizeof(data) / 2);
+    bool enabled = true;
+    assert(ourfs_v7_compression(&v, NULL, "/live/file", &enabled, false) == FS_OK && enabled);
+    enabled = false;
+    assert(ourfs_v7_compression(&v, &work, "/live", &enabled, true) == FS_OK);
+    assert(ourfs_v7_compression(&v, &work, "/", &enabled, true) == FS_UNSUPPORTED);
+    assert(ourfs_v7_mkdir(&v, &work, "/live/raw") == FS_OK);
+    assert(ourfs_v7_compression(&v, NULL, "/live/raw", &enabled, false) == FS_OK && !enabled);
+    memset(out, 'R', sizeof(out));
+    assert(ourfs_v7_replace(&v, &work, "/live/raw/plain", sizeof(out), 0, out, sizeof(out), false) == FS_OK);
+    assert(ourfs_v7_compression(&v, NULL, "/live/raw/plain", &enabled, false) == FS_OK && !enabled);
+    bool raw_found = false;
+    for (size_t i = 0; i < m.size; i += sizeof(out)) {
+        if (!memcmp(m.bytes + i, out, sizeof(out))) {
+            raw_found = true;
+            break;
+        }
+    }
+    assert(raw_found);
+    enabled = true;
+    assert(ourfs_v7_compression(&v, &work, "/live/raw/plain", &enabled, true) == FS_OK);
+    /* A partial rewrite can switch one block to compressed storage. The
+     * unchanged name policy and the block encoding both survive remount. */
+    unsigned raw_id;
+    assert(ourfs_v7_file_id(&v, "/live/raw/plain", &raw_id) == FS_OK);
+    assert(ourfs_v7_patch_inode(&v, &work, raw_id, sizeof(out), 51, "Q", 1) == FS_OK);
+    for (unsigned i = 0; i < 4096; i += 127) {
+        unsigned char value;
+        assert(ourfs_v7_read(&v, "/live/raw/plain", i, &value, 1, &count) == FS_OK && count == 1 && value == 'R');
+    }
+    reopen(&m, &d, &v);
+    assert(ourfs_v7_compression(&v, NULL, "/live/raw/plain", &enabled, false) == FS_OK && enabled);
+    assert(ourfs_v7_read(&v, "/live/raw/plain", 51, out, 1, &count) == FS_OK && count == 1 && out[0] == 'Q');
+    validate(&v);
     assert(ourfs_v7_snapshot(&v, &work, "/live", "/retained") == FS_OK);
     assert(ourfs_v7_reflink(&v, &work, "/live/file", "/clone") == FS_OK);
     unsigned id;
@@ -578,7 +614,9 @@ static void compressed_trim(void)
     m.bytes[packed + 8] ^= 0xff;
     validate(&v);
     free(m.bytes);
-    puts("PASS: compressed block overwrite, snapshot, reflink, discard, reopen and malformed payload rejection.");
+    puts(
+        "PASS: compression policy inheritance, random reads, at least 2:1 encoded bytes, snapshot, reflink, discard, "
+        "reopen and malformed payload rejection.");
 }
 
 int main(void)

@@ -138,6 +138,10 @@ enum fs_result ourfs_v7_mkdir(const struct ourfs_v7_volume *, struct ourfs_v7_mu
 enum fs_result ourfs_v7_chmod(const struct ourfs_v7_volume *, struct ourfs_v7_mutation *, const char *, unsigned);
 enum fs_result
 ourfs_v7_chown(const struct ourfs_v7_volume *, struct ourfs_v7_mutation *, const char *, unsigned, unsigned);
+/* A directory's policy is inherited by subsequently created children.
+ * Existing extents retain their encoded form until rewritten. */
+enum fs_result
+ourfs_v7_compression(const struct ourfs_v7_volume *, struct ourfs_v7_mutation *, const char *, bool *enabled, bool set);
 enum fs_result
 ourfs_v7_unlink(const struct ourfs_v7_volume *, struct ourfs_v7_mutation *, const char *, bool directory);
 enum fs_result

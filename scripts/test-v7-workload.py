@@ -118,6 +118,7 @@ def main():
     parser.add_argument("--host-compiler", type=Path, required=True)
     parser.add_argument("--cuts", type=int, default=4, choices=range(1, 21))
     parser.add_argument("--queued", action="store_true", help="Run the cut workload through the VirtIO storage lane")
+    parser.add_argument("--compressed", action="store_true", help="Use the compressed v7 extent format")
     args = parser.parse_args()
     logs = ROOT / "build/handoff-test/v7-workload"
     logs.mkdir(parents=True, exist_ok=True)
@@ -127,10 +128,10 @@ def main():
     published, durable = [set(), set()], [0, 0]
     options = dict(smp=4, virtio_storage=True, serial_socket=True) if args.queued else {}
     with tempfile.TemporaryDirectory(dir=work) as raw:
-        if not args.queued:
+        if not args.queued and not args.compressed:
             dirty_budget(args.source, qemu, kernel, Path(raw) / "dirty-budget.img", work)
         disk = Path(raw) / "workload.img"
-        format_v7(args.source, disk, 32, path_cow=args.queued)
+        format_v7(args.source, disk, 32, path_cow=args.queued or args.compressed, compressed=args.compressed)
         with Guest(qemu, kernel, disk, 0, work / "baseline.log", **options) as guest:
             guest.boot(data_expected="/data: OurFS v7")
             start_shell(guest, args.queued)

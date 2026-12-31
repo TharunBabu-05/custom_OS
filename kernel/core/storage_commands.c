@@ -690,6 +690,20 @@ static void maintenance_result(enum fs_result result)
 
 static bool maintenance_command(const char *line)
 {
+    if (same(line, "datacompress") || begins(line, "datacompress ")) {
+        struct app_args args;
+        if (!app_args_parse(line, &args) || (args.count != 2 && args.count != 3) ||
+            (args.count == 3 && !same(args.bytes + args.offset[2], "on") &&
+             !same(args.bytes + args.offset[2], "off"))) {
+            console_write("Usage: datacompress ABSOLUTE_PATH [on|off]\n");
+            return true;
+        }
+        bool enabled = args.count == 3 && same(args.bytes + args.offset[2], "on");
+        enum fs_result r = vfs_data_compression(args.bytes + args.offset[1], &enabled, args.count == 3);
+        if (r == FS_OK) { console_write(enabled ? "Compression policy: on\n" : "Compression policy: off\n"); }
+        maintenance_result(r);
+        return true;
+    }
     if (same(line, "datatrim") || begins(line, "datatrim ")) {
         unsigned start = 0;
         if (line[8] && !app_args_uint(line + 9, UINT32_MAX, &start)) {

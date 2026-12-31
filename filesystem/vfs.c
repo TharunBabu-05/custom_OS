@@ -932,7 +932,8 @@ enum v7_operation {
     V7_UNSNAPSHOT,
     V7_DETACH,
     V7_CHMOD,
-    V7_CHOWN
+    V7_CHOWN,
+    V7_COMPRESS
 };
 static enum fs_result v7_mutate(
     enum v7_operation operation, const char *path, const char *target, uint64_t size, uint64_t offset,
@@ -961,6 +962,7 @@ static enum fs_result v7_mutate(
         case V7_DETACH: result = ourfs_v7_snapshot_detach(&volume, work, path); break;
         case V7_CHMOD: result = ourfs_v7_chmod(&volume, work, path, (unsigned)size); break;
         case V7_CHOWN: result = ourfs_v7_chown(&volume, work, path, (unsigned)size, (unsigned)offset); break;
+        case V7_COMPRESS: result = ourfs_v7_compression(&volume, work, path, &option, true); break;
         default:
             result = ourfs_v7_replace(&volume, work, path, size, offset, bytes, length, operation == V7_PATCH);
             break;
@@ -969,6 +971,22 @@ static enum fs_result v7_mutate(
     if (result == FS_OK || result == FS_IO || result == FS_CORRUPT) { ++v7_revision; }
     if (result == FS_IO || result == FS_CORRUPT) { v7_failed = true; }
     return result == FS_NO_NODES ? FS_NO_SPACE : result;
+}
+
+enum fs_result vfs_data_compression(const char *path, bool *enabled, bool set)
+{
+    if (!enabled) { return FS_BAD_ARGUMENT; }
+    char absolute[RAMFS_PATH_MAX];
+    bool directory;
+    enum fs_result r = vfs_resolve("/", path, absolute, &directory);
+    if (r != FS_OK) { return r; }
+    if (!vfs_on_v7(absolute) || vfs_virtual(absolute)) { return FS_UNSUPPORTED; }
+    if (set) {
+        r = write_gate(absolute);
+        return r == FS_OK ? v7_mutate(V7_COMPRESS, data_path(absolute), NULL, 0, 0, NULL, 0, *enabled) : r;
+    }
+    struct ourfs_v7_volume volume = v7_request();
+    return v7_failed ? FS_IO : ourfs_v7_compression(&volume, NULL, data_path(absolute), enabled, false);
 }
 
 enum fs_result vfs_data_snapshot_in(const char *root, const char *cwd, const char *source, const char *target)

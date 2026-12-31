@@ -1299,7 +1299,7 @@ static void command(const char *line)
         console_write(
             "overlaymount | reflink <source> <target> | snapshot <source> <target> | unsnapshot <snapshot>\n");
         console_write(
-            "datatrim [block] | snapshotinfo [path] | snapshotdetach <path> | snapshotreclaim | dataquota <path> [inodes blocks]\n");
+            "datatrim [block] | datacompress PATH [on|off] | snapshotinfo [path] | snapshotdetach <path> | snapshotreclaim | dataquota <path> [inodes blocks]\n");
         console_write("datahistory /data/PATH | datarecover /data/OLD /data/NEW (v5)\n");
         console_write("heapinfo heaptest heapvmtest heapalloc <bytes> heapfree <slot>\n");
         console_write("cryptotest (published vectors) rngtest rnghealth keyinfo keyforget NAME\n");

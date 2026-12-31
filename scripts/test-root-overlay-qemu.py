@@ -73,6 +73,35 @@ def direct_root(source, qemu, kernel, logs, work):
           flush=True)
 
 
+def compression_policy(source, qemu, kernel, logs, work):
+    disk = Path(work) / "compression.img"
+    format_v7(source, disk, 32, path_cow=True, large_index=True, compressed=True)
+    payload = "compression-policy-" + "x" * 64
+    with Guest(qemu, kernel, disk, 0, logs / "compression.log", virtio_storage=True) as guest:
+        guest.boot(data_expected="/data: OurFS v7", enable_v7=True)
+        guest.send("mkdir /data/raw")
+        guest.expect("datacompress /data/raw off", "Compression policy: off")
+        guest.send(f"write /data/raw/plain {payload}")
+        guest.expect("datacompress /data/raw/plain", "Compression policy: off")
+        guest.send(f"write /data/packed {payload}")
+        guest.expect("datacompress /data/packed", "Compression policy: on")
+        guest.expect("appshell", "OurOS EL0 shell")
+        result = guest.expect("sha256 /data/packed", r"^([0-9a-f]{64})  /data/packed$")
+        guest.expect("sha256 /data/raw/plain", rf"^{result[1]}  /data/raw/plain$")
+        guest.expect("exit", "App resources restored")
+        guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
+        guest.poweroff()
+    with Guest(qemu, kernel, disk, 0, logs / "compression-reopen.log", virtio_storage=True) as guest:
+        guest.boot(data_expected="/data: OurFS v7")
+        guest.expect("datacompress /data/raw/plain", "Compression policy: off")
+        guest.expect("datacompress /data/packed", "Compression policy: on")
+        guest.expect("cat /data/packed", f"^{payload}$")
+        guest.expect("cat /data/raw/plain", f"^{payload}$")
+        guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
+        guest.poweroff()
+    print("PASS: inherited per-file compression policy and identical decoded data after reboot.")
+
+
 def run(source):
     logs = ROOT / "build/handoff-test/root-overlay"
     logs.mkdir(parents=True, exist_ok=True)
@@ -120,6 +149,7 @@ def run(source):
             guest.poweroff()
         trim(source, qemu, kernel, logs, work)
         direct_root(source, qemu, kernel, logs, work)
+        compression_policy(source, qemu, kernel, logs, work)
     print("PASS: persistent root, volatile /tmp, and corrupt-marker fallback.")
 
 
