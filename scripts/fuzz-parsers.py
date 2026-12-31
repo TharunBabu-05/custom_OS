@@ -140,6 +140,13 @@ def seeds(name):
     elif name == "tcp":
         mss = b"\x02\x04\x05\xb4\x01\x03\x03\x07"
         yield "syn", frames(tcp_segment(0x02, 1000, 0, options=mss))
+        timestamp = b"\x01\x01\x08\x0a" + struct.pack("!II", 123, 0)
+        yield "syn-timestamp", frames(tcp_segment(0x02, 1000, 0, options=mss + timestamp))
+        newer_timestamp = b"\x01\x01\x08\x0a" + struct.pack("!II", 124, 1)
+        yield "timestamp-stream", frames(tcp_segment(0x02, 1000, 0, options=mss + timestamp),
+                                         tcp_segment(0x18, 1001, 1, b"hello", newer_timestamp),
+                                         tcp_segment(0x18, 1006, 1, b"stale", timestamp),
+                                         tcp_segment(0x11, 1006, 1, options=newer_timestamp))
         yield "syn-data-fin", frames(tcp_segment(0x02, 1000, 0, options=mss), tcp_segment(0x18, 1001, 1, b"hello"),
                                      tcp_segment(0x11, 1006, 1), tcp_segment(0x04, 1007, 0))
     elif name == "x509":

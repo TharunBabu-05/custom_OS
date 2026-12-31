@@ -37,6 +37,9 @@ static struct connection {
     unsigned window, congestion, threshold, credit, duplicates;
     uint8_t peer_shift, sack_count;
     bool scaled, sack_permitted, recovery, fast;
+    bool timestamp;
+    uint32_t ts_recent, last_ack_sent;
+    uint64_t ts_recent_at;
     uint32_t recover;
     uint64_t cubic_epoch, rtt_start;
     uint32_t rtt_end;
@@ -304,15 +307,17 @@ static unsigned header_size(const struct tcp_packet *s)
     unsigned options = s->flags & TCP_SYN ? 4u + 2 * s->sack_permitted + 3 * s->window_scaled
         : s->sack_count                   ? 2u + 8 * s->sack_count
                                           : 0u;
+    if (s->timestamp) { options += ((2u - options) & 3u) + 10; }
     return 20 + ((options + 3) & ~3u);
 }
 
 size_t tcp_segment_encode(const struct tcp_packet *s, void *buf, size_t capacity)
 {
     unsigned header = header_size(s);
-    if (!s->local_port || !s->peer_port || !s->flags || (s->flags & ~31u) || capacity < header ||
-        s->bytes > UOS_TCP_MAX_BYTES || s->bytes > capacity - header || (s->bytes && !s->payload) ||
-        ((s->flags & (TCP_SYN | TCP_RST)) && s->bytes) || s->sack_count > TCP_SACK_MAX || s->window_shift > 14) {
+    if (!s->local_port || !s->peer_port || !s->flags || (s->flags & ~31u) || header > TCP_HEADER_MAX ||
+        capacity < header || s->bytes > UOS_TCP_MAX_BYTES || s->bytes > capacity - header ||
+        (s->bytes && !s->payload) || ((s->flags & (TCP_SYN | TCP_RST)) && s->bytes) || s->sack_count > TCP_SACK_MAX ||
+        s->window_shift > 14) {
         return 0;
     }
     unsigned char *t = buf;
@@ -348,6 +353,13 @@ size_t tcp_segment_encode(const struct tcp_packet *s, void *buf, size_t capacity
             at += 8;
         }
     }
+    if (s->timestamp) {
+        while ((at + 2) & 3u) { t[at++] = 1; }
+        t[at++] = 8;
+        t[at++] = 10;
+        net_put32(t + at, s->ts_value);
+        net_put32(t + at + 4, s->ts_echo);
+    }
     if (s->bytes) { memcpy(t + header, s->payload, s->bytes); }
     return header + s->bytes;
 }
@@ -369,7 +381,7 @@ bool tcp_encode(const struct tcp_packet *s, void *out, size_t capacity, size_t *
     unsigned header = header_size(s);
     unsigned length = header + (unsigned)s->bytes, frame = 34 + length;
     if (frame < 60) { frame = 60; }
-    if (capacity < frame) { return false; }
+    if (header > TCP_HEADER_MAX || capacity < frame) { return false; }
     unsigned char *p = out, *v = p + 14, *t = p + 34;
     memset(p, 0, frame);
     memcpy(p, s->peer_mac, 6);
@@ -1000,7 +1012,8 @@ static void receive_arp(enum net_link_id interface, const unsigned char *p)
 }
 struct syn_options {
     unsigned mss, shift;
-    bool scaled, sack;
+    bool scaled, sack, timestamp;
+    uint32_t ts_value;
 };
 static bool read_syn(const unsigned char *t, unsigned header, struct syn_options *out)
 {
@@ -1020,6 +1033,10 @@ static bool read_syn(const unsigned char *t, unsigned header, struct syn_options
         } else if (kind == 4) {
             if (t[at] != 2 || out->sack) { return false; }
             out->sack = true;
+        } else if (kind == 8) {
+            if (t[at] != 10 || out->timestamp) { return false; }
+            out->timestamp = true;
+            out->ts_value = net_be32(t + at + 1);
         }
         at += t[at] - 1;
     }
@@ -1031,10 +1048,38 @@ static void setup_congestion(struct connection *s, const struct syn_options *opt
     s->scaled = options->scaled;
     s->peer_shift = (uint8_t)options->shift;
     s->sack_permitted = options->sack;
+    s->timestamp = options->timestamp;
+    s->ts_recent = options->ts_value;
+    s->ts_recent_at = links[s->interface].service_time;
     s->congestion = min(10u * s->mss, max(2u * s->mss, 14600));
     s->threshold = 65535;
     s->cubic = default_cubic;
 }
+
+/* Timestamp options remain mandatory after negotiation (except RST).
+ * Reject malformed options and stale timestamps in the PAWS validity
+ * interval; an idle connection can recover after the 24-day aging limit. */
+static bool read_timestamp(const unsigned char *t, unsigned header, uint32_t *value, uint32_t *echo)
+{
+    bool found = false;
+    for (unsigned at = 20; at < header;) {
+        unsigned kind = t[at++];
+        if (!kind) { break; }
+        if (kind == 1) { continue; }
+        if (at == header || t[at] < 2 || t[at] > header - at + 1) { return false; }
+        if (kind == 8) {
+            if (found || t[at] != 10) { return false; }
+            found = true;
+            *value = net_be32(t + at + 1);
+            *echo = net_be32(t + at + 5);
+        }
+        at += t[at] - 1;
+    }
+    return found;
+}
+
+static bool timestamp_valid(const struct connection *s, uint32_t value, uint64_t now)
+{ return now - s->ts_recent_at >= 24ULL * 24 * 60 * 60 * 1000 || !before(value, s->ts_recent); }
 static unsigned congestion_loss(struct connection *s)
 {
     unsigned flight = s->high - s->una;
@@ -1118,7 +1163,7 @@ static void duplicate_ack(struct connection *s)
         s->congestion = min(s->congestion + s->mss, tx_capacity(s) + 3u * s->mss);
     }
 }
-static void acknowledge(struct connection *s, uint32_t ack)
+static void acknowledge(struct connection *s, uint32_t ack, uint32_t timestamp_echo)
 {
     unsigned count = ack - s->una;
     s->una = ack;
@@ -1130,7 +1175,12 @@ static void acknowledge(struct connection *s, uint32_t ack)
         return;
     }
     if (count > s->tx_bytes) { count = s->tx_bytes; }
-    if (s->rtt_sample && !before(ack, s->rtt_end)) {
+    uint32_t timestamp_rtt = (uint32_t)links[s->interface].service_time - timestamp_echo;
+    if (s->timestamp && timestamp_echo && timestamp_rtt <= RTO_MS) {
+        unsigned sample = max(1, timestamp_rtt);
+        s->rtt = s->rtt ? (7 * s->rtt + sample) / 8 : sample;
+        s->rtt_sample = false;
+    } else if (s->rtt_sample && !before(ack, s->rtt_end)) {
         uint64_t delta = links[s->interface].service_time - s->rtt_start;
         unsigned sample = delta > RTO_MS ? RTO_MS : max(1, (unsigned)delta);
         s->rtt = s->rtt ? (7 * s->rtt + sample) / 8 : sample;
@@ -1243,6 +1293,7 @@ static void receive_segment(struct connection *s, const unsigned char *t, unsign
         s->una = s->high = ack;
         s->next = ack;
         s->expect = seq + 1;
+        s->last_ack_sent = s->expect;
         s->tries = 0;
         s->due = 0;
         s->window = (uint16_t)net_be16(t + 14);
@@ -1250,6 +1301,15 @@ static void receive_segment(struct connection *s, const unsigned char *t, unsign
         s->window_ack = ack;
         s->ack = true;
         return;
+    }
+    uint32_t timestamp_value = 0, timestamp_echo = 0;
+    uint64_t now = links[s->interface].service_time;
+    if (s->timestamp && !(flags & TCP_RST)) {
+        if (!read_timestamp(t, header, &timestamp_value, &timestamp_echo)) { return; }
+        if (!timestamp_valid(s, timestamp_value, now)) {
+            if (s->phase == OPEN || s->phase == TIME_WAIT) { s->ack = true; }
+            return;
+        }
     }
     if (s->phase == SYN_RCVD) {
         if (flags & TCP_RST) {
@@ -1295,10 +1355,14 @@ static void receive_segment(struct connection *s, const unsigned char *t, unsign
         s->ack = true;
         return;
     }
+    if (s->timestamp && !before(s->last_ack_sent, seq)) {
+        s->ts_recent = timestamp_value;
+        s->ts_recent_at = now;
+    }
     unsigned window = net_be16(t + 14) << s->peer_shift;
     if (!before(ack, s->una)) { receive_sacks(s, t, header, ack); }
     if (before(s->una, ack)) {
-        acknowledge(s, ack);
+        acknowledge(s, ack, timestamp_echo);
     } else if (ack == s->una && s->high != ack && !s->fin_sent && !bytes && !(flags & TCP_FIN) && seq == s->expect &&
                window == s->window) {
         duplicate_ack(s);
@@ -1495,6 +1559,7 @@ static void retry(struct connection *s, uint64_t now)
 
 static void advertise_sacks(const struct connection *s, struct tcp_packet *packet)
 {
+    unsigned limit = packet->timestamp ? 3 : TCP_SACK_MAX;
     unsigned room = rx_room(s), left = 0, remaining = s->pending_bytes;
     while (left < room && remaining) {
         while (left < room && !pending_byte(s, s->expect + left)) { ++left; }
@@ -1505,12 +1570,12 @@ static void advertise_sacks(const struct connection *s, struct tcp_packet *packe
         bool first = !before(s->newest, range.left) && before(s->newest, range.right);
         unsigned count = packet->sack_count;
         if (first) {
-            for (unsigned i = min(count, TCP_SACK_MAX - 1); i > 0; --i) { packet->sack[i] = packet->sack[i - 1]; }
+            for (unsigned i = min(count, limit - 1); i > 0; --i) { packet->sack[i] = packet->sack[i - 1]; }
             packet->sack[0] = range;
-        } else if (count < TCP_SACK_MAX) {
+        } else if (count < limit) {
             packet->sack[count] = range;
         }
-        packet->sack_count = (uint8_t)min(count + 1, TCP_SACK_MAX);
+        packet->sack_count = (uint8_t)min(count + 1, limit);
         remaining -= right - left;
         left = right;
     }
@@ -1539,8 +1604,12 @@ static bool plan(struct connection *s, struct tcp_packet *packet, uint64_t now)
         .local_port = s->port,
         .peer_port = s->peer.port,
         .window = (uint16_t)(rx_room(s)),
+        .timestamp = s->timestamp,
+        .ts_value = (uint32_t)now,
+        .ts_echo = s->ts_recent,
         .flags = TCP_ACK};
     if (s->reset) {
+        packet->timestamp = false;
         packet->flags = TCP_RST | TCP_ACK;
         packet->seq = s->high;
         return true;
@@ -1556,6 +1625,7 @@ static bool plan(struct connection *s, struct tcp_packet *packet, uint64_t now)
             packet->peer_ip = s->v6 ? s->hop6 : s->hop;
         }
         packet->flags = TCP_SYN;
+        packet->timestamp = true;
         packet->seq = s->una;
         packet->window_scaled = true;
         packet->window_shift = (uint8_t)window_shift(s);
@@ -1747,6 +1817,7 @@ service_family(enum net_link_id interface, tcp_transmit tx, void *context, uint6
         if ((packet.flags & TCP_ACK) && packet.ack == s->expect && packet.window == advertised_window(s)) {
             s->ack = false;
         }
+        if (packet.flags & TCP_ACK) { s->last_ack_sent = packet.ack; }
         if (local) { receive_loop(interface, &packet, v6); }
         return BLOCK_OK;
     }

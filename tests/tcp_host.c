@@ -79,6 +79,88 @@ static void negotiated_segment(struct tcp_packet packet)
     tcp_receive(wire, bytes);
 }
 
+static void timestamp_negotiation(void)
+{
+    assert(tcp_link_up(local_mac, local_ip, mask, secret));
+    int64_t handle = tcp_open(1, &ep, 0);
+    assert(handle > 0);
+    tick(0);
+    arp();
+    tick(1);
+    assert(last.timestamp && last.ts_value == 1 && last.ts_echo == 0);
+    uint32_t local = last.seq + 1, peer = 5001;
+    struct tcp_packet packet = {
+        .flags = TCP_SYN | TCP_ACK,
+        .seq = peer - 1,
+        .ack = local,
+        .window = 1024,
+        .timestamp = true,
+        .ts_value = UINT32_MAX - 1,
+        .ts_echo = last.ts_value,
+        .sack_permitted = true};
+    negotiated_segment(packet);
+    tick(2);
+    assert(last.timestamp && last.ts_echo == UINT32_MAX - 1 && last.ts_value == 2);
+    packet.flags = TCP_ACK | TCP_PSH;
+    packet.seq = peer;
+    packet.payload = "x";
+    packet.bytes = 1;
+    packet.ts_value = UINT32_MAX - 2;
+    negotiated_segment(packet);
+    char data;
+    assert(tcp_read(1, handle, &data, 1) == UOS_EAGAIN);
+    tick(3);
+    assert(last.ack == peer && last.ts_echo == UINT32_MAX - 1);
+    packet.timestamp = false;
+    negotiated_segment(packet);
+    assert(tcp_read(1, handle, &data, 1) == UOS_EAGAIN);
+    packet.timestamp = true;
+    packet.ts_value = 1; /* Serial-number wrap must not make a valid packet stale. */
+    negotiated_segment(packet);
+    assert(tcp_read(1, handle, &data, 1) == 1 && data == 'x');
+    tick(4);
+    assert(last.ack == peer + 1 && last.ts_echo == 1);
+    for (unsigned i = 0; i < 4; ++i) {
+        packet.seq = peer + 3 + 2 * i;
+        packet.ts_value = 2 + i;
+        negotiated_segment(packet);
+    }
+    tick(5);
+    assert(last.timestamp && last.ts_echo == 1 && last.sack_count == 3);
+    assert(last.sack[0].left == peer + 9);
+    assert((sent[46] >> 4) == 14); /* Timestamp and three SACK blocks fit the maximum header. */
+    /* Four SACK blocks plus a timestamp would exceed the 60-byte TCP header. */
+    struct tcp_packet oversized = last;
+    oversized.sack_count = 4;
+    unsigned char wire[TCP_FRAME_MAX];
+    size_t bytes;
+    assert(!tcp_encode(&oversized, wire, sizeof(wire), &bytes));
+    tcp_link_down();
+    /* Passive peers negotiate the same option, and an ACK without it cannot
+     * finish a timestamp-enabled handshake. */
+    assert(tcp_link_up(local_mac, local_ip, mask, secret));
+    int64_t listener = tcp_listen(1, 8080);
+    assert(listener > 0);
+    port = 8080;
+    packet = (struct tcp_packet){.flags = TCP_SYN, .seq = 1000, .window = 1024, .timestamp = true, .ts_value = 90};
+    negotiated_segment(packet);
+    tick(6);
+    assert(last.flags == (TCP_SYN | TCP_ACK) && last.timestamp && last.ts_echo == 90);
+    packet.flags = TCP_ACK;
+    packet.seq = 1001;
+    packet.ack = last.seq + 1;
+    packet.timestamp = false;
+    negotiated_segment(packet);
+    assert(tcp_accept(1, listener) == UOS_EAGAIN);
+    packet.timestamp = true;
+    packet.ts_value = 91;
+    packet.ts_echo = last.ts_value;
+    negotiated_segment(packet);
+    assert(tcp_accept(1, listener) > 0);
+    tcp_link_down();
+    puts("PASS: TCP timestamps, PAWS stale/missing rejection, wrap and SACK option bounds.");
+}
+
 static void newreno_and_sack(void)
 {
     assert(tcp_link_up(local_mac, local_ip, mask, secret));
@@ -706,7 +788,7 @@ int main(void)
     assert(sends == 1 && !last.peer_mac);
     arp();
     tick(1);
-    assert(sends == 2 && last.flags == TCP_SYN && sent[46] == 0x80 && net_be16(sent + 56) == 512);
+    assert(sends == 2 && last.flags == TCP_SYN && sent[46] == 0xa0 && net_be16(sent + 56) == 512);
     assert(sent[58] == 4 && sent[59] == 2 && sent[60] == 3 && sent[61] == 3 && sent[62] == 1);
     uint32_t isn = last.seq;
     tick(999);
@@ -828,6 +910,7 @@ int main(void)
     time_wait_reuse();
     routed();
     per_connection_isn();
+    timestamp_negotiation();
     scaled_table();
     puts("PASS: initial sequence numbers hash the connection 4-tuple (RFC 6528).");
     puts(

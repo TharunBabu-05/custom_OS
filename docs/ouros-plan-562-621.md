@@ -225,8 +225,13 @@ what is still open.
   224 loopback), 64 timers in the same event set, and 480 actual TCP slots;
   it checked each echo and returned to four slots after disconnect. The
   all-forwarded test reached 64 connections on Windows with no guest heap
-  allocation failure. The 256-forwarded variant, timestamp negotiation,
-  hashed tuple lookup, and the fourfold VirtIO throughput target are open.
+  allocation failure. TCP now also negotiates timestamps on active and
+  passive opens, echoes the recent timestamp, rejects stale or missing
+  negotiated timestamps and samples RTT from echoed values. Sanitized tests
+  covered serial wrap, the SACK option bound and 50,000 parser mutations;
+  QEMU passed the 320-entry event set again with timestamp-enabled loopback.
+  The 256-forwarded variant, hashed tuple lookup and the fourfold VirtIO
+  throughput target are open.
 
 - **614 (2026-12-31), partial.** x86-64 now saves the shared exception frame,
   captures CR2 at trap entry and extracts syscall arguments through the

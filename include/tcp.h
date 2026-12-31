@@ -30,7 +30,8 @@ struct tcp_packet {
     unsigned flags;
     const void *payload;
     size_t bytes;
-    bool sack_permitted, window_scaled;
+    bool sack_permitted, window_scaled, timestamp;
+    uint32_t ts_value, ts_echo;
     uint8_t window_shift, sack_count;
     struct tcp_sack sack[TCP_SACK_MAX];
 };

@@ -29,6 +29,11 @@ both the advertised receive window and the congestion window. Closing
 connections and TIME_WAIT retain their slots for bounded intervals.
 Process exit, successful `exec`, and link teardown release owned handles.
 
+TCP negotiates timestamps during connection setup. Negotiated connections
+echo the most recent accepted timestamp, reject stale timestamps while the
+PAWS validity interval is active, and use timestamp echoes for RTT samples.
+The 60-byte header limit allows three SACK blocks with timestamps.
+
 ## Supervised listeners and route changes
 
 Use `svc start -n NAME -b primary ADDRESS ELF [arguments]` to restrict
