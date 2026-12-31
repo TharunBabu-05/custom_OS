@@ -225,10 +225,15 @@ static bool body(void *context, const void *data, size_t bytes)
     return true;
 }
 static bool
-fetch(const struct uos_tcp_peer *peer, const char *host, char *path, const struct tls13_roots *roots, bool color)
+fetch(const char *address, unsigned port, const char *host, char *path, struct tls13_roots *roots, bool color)
 {
     struct tls_net tcp = {0};
-    if (!tls_net_open(&tcp, peer)) { return false; }
+    if (roots) {
+        struct uos_utc_time time;
+        if (uos_utc_time(&time)) { return false; }
+        roots->now = time.unix_seconds;
+    }
+    if (!tls_net_connect(&tcp, address, host, port, uos_time_ms() + 75000)) { return false; }
     struct tls13_channel tls;
     struct tls13_io transport = tls_net_io(&tcp);
     enum tls13_auth_result auth;
@@ -254,30 +259,41 @@ fetch(const struct uos_tcp_peer *peer, const char *host, char *path, const struc
 }
 int app_main(void)
 {
-    char address[16], port[6], host[254], path[HTTP1_PATH_MAX], previous[HTTP1_PATH_MAX] = "", arg[256], command[32];
+    char address[40], port[6], host[254], path[HTTP1_PATH_MAX], previous[HTTP1_PATH_MAX] = "", arg[256], command[32];
     int64_t argc = uos_argc();
     bool once = argc >= 2 && uos_arg(1, arg, sizeof(arg)) > 0 && !strcmp(arg, "-1");
     unsigned first = once ? 2 : 1;
+    unsigned peer_port;
     if ((argc != first + 4 && argc != first + 5) || uos_arg(first, address, sizeof(address)) <= 0 ||
-        uos_arg(first + 1, port, sizeof(port)) <= 0 || uos_arg(first + 2, host, sizeof(host)) <= 0 ||
-        uos_arg(first + 3, path, sizeof(path)) <= 0 || path[0] != '/') {
-        uos_puts("Usage: ubrowse [-1] ADDRESS PORT HOST PATH [ROOT.DER]\n");
+        uos_arg(first + 1, port, sizeof(port)) <= 0 || !text_count(port, 65535, &peer_port) || !peer_port ||
+        uos_arg(first + 2, host, sizeof(host)) <= 0 || uos_arg(first + 3, path, sizeof(path)) <= 0 || path[0] != '/') {
+        uos_puts("Usage: ubrowse [-1] ADDRESS|dns:SERVER[:PORT] PORT HOST PATH [ROOT.DER|system]\n");
         return 2;
     }
-    struct uos_tcp_peer peer;
-    if (!tls_net_peer(address, port, &peer)) { return 2; }
     bool secure = argc == first + 5;
-    static unsigned char anchor[PINNED_CERT_MAX];
-    struct tls13_certificate root = {.der = anchor};
-    struct uos_utc_time time = {0};
-    if (secure &&
-        (uos_arg(first + 4, arg, sizeof(arg)) <= 0 || !tls_file(arg, anchor, sizeof(anchor), &root.bytes) ||
-         uos_utc_time(&time))) {
-        return 1;
+    static unsigned char anchors[TLS13_BUNDLE_MAX];
+    struct tls13_certificate root[TLS13_CERT_CHAIN_MAX];
+    struct tls13_roots roots = {.anchors = root};
+    if (secure) {
+        struct uos_utc_time time;
+        if (uos_arg(first + 4, arg, sizeof(arg)) <= 0 || uos_utc_time(&time)) { return 1; }
+        size_t bytes;
+        bool system = !strcmp(arg, "system");
+        if (tls_file(system ? TLS13_BUNDLE_PATH : arg, anchors, system ? sizeof(anchors) : PINNED_CERT_MAX, &bytes)) {
+            if (system) {
+                roots.count = x509_read_bundle(anchors, bytes, time.unix_seconds, root);
+            } else {
+                root[0] = (struct tls13_certificate){anchors, bytes};
+                roots.count = 1;
+            }
+        }
+        if (!roots.count) {
+            uos_puts("HTTPS root trust unavailable.\n");
+            return 1;
+        }
     }
-    struct tls13_roots roots = {.anchors = &root, .count = 1, .now = time.unix_seconds};
     for (;;) {
-        bool ok = fetch(&peer, host, path, secure ? &roots : NULL, !once);
+        bool ok = fetch(address, peer_port, host, path, secure ? &roots : NULL, !once);
         if (!ok) { uos_puts("ubrowse: request failed\n"); }
         if (once) { return ok ? 0 : 1; }
         for (;;) {

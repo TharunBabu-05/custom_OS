@@ -26,6 +26,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -167,9 +168,14 @@ def run(image, openssl, work):
     crl = build(pki)
     disk = work / "pkix.img"
     shutil.copyfile(image, disk)
+    trust_bundle = work / "QPKIRTS.BIN"
+    subprocess.run([sys.executable, str(ROOT / "scripts/make-tls-bundle.py"), str(trust_bundle),
+                    str(pki.dir / "root.der")], check=True, stdout=subprocess.DEVNULL)
+    trust_bytes = trust_bundle.read_bytes()
     files = {"QPKIROOT.DER": (pki.dir / "root.der").read_bytes(), "QPKICRL.DER": Path(crl).read_bytes(),
              "QPKIID.BIN": identity(pki, "client"), "QPKICCA.DER": (pki.dir / "clientca.der").read_bytes(),
-             "QPKIWCRT.DER": (pki.dir / "devweb.der").read_bytes(), "QPKIWKEY.BIN": scalar(pki, "devweb")}
+             "QPKIWCRT.DER": (pki.dir / "devweb.der").read_bytes(), "QPKIWKEY.BIN": scalar(pki, "devweb"),
+             trust_bundle.name: trust_bytes}
     for name, data in files.items():
         ATTEST["add_boot_file"](disk, name, data)
     servers = {}
@@ -181,7 +187,14 @@ def run(image, openssl, work):
     with ATTEST["device"](work, disk, "pkix") as (guest, url):
         guest.monitor()
         guest.expect(f"utc set {now.strftime('%Y-%m-%dT%H:%M:%SZ')}", "UTC")
+        seal = hashlib.sha256(trust_bytes).hexdigest()
+        guest.expect(f"trustbundle /boot/{trust_bundle.name} {seal}", "TLS trust bundle installed.")
         guest.shell()
+        port = servers["v15"].port
+        guest.app(f"ubrowse -1 10.0.2.2 {port} {HOST} /index.txt system", r"^pkix-ok$", timeout=90)
+        guest.app(f"ubrowse -1 10.0.2.2 {port} other.example.test /index.txt system", r"^ubrowse: request failed$",
+                  status=1, timeout=90)
+        check("browser uses installed roots and refuses the wrong hostname", True)
         fetch(guest, servers["v15"].port, True)
         check("P-256 leaf under an RSA intermediate and a P-384 root accepted", True)
         fetch(guest, servers["pss"].port, True)

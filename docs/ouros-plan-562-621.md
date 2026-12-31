@@ -200,6 +200,14 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 36 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **603 (2026-12-31), partial.** UBROWSE uses the shared HTTP/TLS connector
+  for numeric IPv4 and IPv6 addresses and DNS-resolved hosts. HTTPS accepts
+  the installed system trust bundle and refreshes UTC for each connection.
+  The QEMU PKIX suite verified the browser's accepted system-root connection
+  and rejection of a wrong hostname, and passed the existing certificate
+  validation cases. The HTML tree builder, CSS layout, image decoders and
+  twenty-page rendering corpus remain open.
+
 - **604 (2026-12-31), partial.** UCC supports member and array designators
   in local aggregate initializers, including reordered members, constant
   index expressions, nested braced initializers, and continuation after a
