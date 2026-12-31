@@ -243,10 +243,12 @@ what is still open.
   improvements of 199.4×/175.0× above the syscall floor, with both FAT32
   cases also passing. ISO mounting outside `/mnt` passed the RAID fixture
   test. The RAMFS and owned-file host suites passed with ASan/UBSan, and
-  all 12 parser targets passed 10,000 sanitized mutations each. Unified
-  vnode references for cwd/mmap, unrestricted filesystem
-  mount targets, and cache support for other filesystem backends remain
-  open.
+  all 12 parser targets passed 10,000 sanitized mutations each. Process
+  working directories retain their mount across exec and get an independent
+  reference on fork. The monitor and services prevent a mount from hiding
+  or invalidating a live working directory. QEMU checked busy ISO mounts,
+  service teardown, INIT and container lifecycle. A single vnode table,
+  broader mount targets and caches for other filesystem backends remain open.
 
 - **613 (2026-12-30), partial.** The RV64 supervisor vector now saves
   the shared architecture frame, including x0, sepc, sstatus, scause

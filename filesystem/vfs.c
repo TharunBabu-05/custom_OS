@@ -49,6 +49,10 @@ static const char *boot_path(const char *path);
 static const char *fat_path(const char *, struct fat32_volume **);
 static const char *path_suffix(const char *root, const char *path);
 static bool same(const char *a, const char *b);
+extern bool process_namespace_directory_busy(const char *path) __attribute__((weak));
+
+static bool directory_busy(const char *path)
+{ return process_namespace_directory_busy && process_namespace_directory_busy(path); }
 
 static bool tmpfs_path(const char *path) { return root_profile == ROOT_V7 && path && path_suffix("/tmp", path); }
 
@@ -139,7 +143,7 @@ static enum fs_result register_mount(const char *path, unsigned type, const stru
     for (struct vfs_mount_ref *mount = virtual_mounts; mount; mount = mount->next) {
         if (path_suffix(path, mount->path)) { return FS_BUSY; }
     }
-    if (kfile_path_busy(path, true)) { return FS_BUSY; }
+    if (kfile_path_busy(path, true) || directory_busy(path)) { return FS_BUSY; }
     struct vfs_mount_ref *slot = kcalloc(1, sizeof(*slot));
     if (!slot) { return FS_NO_MEMORY; }
     if (mkdir) {
@@ -231,7 +235,7 @@ enum fs_result vfs_unmount_aux_at(const char *path)
     if (!auxiliary_mount_path(path)) { return FS_BAD_ARGUMENT; }
     struct vfs_mount_ref *mount = find_virtual_mount(path);
     if (!mount || !aux_path(mount->type) || !same(path, mount->path)) { return FS_NOT_FOUND; }
-    if (mount->refs || kfile_path_busy(path, true)) { return FS_BUSY; }
+    if (mount->refs || kfile_path_busy(path, true) || directory_busy(path)) { return FS_BUSY; }
     struct vfs_mount_ref **link = &virtual_mounts;
     for (struct vfs_mount_ref **at = &virtual_mounts; *at; at = &(*at)->next) {
         if (*at == mount) {
@@ -1775,7 +1779,9 @@ enum fs_result vfs_removable_mount(const struct block_device *device, bool writa
 static enum fs_result removable_unmount(bool lost)
 {
     if (!removable.ready) { return FS_NOT_FOUND; }
-    if (core_mounts[CORE_REMOVABLE].refs || kfile_path_busy("/removable", true)) { return FS_BUSY; }
+    if (core_mounts[CORE_REMOVABLE].refs || kfile_path_busy("/removable", true) || directory_busy("/removable")) {
+        return FS_BUSY;
+    }
     if (lost) {
         block_discard_staged(&removable.device);
     } else if (removable.writable && block_flush(&removable.device) != BLOCK_OK) {
@@ -2873,7 +2879,6 @@ static enum fs_result union_remove(const char *path, bool directory)
     if (hide) { (void)joined(whiteouts[slot], path, ""); }
     return FS_OK;
 }
-extern bool process_namespace_directory_busy(const char *path) __attribute__((weak));
 static bool root_mountpoint(const char *path)
 {
     if (root_profile == ROOT_RAM) { return false; }
@@ -2886,7 +2891,7 @@ static enum fs_result remove_path(const char *path, bool directory, bool dir)
     if (vfs_virtual(path)) { return FS_READ_ONLY; }
     enum fs_result gate = write_gate(path);
     if (gate != FS_OK) { return gate; }
-    if (directory && process_namespace_directory_busy && process_namespace_directory_busy(path)) { return FS_BUSY; }
+    if (directory && directory_busy(path)) { return FS_BUSY; }
     if (directory ? kfile_path_busy(path, true) : !vfs_on_v7(path) && kfile_unlink_busy(path)) { return FS_BUSY; }
     const char *dp = data_path(path);
     if (union_path(path)) {
@@ -3000,10 +3005,7 @@ enum fs_result vfs_move_in(const char *root, const char *cwd, const char *source
     if (r != FS_OK) { return r; }
     if (directory) {
         if (replace || !vfs_on_v7(from)) { return FS_IS_DIR; }
-        if (kfile_path_busy(from, true) ||
-            (process_namespace_directory_busy && process_namespace_directory_busy(from))) {
-            return FS_BUSY;
-        }
+        if (kfile_path_busy(from, true) || directory_busy(from)) { return FS_BUSY; }
     }
     if (vfs_virtual(from)) { return FS_READ_ONLY; }
     r = write_gate(from);

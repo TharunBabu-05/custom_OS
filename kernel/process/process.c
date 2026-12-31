@@ -41,6 +41,14 @@ const char *proc_visible_cwd(const struct process *p)
         : proc_visible_path(p, p->cwd);
 }
 
+void proc_set_cwd(struct process *p, const char *path)
+{
+    struct vfs_mount_ref *mount = vfs_mount_hold(path);
+    vfs_mount_drop(p->cwd_mount);
+    p->cwd_mount = mount;
+    proc_copy(p->cwd, path, proc_length(path) + 1);
+}
+
 unsigned proc_foreground_limit = PROCESS_LIMIT, proc_service_limit = SERVICE_LIMIT;
 
 struct process_report proc_reports[PROCESS_LIMIT], *proc_full_reports;

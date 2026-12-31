@@ -376,6 +376,7 @@ static int64_t load_owned(
         console_write("App load refused: process page budget exhausted.\n");
         return UOS_ENOMEM;
     }
+    p->cwd_mount = vfs_mount_hold(p->cwd);
     return 0;
 }
 
@@ -534,6 +535,7 @@ int64_t proc_replace_image(
     user_timers_close_owner(p->owner);
     keyring_drop(p->owner);
     proc_fp_forget(p);
+    staged->cwd_mount = p->cwd_mount;
     proc_copy(p, staged, sizeof(*p));
     proc_zero(staged, sizeof(*staged));
     if (p->asid) { proc_asid_owners[p->asid] = p; }

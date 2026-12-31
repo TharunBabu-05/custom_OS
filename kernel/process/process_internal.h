@@ -332,6 +332,7 @@ struct process {
     int code;
     char path[RAMFS_PATH_MAX];
     char cwd[RAMFS_PATH_MAX];
+    struct vfs_mount_ref *cwd_mount;
     struct app_args args;
     struct process_namespaces namespaces;
     struct uos_syscall_filter syscall_filter;
@@ -679,6 +680,7 @@ const char *process_root(const struct process *p);
 const char *proc_visible_path(const struct process *p, const char *path);
 
 const char *proc_visible_cwd(const struct process *p);
+void proc_set_cwd(struct process *p, const char *path);
 
 extern unsigned proc_foreground_limit, proc_service_limit;
 

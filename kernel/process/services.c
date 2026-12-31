@@ -116,7 +116,7 @@ static bool service_load(struct supervised_service *s)
             ns->signed_sandbox = true;
             proc_assign_namespace_pids(s->task, true);
             proc_copy(ns->root, sandbox, proc_length(sandbox) + 1);
-            proc_copy(s->task->cwd, sandbox, proc_length(sandbox) + 1);
+            proc_set_cwd(s->task, sandbox);
             proc_copy(ns->sandbox_peer, s->sandbox_peer, sizeof(ns->sandbox_peer));
             ns->sandbox_interface = s->sandbox_interface;
             ns->sandbox_port = s->sandbox_port;

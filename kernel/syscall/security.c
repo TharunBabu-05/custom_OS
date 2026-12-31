@@ -55,11 +55,11 @@ unsigned proc_syscall_rule(const uint8_t *rules, const struct exception_frame *f
 
 static void account_environment(struct process *p)
 {
-    proc_copy(p->cwd, "/", 2);
+    proc_set_cwd(p, "/");
     app_env_init(&p->environment);
     char home[RAMFS_PATH_MAX];
     if (accounts_home(p->uid, p->gid, home)) {
-        proc_copy(p->cwd, home, proc_length(home) + 1);
+        proc_set_cwd(p, home);
         (void)app_env_set(&p->environment, "HOME", home);
     }
 }
@@ -99,7 +99,7 @@ static int64_t assume_account(struct process *p, uint64_t address, bool confined
     if (confined) {
         p->namespaces.mount = p->owner;
         proc_copy(p->namespaces.root, home, proc_length(home) + 1);
-        proc_copy(p->cwd, home, proc_length(home) + 1);
+        proc_set_cwd(p, home);
         (void)app_env_set(&p->environment, "HOME", "/");
     }
     return 0;

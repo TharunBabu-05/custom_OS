@@ -14,6 +14,8 @@ void proc_close_shared_descriptors(struct process *p)
 
 bool proc_release(struct process *p)
 {
+    vfs_mount_drop(p->cwd_mount);
+    p->cwd_mount = NULL;
     proc_clear_file_hash(p);
     proc_pi_cleanup(p);
     run_queue_remove(&proc_runnable, &p->ready_link);
@@ -357,7 +359,7 @@ int64_t proc_fork_process(struct process *p, const struct exception_frame *f, un
     proc_copy(child->limits, p->limits, sizeof(p->limits));
     child->args = p->args;
     child->environment = p->environment;
-    proc_copy(child->cwd, p->cwd, proc_length(p->cwd) + 1);
+    proc_set_cwd(child, ns_flags & UOS_CLONE_NEWNS ? root : p->cwd);
     proc_copy(child->path, p->path, proc_length(p->path) + 1);
     proc_copy(child->image_sha256, p->image_sha256, sizeof(child->image_sha256));
     if (!ns_flags) {
@@ -371,7 +373,6 @@ int64_t proc_fork_process(struct process *p, const struct exception_frame *f, un
         if (ns_flags & UOS_CLONE_NEWNS) {
             child->namespaces.mount = child->owner;
             proc_copy(child->namespaces.root, root, proc_length(root) + 1);
-            proc_copy(child->cwd, root, proc_length(root) + 1);
         }
         if (ns_flags & UOS_CLONE_NEWNET) {
             child->namespaces.network = child->owner;
@@ -492,7 +493,7 @@ int64_t proc_thread_create(struct process *p, const struct exception_frame *f)
     proc_job_inherit(thread, p, false);
     thread->namespaces = p->namespaces;
     thread->blocked_signals = p->blocked_signals;
-    proc_copy(thread->cwd, p->cwd, sizeof(thread->cwd));
+    proc_set_cwd(thread, p->cwd);
     proc_assign_namespace_pids(thread, false);
     thread->sp = base + THREAD_STACK_BYTES - 16;
     thread->thread_pointer = ARCH_SYSCALL_ARG(f, 2);
@@ -821,7 +822,7 @@ int proc_run(
                 }
                 char home[RAMFS_PATH_MAX];
                 if (accounts_home(p->uid, p->gid, home)) {
-                    proc_copy(p->cwd, home, proc_length(home) + 1);
+                    proc_set_cwd(p, home);
                     (void)app_env_set(&p->environment, "HOME", home);
                 }
             }

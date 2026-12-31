@@ -51,7 +51,7 @@ static int64_t path_call(struct process *p, struct exception_frame *f)
     if (vfs_resolve_in(root, p->cwd, requested, absolute, &dir, true) != FS_OK) { return UOS_ERROR; }
     if (ARCH_SYSCALL_NUMBER(f) == UOS_SYS_CHDIR) {
         if (!dir) { return UOS_ERROR; }
-        proc_copy(p->cwd, absolute, proc_length(absolute) + 1);
+        proc_set_cwd(p, absolute);
         return 0;
     }
     struct directory_query q = {0};
@@ -230,6 +230,13 @@ bool process_namespace_directory_busy(const char *path)
         const char *root = process_root(p);
         if (proc_live(p) && ((root && proc_ancestor(path, root)) || proc_ancestor(path, p->cwd))) { return true; }
     }
+    for (const struct supervised_service *s = proc_services; s; s = s->next) {
+        const struct process *p = s->task;
+        if (proc_live(p) &&
+            (proc_ancestor(path, p->cwd) || (process_root(p) && proc_ancestor(path, process_root(p))))) {
+            return true;
+        }
+    }
     return false;
 }
 
@@ -256,7 +263,7 @@ static int64_t pivot_root(struct process *p, const char *requested)
     p->numbered[2] = (struct numbered_fd){.kind = FD_CONSOLE};
     p->namespaces.ipc = p->owner;
     proc_copy(p->namespaces.root, root, proc_length(root) + 1);
-    proc_copy(p->cwd, root, proc_length(root) + 1);
+    proc_set_cwd(p, root);
     return 0;
 }
 
