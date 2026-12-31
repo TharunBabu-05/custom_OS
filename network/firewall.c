@@ -9,7 +9,7 @@
 #include "security_audit.h"
 #endif
 
-enum { FLOW_LIMIT = 64, FIN = 1, SYN = 2, RST = 4, ACK = 16, FLOW_SYN = 1, FLOW_REPLY, FLOW_OPEN };
+enum { FLOW_LIMIT = 2048, FIN = 1, SYN = 2, RST = 4, ACK = 16, FLOW_SYN = 1, FLOW_REPLY, FLOW_OPEN };
 struct flow {
     uint8_t source[16], target[16];
     uint64_t expires;
@@ -17,6 +17,7 @@ struct flow {
     uint8_t family, protocol, stage, direction, interface;
 };
 static struct flow flows[FLOW_LIMIT];
+static unsigned flow_count;
 static struct uos_firewall_rule rules[UOS_FW_MAX];
 static struct uos_firewall_info counters = {.default_allow = {1, 1}};
 static uint64_t clock_ms;
@@ -89,6 +90,7 @@ void firewall_profile(bool enabled)
     deny_profile = enabled;
     counters.default_allow[0] = counters.default_allow[1] = !enabled;
     memset(flows, 0, sizeof(flows));
+    flow_count = 0;
 }
 void firewall_clear(void)
 {
@@ -100,7 +102,7 @@ void firewall_clear(void)
 void firewall_info(struct uos_firewall_info *out)
 {
     *out = counters;
-    for (unsigned i = 0; i < FLOW_LIMIT; ++i) { out->flows += flows[i].expires > clock_ms; }
+    for (unsigned i = 0; i < flow_count; ++i) { out->flows += flows[i].expires > clock_ms; }
 }
 void firewall_export(struct firewall_config *config)
 {
@@ -133,7 +135,7 @@ bool firewall_import(const struct firewall_config *config)
 static struct flow *find_flow(const struct firewall_packet *p, unsigned interface, unsigned direction, bool *reverse)
 {
     size_t bytes = p->family == 4 ? 4 : 16;
-    for (unsigned i = 0; i < FLOW_LIMIT; ++i) {
+    for (unsigned i = 0; i < flow_count; ++i) {
         struct flow *f = &flows[i];
         if (f->expires <= clock_ms || f->family != p->family || f->protocol != p->protocol ||
             f->interface != interface) {
@@ -159,12 +161,13 @@ static void track(struct flow *f, const struct firewall_packet *p, unsigned inte
     }
     if (!f) {
         if (p->protocol == 6 && (p->flags & (SYN | ACK | FIN)) != SYN) { return; }
-        for (unsigned i = 0; i < FLOW_LIMIT; ++i) {
+        for (unsigned i = 0; i < flow_count; ++i) {
             if (flows[i].expires <= clock_ms) {
                 f = &flows[i];
                 break;
             }
         }
+        if (!f && flow_count < FLOW_LIMIT) { f = &flows[flow_count++]; }
         if (!f) { return; }
         *f = (struct flow){
             .family = p->family,

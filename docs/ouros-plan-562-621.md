@@ -200,6 +200,21 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 36 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **586 (2026-12-31), partial.** The AArch64 `tcpscale` profile expands the
+  four-slot TCP table on demand to a ceiling of 1,024 stable slots, retaining
+  the default profile for constrained systems. Allocation failure and link
+  teardown preserve handle safety and release allocations. Stateful firewall
+  tracking supports 2,048 flows; event sets hold 512 entries and a process
+  can use all 64 system timers. The sanitized host TCP suite held 1,024
+  connections and accepted 256 distinct streams; the firewall test checked
+  1,024 established flows, and 50,000 sanitized TCP parser mutations passed.
+  The QEMU scale test held 256 accepted connections (32 host-forwarded and
+  224 loopback), 64 timers in the same event set, and 480 actual TCP slots;
+  it checked each echo and returned to four slots after disconnect. The
+  all-forwarded test reached 64 connections on Windows with no guest heap
+  allocation failure. The 256-forwarded variant, timestamp negotiation,
+  hashed tuple lookup, and the fourfold VirtIO throughput target are open.
+
 - **614 (2026-12-31), partial.** x86-64 now saves the shared exception frame,
   captures CR2 at trap entry and extracts syscall arguments through the
   architecture interface. The page accessibility operation walks the actual

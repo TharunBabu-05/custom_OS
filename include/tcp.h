@@ -41,6 +41,12 @@ typedef enum block_result (*tcp_transmit)(void *, const struct tcp_packet *);
 /* Link service and table changes need exclusive access. Socket data calls
  * can overlap on distinct slots with caller-managed lifetime guards.
  * A null peer MAC in a transmit packet requests ARP. */
+/* Select the table ceiling before bringing any interface online. The first
+ * four slots are static; additional slots are allocated only on demand and
+ * released when the last interface goes offline. */
+bool tcp_configure_slots(unsigned limit, void *(*allocate)(size_t), void (*release)(void *));
+unsigned tcp_slot_capacity(void);
+unsigned tcp_slot_allocated(void);
 bool tcp_link_up(
     const unsigned char mac[6], const unsigned char ip[4], const unsigned char mask[4], const unsigned char secret[32]);
 void tcp_link_down(void);

@@ -1,6 +1,6 @@
 # Process timers
 
-An app or supervised service can open up to eight timers. The kernel has
+An app or supervised service can open up to 64 timers, subject to the
 64 slots shared by all processes. Each handle belongs to the process
 that opened it, and a closed handle stays invalid when its slot is reused.
 Process stops and successful image replacements release every timer owned

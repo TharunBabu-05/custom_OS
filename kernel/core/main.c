@@ -892,6 +892,8 @@ static void first_boot_setup(void)
     command(login);
 }
 
+static void tcp_slot_release(void *slot) { (void)kfree(slot); }
+
 static void command(const char *line)
 {
     if (equal(line, "setup")) {
@@ -921,6 +923,18 @@ static void command(const char *line)
             console_u64(info.last_error < 0 ? (uint64_t)-info.last_error : (uint64_t)info.last_error);
             console_write("\n");
         }
+        return;
+    }
+    if (equal(line, "tcpscale") || equal(line, "tcpscale on") || equal(line, "tcpscale off")) {
+        if (line[8] && !tcp_configure_slots(line[10] == 'n' ? 1024 : 4, kvmalloc, tcp_slot_release)) {
+            console_write("TCP capacity change refused while link is online.\n");
+            return;
+        }
+        console_write("TCP slots allocated=");
+        console_u64(tcp_slot_allocated());
+        console_write(" limit=");
+        console_u64(tcp_slot_capacity());
+        console_write("\n");
         return;
     }
     if (equal(line, "tcpwindow") || equal(line, "tcpwindow large") || equal(line, "tcpwindow small")) {
@@ -1218,7 +1232,7 @@ static void command(const char *line)
         console_write("netroute IPv4 (selected TCP interface, source and next hop)\n");
         console_write("netprofile save ethernet|qemu|wifi SSID|dual SSID; netprofile show|apply; netdiag\n");
         console_write("netguard save | load (OurFS v7 firewall policy)\n");
-        console_write("tcpcc [newreno|cubic] | tcpwindow [small|large] | pantest\n");
+        console_write("tcpcc [newreno|cubic] | tcpwindow [small|large] | tcpscale [on|off] | pantest\n");
         console_write("ethdhcp [up|wait|renew|cancel] | ethlease (wired DHCP)\n");
 #if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
         console_write("debugbreak (GDB on QEMU UART1 with ouros.debug=on)\n");

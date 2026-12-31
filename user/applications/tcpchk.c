@@ -207,6 +207,96 @@ static int model(void)
     uos_puts("PASS: TCP runtime rejects expired deadlines and reports short EOF.\n");
     return 0;
 }
+static int64_t scale_watch(uint64_t set, unsigned source, uint64_t object, unsigned cookie)
+{
+    struct uos_event_set_ctl ctl = {
+        .op = UOS_ESET_ADD,
+        .flags = UOS_ESET_ONESHOT,
+        .cookie = cookie,
+        .event = {.object = object, .source = source, .events = UOS_EVENT_READ}};
+    return uos_call(UOS_SYS_EVENT_WAIT, UOS_ESET_CTL, set, (uintptr_t)&ctl, UOS_EVENT_SET, 0, 0);
+}
+
+static int scale_server(unsigned external)
+{
+    enum { CONNECTIONS = 256, TIMERS = 64, ENTRIES = CONNECTIONS + TIMERS };
+    static uint64_t sockets[CONNECTIONS], clients[CONNECTIONS], timers[TIMERS];
+    static struct uos_event_ready events[ENTRIES];
+    static bool seen[ENTRIES];
+    int64_t listener = uos_tcp_listen(7000),
+            set = uos_call(UOS_SYS_EVENT_WAIT, UOS_ESET_CREATE, 0, 0, UOS_EVENT_SET, 0, 0);
+    if (listener <= 0 || set <= 0) { return 30; }
+    uos_puts("TCP scale: listening\n");
+    for (unsigned i = 0; i < CONNECTIONS; ++i) {
+        if (i >= external) {
+            static const struct uos_tcp_peer peer = {{127, 0, 0, 1}, 7000, 0};
+            int64_t client = uos_tcp_open(&peer);
+            if (client <= 0 || tcp_wait_connected((uint64_t)client, uos_time_ms() + 10000)) { return 42; }
+            clients[i] = (uint64_t)client;
+        }
+        if (uos_socket_wait(UOS_EVENT_TCP, (uint64_t)listener, UOS_EVENT_READ, UOS_WAIT_MAX_MS) != UOS_EVENT_READ) {
+            return 31;
+        }
+        int64_t socket = uos_tcp_accept((uint64_t)listener);
+        if (socket <= 0 || scale_watch((uint64_t)set, UOS_EVENT_TCP, (uint64_t)socket, i) ||
+            (i < external && tcp_write_all((uint64_t)socket, "A", 1, uos_time_ms() + 10000))) {
+            return 32;
+        }
+        sockets[i] = (uint64_t)socket;
+    }
+    if (uos_tcp_close((uint64_t)listener)) { return 33; }
+    for (unsigned i = 0; i < TIMERS; ++i) {
+        int64_t timer = uos_timer_open();
+        if (timer <= 0 || scale_watch((uint64_t)set, UOS_EVENT_TIMER, (uint64_t)timer, CONNECTIONS + i) ||
+            uos_timer_arm((uint64_t)timer, 20 + i, 0)) {
+            return 34;
+        }
+        timers[i] = (uint64_t)timer;
+    }
+    uos_puts("TCP scale: 320 entries registered\n");
+    int64_t deadline = uos_time_ms() + 30000;
+    for (unsigned i = external; i < CONNECTIONS; ++i) {
+        char value = (char)i;
+        if (tcp_write_all(clients[i], &value, 1, deadline)) { return 43; }
+    }
+    unsigned completed = 0;
+    while (completed < ENTRIES && uos_time_ms() < deadline) {
+        int64_t count =
+            uos_call(UOS_SYS_EVENT_WAIT, UOS_ESET_WAIT, (uint64_t)set, (uintptr_t)events, UOS_EVENT_SET, ENTRIES, 1000);
+        if (count < 0) { return 35; }
+        for (int64_t i = 0; i < count; ++i) {
+            uint64_t cookie = events[i].cookie;
+            if (cookie >= ENTRIES || seen[cookie] || events[i].revents != UOS_EVENT_READ) { return 36; }
+            seen[cookie] = true;
+            if (cookie < CONNECTIONS) {
+                char data;
+                if (events[i].source != UOS_EVENT_TCP || uos_tcp_read(sockets[cookie], &data, 1) != 1 ||
+                    (unsigned char)data != cookie || tcp_write_all(sockets[cookie], &data, 1, deadline)) {
+                    return 37;
+                }
+            } else {
+                uint64_t pending;
+                if (events[i].source != UOS_EVENT_TIMER || uos_timer_read(timers[cookie - CONNECTIONS], &pending) ||
+                    pending != 1 || uos_timer_close(timers[cookie - CONNECTIONS])) {
+                    return 38;
+                }
+            }
+            ++completed;
+        }
+    }
+    if (completed != ENTRIES) { return 39; }
+    for (unsigned i = external; i < CONNECTIONS; ++i) {
+        unsigned char value;
+        if (tcp_read_exact(clients[i], &value, 1, deadline) || value != i || uos_tcp_close(clients[i])) { return 44; }
+    }
+    for (unsigned i = 0; i < CONNECTIONS; ++i) {
+        if (uos_tcp_close(sockets[i])) { return 40; }
+    }
+    if (uos_call(UOS_SYS_EVENT_WAIT, UOS_ESET_CLOSE, (uint64_t)set, 0, UOS_EVENT_SET, 0, 0)) { return 41; }
+    uos_puts("PASS: TCP scale 256 connections and 64 timers in one event set.\n");
+    return 0;
+}
+
 int app_main(void)
 {
     char address[48], port[8], mode[8];
@@ -214,6 +304,8 @@ int app_main(void)
     if (argc >= 2 && uos_arg(1, address, sizeof(address)) > 0 && argc == 2 && same(address, "model")) {
         return model();
     }
+    if (argc == 2 && same(address, "scale")) { return scale_server(32); }
+    if (argc == 2 && same(address, "scale-wire")) { return scale_server(256); }
     struct uos_tcp_peer peer = {0};
     struct uos_ipv6_peer peer6 = {0};
     bool v6 = argc >= 2 && uos_arg(1, address, sizeof(address)) > 0 && ipv6_parse(address, peer6.address);

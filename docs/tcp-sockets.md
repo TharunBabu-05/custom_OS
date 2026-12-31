@@ -158,7 +158,15 @@ real router is still untested.
 | Send window | Each connection queues up to 4 KiB. Its send budget follows the smaller of the advertised receive window and congestion window. One timer covers the oldest outstanding segment. Three duplicate acknowledgements trigger fast retransmission, and a timeout reduces the congestion window to one MSS. |
 | Default route | `tcp_set_gateway` and `udp_set_gateway` accept an on-link IPv4 router. Off-link peers resolve the router's MAC with ARP and keep their own IP address in each packet. Wired and Wi-Fi DHCP sessions install the leased router automatically. Without a router, off-link peers still return `UOS_EHOSTUNREACH`. |
 
-Capacity: four connections in total, three per process, and four listeners.
+The default capacity is four connections in total, three per process, and
+four listeners. On AArch64, `tcpscale on` before network startup selects an
+on-demand table of up to 1,024 connection slots. `tcpscale` reports the
+allocated slot count and configured ceiling. The expanded profile allows
+up to 64 pending connections per listener and 1,023 owned connections per
+process, subject to available memory. Additional slots remain reusable until
+the last network interface goes offline, when they return to the heap.
+`tcpscale off` restores the default profile while offline. Event sets can
+hold 512 entries, including raw TCP handles and timer handles.
 
 Passive opens validate peer ports before claiming a connection slot.
 When the peer sends FIN first, the slot can be reused after OurOS's FIN
@@ -208,7 +216,7 @@ congestion controller. NewReno is the boot default. Both modes negotiate
 SACK and window scaling and use the same bounded loss-recovery path.
 [NewReno](https://www.rfc-editor.org/rfc/rfc6582) · [CUBIC](https://www.rfc-editor.org/rfc/rfc9438) · [SACK](https://www.rfc-editor.org/rfc/rfc2018) · [Window scaling](https://www.rfc-editor.org/rfc/rfc7323)
 
-The firewall has 24 ordered rules and 64 expiring TCP/UDP flow entries.
+The firewall has 24 ordered rules and up to 2,048 expiring TCP/UDP flow entries.
 The first matching rule wins. Both directions start with an allow policy.
 Rules affect IP frames at the Ethernet and Wi-Fi boundaries. ARP remains
 available for address resolution. The EL0 utility requires UID 0 and network

@@ -2,6 +2,7 @@
 #include "net_wire.h"
 #include "host_assert.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const unsigned char local_mac[] = {2, 0, 0, 0, 0, 1}, remote_mac[] = {2, 0, 0, 0, 0, 2};
@@ -601,6 +602,95 @@ static void per_connection_isn(void)
     tcp_link_down();
 }
 
+static unsigned slot_allocations, slot_frees, allocation_budget;
+static void *allocate_slot(size_t bytes)
+{
+    if (!allocation_budget) { return NULL; }
+    void *slot = malloc(bytes);
+    if (slot) {
+        --allocation_budget;
+        ++slot_allocations;
+    }
+    return slot;
+}
+static void release_slot(void *slot)
+{
+    ++slot_frees;
+    free(slot);
+}
+
+static void scaled_table(void)
+{
+    assert(!tcp_configure_slots(1025, allocate_slot, release_slot));
+    assert(!tcp_configure_slots(1024, NULL, release_slot));
+    assert(tcp_configure_slots(1024, allocate_slot, release_slot));
+    assert(tcp_slot_allocated() == 4 && tcp_slot_capacity() == 1024);
+    assert(tcp_link_up(local_mac, local_ip, mask, secret));
+    assert(!tcp_configure_slots(4, NULL, NULL));
+    allocation_budget = 1;
+    uint64_t handles[1024];
+    for (unsigned i = 0; i < 5; ++i) {
+        int64_t h = tcp_open(1, &ep, 0);
+        assert(h > 0);
+        handles[i] = (uint64_t)h;
+    }
+    assert(tcp_slot_allocated() == 5 && tcp_open(1, &ep, 0) == UOS_ENOSPC);
+    assert(!tcp_close(1, handles[4], 0));
+    int64_t replacement = tcp_open(1, &ep, 0);
+    assert(replacement > 0 && (uint64_t)replacement != handles[4]);
+    assert(tcp_status(1, handles[4]) == UOS_EBADF);
+    handles[4] = (uint64_t)replacement;
+    allocation_budget = 1024;
+    for (unsigned i = 5; i < 1024; ++i) {
+        int64_t h = tcp_open(i == 1023 ? 2 : 1, &ep, 0);
+        assert(h > 0);
+        handles[i] = (uint64_t)h;
+    }
+    assert(tcp_slot_allocated() == 1024 && tcp_open(2, &ep, 0) == UOS_ENOSPC);
+    assert(tcp_open_count() == 1024 && tcp_status(1, handles[0]) == UOS_EAGAIN);
+    struct uos_tcp_stats stats;
+    tcp_stats(&stats);
+    assert(stats.session.used == 1024 && stats.session.limit == 1024);
+    tcp_link_down();
+    assert(slot_allocations == slot_frees && tcp_slot_allocated() == 4 && !tcp_open_count());
+
+    assert(tcp_link_up(local_mac, local_ip, mask, secret));
+    allocation_budget = 256;
+    int64_t listener = tcp_listen_config(1, 8080, 256, 256 * 4096, 0);
+    assert(listener > 0);
+    uint32_t sequences[256];
+    for (unsigned i = 0; i < 256; ++i) {
+        uint16_t peer = (uint16_t)(40000 + i);
+        frame_from(remote_mac, remote_ip, peer, 8080, TCP_SYN, 5000 + i, 0, 1024, NULL, 0);
+        tick(i + 1);
+        assert(last.flags == (TCP_SYN | TCP_ACK) && last.peer_port == peer);
+        sequences[i] = last.seq + 1;
+        frame_from(remote_mac, remote_ip, peer, 8080, TCP_ACK, 5001 + i, sequences[i], 1024, NULL, 0);
+        int64_t h = tcp_accept(1, listener);
+        assert(h > 0);
+        handles[i] = (uint64_t)h;
+    }
+    assert(tcp_slot_allocated() == 256 && tcp_open_count() == 257);
+    /* A full listener may reject SYNs, but must not allocate a new slot. */
+    frame_from(remote_mac, remote_ip, 41000, 8080, TCP_SYN, 7000, 0, 1024, NULL, 0);
+    assert(tcp_slot_allocated() == 256);
+    for (unsigned i = 0; i < 256; ++i) {
+        char data = (char)i, received;
+        frame_from(
+            remote_mac, remote_ip, (uint16_t)(40000 + i), 8080, TCP_ACK | TCP_PSH, 5001 + i, sequences[i], 1024, &data,
+            1);
+        assert(tcp_read(1, handles[i], &received, 1) == 1 && received == data);
+    }
+    tcp_stats(&stats);
+    assert(stats.established == 256);
+    tcp_close_owner(1, 257);
+    assert(!tcp_open_count());
+    tcp_link_down();
+    assert(slot_allocations == slot_frees && tcp_slot_allocated() == 4);
+    assert(tcp_configure_slots(4, NULL, NULL));
+    puts("PASS: 1024 on-demand TCP slots, 256 accepted streams, allocation failure and full cleanup.");
+}
+
 int main(void)
 {
     assert(tcp_open(1, &ep, 0) == UOS_ENETDOWN && tcp_link_up(local_mac, local_ip, mask, secret));
@@ -738,6 +828,7 @@ int main(void)
     time_wait_reuse();
     routed();
     per_connection_isn();
+    scaled_table();
     puts("PASS: initial sequence numbers hash the connection 4-tuple (RFC 6528).");
     puts(
         "PASS: TCP handshake, lost SYN/data, partial ACK, reordering, duplicate/overlap, sequence wrap, FIN, reset, timeout and ownership.");

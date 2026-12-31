@@ -180,6 +180,29 @@ static void firewall_tests(void)
     assert(info.rules == 1 && info.flows == 0 && info.allowed[0] == 2 && info.dropped[0] == 3);
     assert(firewall_remove(1));
     firewall_clear();
+    /* The expanded TCP table also needs stateful return traffic beyond 64 flows. */
+    firewall_profile(true);
+    assert(firewall_policy(UOS_FW_OUT, true));
+    for (unsigned i = 0; i < 1024; ++i) {
+        out.source_port = in.target_port = (uint16_t)(40000 + i);
+        out.flags = TCP_SYN;
+        in.flags = TCP_SYN | TCP_ACK;
+        assert(firewall_check(UOS_FW_OUT, &out, 1, true));
+        assert(firewall_check(UOS_FW_IN, &in, 2, true));
+        out.flags = TCP_ACK;
+        assert(firewall_check(UOS_FW_OUT, &out, 3, true));
+    }
+    firewall_info(&info);
+    assert(info.flows == 1024);
+    for (unsigned i = 0; i < 1024; ++i) {
+        in.target_port = (uint16_t)(40000 + i);
+        in.flags = TCP_ACK;
+        assert(firewall_check(UOS_FW_IN, &in, 4, true));
+    }
+    assert(!firewall_check(UOS_FW_IN, &in, 300004, true));
+    firewall_info(&info);
+    assert(info.flows == 0);
+    firewall_clear();
 }
 
 static size_t udp_fragment(

@@ -8,10 +8,10 @@
 #include <string.h>
 
 enum {
-    SLOT_COUNT = 4,
+    BASE_SLOTS = 4,
+    MAX_SLOTS = 1024,
     LISTEN_LIMIT = 4,
     PENDING_LIMIT = 2,
-    OWNER_LIMIT = 3,
     SMALL_BYTES = 4096,
     TX_BYTES = 131072,
     RX_BYTES = 131072,
@@ -54,7 +54,12 @@ static struct connection {
     bool passive, v6, reset;
     unsigned char tx[TX_BYTES], rx[RX_BYTES];
     unsigned char pending[RX_BYTES / 8];
-} sockets[SLOT_COUNT];
+} base_slots[BASE_SLOTS];
+/* Slot indices are stable for a whole link lifetime, including RX worker batches. */
+static struct connection *sockets[MAX_SLOTS] = {&base_slots[0], &base_slots[1], &base_slots[2], &base_slots[3]};
+static unsigned slot_count = BASE_SLOTS, slot_limit = BASE_SLOTS;
+static void *(*slot_allocate)(size_t);
+static void (*slot_release)(void *);
 static struct listener {
     uint64_t owner, handle, predecessor;
     unsigned connections, rx_limit;
@@ -163,6 +168,31 @@ static const struct tcp_link *preferred_link(void)
 { return links[NET_LINK_PRIMARY].online ? &links[NET_LINK_PRIMARY] : &links[NET_LINK_WIFI]; }
 
 static bool network_online(void) { return preferred_link()->online; }
+
+bool tcp_configure_slots(unsigned limit, void *(*allocate)(size_t), void (*release)(void *))
+{
+    if (network_online() || limit < BASE_SLOTS || limit > MAX_SLOTS ||
+        (limit > BASE_SLOTS && (!allocate || !release))) {
+        return false;
+    }
+    slot_limit = limit;
+    slot_allocate = allocate;
+    slot_release = release;
+    return true;
+}
+
+unsigned tcp_slot_capacity(void) { return slot_limit; }
+unsigned tcp_slot_allocated(void) { return slot_count; }
+
+static struct connection *grow_slot(void)
+{
+    if (slot_count == slot_limit) { return NULL; }
+    struct connection *slot = slot_allocate(sizeof(*slot));
+    if (!slot) { return NULL; }
+    memset(slot, 0, sizeof(*slot));
+    sockets[slot_count++] = slot;
+    return slot;
+}
 static void fail(struct connection *, int64_t);
 
 bool tcp_route4(const uint8_t *peer, enum net_link_id *interface, uint8_t source[4], uint8_t hop[4])
@@ -234,8 +264,8 @@ void tcp_visit(tcp_emit_socket emit, void *context)
                 none, 0, 10, context);
         }
     }
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        const struct connection *c = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        const struct connection *c = sockets[i];
         if (c->phase == FREE || c->v6) { continue; }
         unsigned state = states[c->phase];
         if (c->phase == OPEN) {
@@ -401,8 +431,8 @@ bool tcp_set_gateway(const unsigned char gateway[4]) { return tcp_set_gateway_on
 bool tcp_packet_pending(const struct tcp_packet *p)
 {
     if (!p || !network_online()) { return false; }
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        const struct connection *s = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        const struct connection *s = sockets[i];
         if (s->phase == FREE || s->v6 || p->local_port != s->port) { continue; }
         if (!p->peer_mac) {
             if (p->peer_ip != s->hop) { continue; }
@@ -421,8 +451,8 @@ bool tcp_packet_pending(const struct tcp_packet *p)
 void tcp_link_down_on(enum net_link_id interface)
 {
     if ((unsigned)interface >= NET_LINK_COUNT || !links[interface].online) { return; }
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        const struct connection *s = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        const struct connection *s = sockets[i];
         if (s->interface == interface && s->phase != FREE && s->owner) {
             trace_connection(TCP_TRACE_LOST, s, 0, s->una, s->expect, 0);
         }
@@ -432,12 +462,18 @@ void tcp_link_down_on(enum net_link_id interface)
     tcp_link_resolver(interface, NULL);
     ++route_generations[interface];
     if (!network_online()) {
-        memset(sockets, 0, sizeof(sockets));
+        memset(base_slots, 0, sizeof(base_slots));
+        while (slot_count > BASE_SLOTS) {
+            --slot_count;
+            crypto_wipe(sockets[slot_count], sizeof(*sockets[slot_count]));
+            slot_release(sockets[slot_count]);
+            sockets[slot_count] = NULL;
+        }
         memset(listeners, 0, sizeof(listeners));
         return;
     }
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        struct connection *s = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        struct connection *s = sockets[i];
         if (s->interface == interface && s->phase != FREE) { fail(s, UOS_ENETDOWN); }
     }
     if (interface == NET_LINK_PRIMARY) {
@@ -451,9 +487,9 @@ void tcp_link_down(void) { tcp_link_down_on(NET_LINK_PRIMARY); }
 static struct connection *lookup(uint64_t owner, uint64_t handle)
 {
     if (!owner || !handle) { return NULL; }
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        const struct connection *s = &sockets[i];
-        if (s->owner == owner && s->handle == handle && (!s->listener || s->accepted)) { return &sockets[i]; }
+    for (unsigned i = 0; i < slot_count; ++i) {
+        const struct connection *s = sockets[i];
+        if (s->owner == owner && s->handle == handle && (!s->listener || s->accepted)) { return sockets[i]; }
     }
     return NULL;
 }
@@ -467,8 +503,8 @@ static struct listener *find_listener(uint64_t owner, uint64_t handle)
 }
 static bool port_used(uint16_t port)
 {
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        if (sockets[i].phase != FREE && sockets[i].port == port) { return true; }
+    for (unsigned i = 0; i < slot_count; ++i) {
+        if (sockets[i]->phase != FREE && sockets[i]->port == port) { return true; }
     }
     for (unsigned i = 0; i < LISTEN_LIMIT; ++i) {
         if (listeners[i].owner && listeners[i].port == port) { return true; }
@@ -478,8 +514,8 @@ static bool port_used(uint16_t port)
 static unsigned owned(uint64_t owner)
 {
     unsigned n = 0;
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        const struct connection *s = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        const struct connection *s = sockets[i];
         n += s->owner == owner && (!s->listener || s->accepted);
     }
     return n;
@@ -523,8 +559,8 @@ static bool assign_sequence(
 static struct connection *reuse_time_wait(void)
 {
     struct connection *oldest = NULL;
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        struct connection *s = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        struct connection *s = sockets[i];
         if (s->phase == TIME_WAIT && !s->owner && (!oldest || s->close_by < oldest->close_by)) { oldest = s; }
     }
     if (oldest) { memset(oldest, 0, sizeof(*oldest)); }
@@ -533,11 +569,13 @@ static struct connection *reuse_time_wait(void)
 static struct connection *open_slot(enum net_link_id interface, uint64_t owner, uint64_t now)
 {
     struct connection *slot = NULL;
-    for (unsigned i = 0; i < SLOT_COUNT && !slot; ++i) {
-        if (sockets[i].phase == FREE) { slot = &sockets[i]; }
+    for (unsigned i = 0; i < slot_count && !slot; ++i) {
+        if (sockets[i]->phase == FREE) { slot = sockets[i]; }
     }
-    if (!slot && owned(owner) < OWNER_LIMIT) { slot = reuse_time_wait(); }
-    if (!slot || owned(owner) >= OWNER_LIMIT || generation == INT64_MAX) { return NULL; }
+    if (owned(owner) >= slot_limit - 1 || generation == INT64_MAX) { return NULL; }
+    if (!slot) { slot = grow_slot(); }
+    if (!slot) { slot = reuse_time_wait(); }
+    if (!slot) { return NULL; }
     do {
         local_port = local_port == 65535 ? 49152 : local_port + 1;
     } while (port_used(local_port));
@@ -618,7 +656,7 @@ int64_t tcp_listen_bound(
     }
     /* Accepted connections keep the port but match by their full 4-tuple
      * first, so only listeners and active opens conflict. */
-    if ((connections == 0) != (bytes == 0) || connections > OWNER_LIMIT ||
+    if ((connections == 0) != (bytes == 0) || connections > (slot_limit - 1) ||
         (connections &&
          (bytes / connections < 512 || bytes % 4 || bytes / connections > (default_large ? RX_BYTES : SMALL_BYTES)))) {
         return UOS_ERROR;
@@ -633,8 +671,8 @@ int64_t tcp_listen_bound(
         found = true;
     }
     if (predecessor && (!found || owner == predecessor)) { return UOS_ENOENT; }
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        const struct connection *s = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        const struct connection *s = sockets[i];
         if (s->phase != FREE && s->v6 == v6 && !s->passive && s->port == port) { return UOS_EBUSY; }
     }
     for (unsigned i = 0; i < LISTEN_LIMIT; ++i) {
@@ -664,8 +702,8 @@ int64_t tcp_listen_dual(uint64_t owner, uint16_t port)
     for (unsigned i = 0; i < LISTEN_LIMIT; ++i) {
         if (listeners[i].owner && listeners[i].port == port) { return UOS_EBUSY; }
     }
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        const struct connection *s = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        const struct connection *s = sockets[i];
         if (s->phase != FREE && !s->passive && s->port == port) { return UOS_EBUSY; }
     }
     int64_t handle = tcp_listen_bound(owner, port, true, 0, 0, 0, NULL);
@@ -681,10 +719,10 @@ int64_t tcp_accept(uint64_t owner, uint64_t listener)
     if (!entry) { return UOS_EBADF; }
     if (entry->binding.family && !links[entry->binding.interface].online) { return UOS_ENETDOWN; }
     if (entry->predecessor) { return UOS_EAGAIN; }
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        struct connection *s = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        struct connection *s = sockets[i];
         if (s->listener != listener || s->accepted || s->phase != OPEN || s->owner != owner) { continue; }
-        if (owned(owner) >= OWNER_LIMIT || generation == INT64_MAX) { return UOS_ENOSPC; }
+        if (owned(owner) >= (slot_limit - 1) || generation == INT64_MAX) { return UOS_ENOSPC; }
         s->accepted = true;
         s->handle = ++generation;
         return (int64_t)s->handle;
@@ -760,8 +798,8 @@ unsigned tcp_ready(uint64_t owner, uint64_t handle)
         if (listener->binding.family && !links[listener->binding.interface].online) {
             return UOS_EVENT_ERROR | UOS_EVENT_HANGUP;
         }
-        for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-            const struct connection *s = &sockets[i];
+        for (unsigned i = 0; i < slot_count; ++i) {
+            const struct connection *s = sockets[i];
             if (s->listener == handle && !s->accepted && s->phase == OPEN) { return UOS_EVENT_READ; }
         }
         return 0;
@@ -803,8 +841,8 @@ static void detach(struct connection *s, uint64_t now)
 static void close_listener(struct listener *l, uint64_t now)
 {
     /* Connections not yet accepted close with the listener. */
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        struct connection *s = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        struct connection *s = sockets[i];
         if (s->listener == l->handle && !s->accepted) { detach(s, now); }
     }
     memset(l, 0, sizeof(*l));
@@ -856,29 +894,29 @@ void tcp_close_owner(uint64_t owner, uint64_t now)
     for (unsigned i = 0; i < LISTEN_LIMIT; ++i) {
         if (listeners[i].owner == owner) { close_listener(&listeners[i], now); }
     }
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        if (sockets[i].owner == owner) { detach(&sockets[i], now); }
+    for (unsigned i = 0; i < slot_count; ++i) {
+        if (sockets[i]->owner == owner) { detach(sockets[i], now); }
     }
 }
 unsigned tcp_open_count(void)
 {
     unsigned n = 0;
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) { n += sockets[i].owner != 0; }
+    for (unsigned i = 0; i < slot_count; ++i) { n += sockets[i]->owner != 0; }
     for (unsigned i = 0; i < LISTEN_LIMIT; ++i) { n += listeners[i].owner != 0; }
     return n;
 }
 void tcp_stats(struct uos_tcp_stats *out)
 {
     *out = counters;
-    out->session.limit = SLOT_COUNT;
+    out->session.limit = slot_limit;
     const struct tcp_link *l = preferred_link();
     out->session.online = l->online;
     if (l->online) {
         memcpy(out->session.ipv4, l->ip, 4);
         out->session.prefix = net_ipv4_prefix(l->mask);
     }
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        const struct connection *s = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        const struct connection *s = sockets[i];
         if (s->phase == FREE) { continue; }
         ++out->session.used;
         switch (s->phase) {
@@ -951,8 +989,8 @@ static void receive_arp(enum net_link_id interface, const unsigned char *p)
         !net_equal(a + 8, p + 6, 6) || !net_equal(a + 18, l->mac, 6) || !net_equal(a + 24, l->ip, 4)) {
         return;
     }
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        struct connection *s = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        struct connection *s = sockets[i];
         if (s->interface == interface && !s->v6 && s->phase == ARP && s->tries && net_equal(a + 14, s->hop, 4)) {
             memcpy(s->mac, a + 8, 6);
             s->phase = SYN;
@@ -1298,21 +1336,25 @@ static void receive_syn(
     if ((!l && !bound_port) || (!v6 && !local && (!ip_valid(from) || net_equal(from, net->ip, 4)))) { return; }
     struct connection *slot = NULL;
     unsigned pending = 0, admitted = 0;
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        if (l && sockets[i].listener == l->handle && sockets[i].phase != FAILED) {
+    for (unsigned i = 0; i < slot_count; ++i) {
+        if (l && sockets[i]->listener == l->handle && sockets[i]->phase != FAILED) {
             ++admitted;
-            if (!sockets[i].accepted) { ++pending; }
+            if (!sockets[i]->accepted) { ++pending; }
         }
-        if (!slot && sockets[i].phase == FREE) { slot = &sockets[i]; }
+        if (!slot && sockets[i]->phase == FREE) { slot = sockets[i]; }
     }
     struct syn_options options;
     bool reject = !l || (l->connections && admitted >= l->connections);
-    if (!slot && !reject && pending < PENDING_LIMIT) { slot = reuse_time_wait(); }
+    unsigned pending_limit = slot_limit == BASE_SLOTS ? PENDING_LIMIT : 64;
     uint32_t isn = 0;
-    if (!slot || (!reject && pending >= PENDING_LIMIT) || !read_syn(t, header, &options) ||
+    if ((!reject && pending >= pending_limit) || !read_syn(t, header, &options) ||
         (!reject && !initial_sequence(net, to, from, v6 ? 16 : 4, port, peer_port, net->service_time, &isn))) {
         return;
     }
+    /* A SYN to a closed or quota-exhausted listener must not allocate memory. */
+    if (!slot && !reject) { slot = grow_slot(); }
+    if (!slot && !reject) { slot = reuse_time_wait(); }
+    if (!slot) { return; }
     memset(slot, 0, sizeof(*slot));
     slot->large = default_large;
     slot->rx_limit = l ? l->rx_limit : 0;
@@ -1361,9 +1403,9 @@ static bool receive_header4(enum net_link_id interface, const unsigned char *p, 
         (net_be16(v + 6) & ~0x4000u) || !net_equal(v + 16, links[interface].ip, 4) || net_checksum(v, 20, 0)) {
         return false;
     }
-    *work = (struct tcp_rx_work){.segment = t, .slot = SLOT_COUNT, .header = header, .bytes = length - 20 - header};
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        struct connection *s = &sockets[i];
+    *work = (struct tcp_rx_work){.segment = t, .slot = MAX_SLOTS, .header = header, .bytes = length - 20 - header};
+    for (unsigned i = 0; i < slot_count; ++i) {
+        struct connection *s = sockets[i];
         if (s->interface == interface && !s->v6 && s->phase >= SYN && s->phase <= TIME_WAIT &&
             s->port == net_be16(t + 2) && s->peer.port == net_be16(t) && net_equal(s->mac, p + 6, 6) &&
             net_equal(s->peer.ipv4, v + 12, 4)) {
@@ -1379,7 +1421,7 @@ bool tcp_rx_prepare(enum net_link_id interface, const void *frame, size_t n, str
     if (trace_port || !work || !valid_frame(interface, frame, n) || !receive_header4(interface, frame, n, work)) {
         return false;
     }
-    return work->slot < SLOT_COUNT && sockets[work->slot].phase == OPEN &&
+    return work->slot < slot_count && sockets[work->slot]->phase == OPEN &&
         (work->segment[13] & (TCP_SYN | TCP_RST | TCP_FIN | TCP_ACK)) == TCP_ACK;
 }
 
@@ -1388,8 +1430,8 @@ static bool valid_tcp_checksum(const struct tcp_rx_work *work)
 
 bool tcp_rx_apply(const struct tcp_rx_work *work)
 {
-    if (!valid_tcp_checksum(work)) { return false; }
-    receive_segment(&sockets[work->slot], work->segment, work->header, work->bytes);
+    if (work->slot >= slot_count || !valid_tcp_checksum(work)) { return false; }
+    receive_segment(sockets[work->slot], work->segment, work->header, work->bytes);
     return true;
 }
 
@@ -1403,7 +1445,7 @@ void tcp_receive_on(enum net_link_id interface, const void *frame, size_t n)
     }
     struct tcp_rx_work work;
     if (!receive_header4(interface, p, n, &work)) { return; }
-    if (work.slot < SLOT_COUNT) {
+    if (work.slot < slot_count) {
         (void)tcp_rx_apply(&work);
     } else if ((work.segment[13] & (TCP_SYN | TCP_ACK | TCP_RST | TCP_FIN)) == TCP_SYN && !work.bytes &&
                valid_tcp_checksum(&work)) {
@@ -1419,8 +1461,8 @@ void tcp_receive6(const uint8_t *mac, const uint8_t *from, const uint8_t *to, co
     if (!links[NET_LINK_PRIMARY].online || bytes < 20 || !mac_valid(mac)) { return; }
     unsigned header = (t[12] >> 4) * 4;
     if (header < 20 || header > bytes) { return; }
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        struct connection *s = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        struct connection *s = sockets[i];
         if (s->v6 && s->phase >= SYN && s->phase <= TIME_WAIT && s->port == net_be16(t + 2) &&
             s->peer.port == net_be16(t) && net_equal(s->mac, mac, 6) && net_equal(s->target6, from, 16) &&
             net_equal(s->source6, to, 16)) {
@@ -1435,8 +1477,8 @@ void tcp_receive6(const uint8_t *mac, const uint8_t *from, const uint8_t *to, co
 void tcp_neighbor6(const uint8_t *ip, const uint8_t *mac)
 {
     if (!mac_valid(mac)) { return; }
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        struct connection *s = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        struct connection *s = sockets[i];
         if (s->v6 && s->phase == ARP && net_equal(s->hop6, ip, 16)) {
             memcpy(s->mac, mac, 6);
             s->phase = SYN;
@@ -1624,8 +1666,8 @@ static void receive_loop(enum net_link_id interface, const struct tcp_packet *pa
         return;
     }
     unsigned header = (segment[12] >> 4) * 4;
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        struct connection *s = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        struct connection *s = sockets[i];
         if (s->interface == interface && !s->v6 && s->phase >= SYN && s->phase <= TIME_WAIT &&
             s->port == packet->peer_port && s->peer.port == packet->local_port && net_equal(s->peer.ipv4, loop4, 4)) {
             receive_segment(s, segment, header, (unsigned)bytes - header);
@@ -1643,12 +1685,12 @@ service_family(enum net_link_id interface, tcp_transmit tx, void *context, uint6
     struct tcp_link *l = &links[interface];
     if (!l->online || !tx) { return BLOCK_NOT_READY; }
     l->service_time = now;
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        unsigned index = (l->next + i) % SLOT_COUNT;
-        struct connection *s = &sockets[index];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        unsigned index = (l->next + i) % slot_count;
+        struct connection *s = sockets[index];
         struct tcp_packet packet;
         if (s->interface != interface || s->v6 != v6 || !plan(s, &packet, now)) { continue; }
-        l->next = (index + 1) % SLOT_COUNT;
+        l->next = (index + 1) % slot_count;
         bool local = l->loopback && net_equal(packet.peer_ip, v6 ? loop6 : loop4, v6 ? 16 : 4);
         enum block_result r = local ? BLOCK_OK : tx(context, &packet);
         if (r == BLOCK_NOT_READY) { return BLOCK_OK; }
@@ -1717,8 +1759,8 @@ enum block_result tcp_service(tcp_transmit tx, void *context, uint64_t now)
 uint64_t tcp_service_deadline(uint64_t now)
 {
     uint64_t deadline = UINT64_MAX;
-    for (unsigned i = 0; i < SLOT_COUNT; ++i) {
-        const struct connection *s = &sockets[i];
+    for (unsigned i = 0; i < slot_count; ++i) {
+        const struct connection *s = sockets[i];
         if (s->phase == FREE || s->phase == FAILED) { continue; }
         if (s->close_by && s->close_by < deadline) { deadline = s->close_by; }
         uint64_t due = UINT64_MAX;

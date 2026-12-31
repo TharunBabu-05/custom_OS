@@ -137,12 +137,14 @@ def idle_connection(guest, port):
     return counters["boot_timer_interrupts"] * 1000 / counters["elapsed_ms"]
 
 
-def link_up(guest, mode):
+def link_up(guest, mode, scale=False):
     guest.wait("Kernel monitor ready")
     time.sleep(0.3)
     guest.check("irqinit", "GICv2 initialization")
     guest.check("timerstart", "Periodic physical timer started")
     guest.check("storageinit", "/boot: FAT32")
+    if scale:
+        guest.check("tcpscale on", "TCP slots allocated=4 limit=1024")
     guest.check(f"qnet irq {mode}", "virtio-net completions by")
     guest.check("qnet up", "virtio-net DHCP started.")
     for _ in range(60):
@@ -310,11 +312,57 @@ def client_smp(kernel, image, directory):
     return calls
 
 
+def scaled_connections(kernel, image, directory, wire=False):
+    disk = Path(directory) / "scale.img"
+    shutil.copyfile(image, disk)
+    port, log = free_port(), Transcript()
+    connections = []
+    external = 256 if wire else 32
+    with boot(kernel, disk, 4, [port]) as process:
+        guest = Console(process, log)
+        try:
+            link_up(guest, "on", scale=True)
+            guest.check("tcpscale off", "TCP capacity change refused while link is online")
+            mode = "scale-wire" if wire else "scale"
+            guest.check(f"appterm 120 /boot/TCPCHK.ELF {mode}", "TCP scale: listening", 30)
+            for i in range(external):
+                connection = socket.create_connection(("127.0.0.1", port), timeout=15)
+                connections.append(connection)
+                try:
+                    assert connection.recv(1) == b"A", f"guest failed to accept connection {i}"
+                except TimeoutError as error:
+                    guest.wait("App resources restored", 15)
+                    guest.check("tcpscale", "TCP slots allocated=")
+                    guest.check("qnet", "virtio-net ready")
+                    guest.check("heapinfo", "Kernel heap:")
+                    raise RuntimeError(f"guest did not acknowledge connection {i}") from error
+            guest.wait("TCP scale: 320 entries registered", 90)
+            for i, connection in enumerate(connections):
+                connection.sendall(bytes([i]))
+            for i, connection in enumerate(connections):
+                assert connection.recv(1) == bytes([i]), f"connection {i}: echo mismatch"
+            guest.wait("PASS: TCP scale 256 connections and 64 timers in one event set.", 30)
+            guest.wait("App resources restored", 30)
+            guest.check("tcpscale", f"TCP slots allocated={512 - external} limit=1024")
+            guest.check("qnet down", "virtio-net stopped.")
+            guest.check("tcpscale", "TCP slots allocated=4 limit=1024")
+        finally:
+            for connection in connections:
+                connection.close()
+            process.kill()
+            process.wait()
+            log.save("tcp-scale.log")
+    print(f"PASS: QEMU 256 simultaneous TCP streams ({external} forwarded, {256-external} loopback) "
+          "and 64 timers, isolated echoes and released slots.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("image", type=Path)
     parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.bin")
     parser.add_argument("--socket-smp", action="store_true", help="Compare four identical streams on one and four CPUs")
+    parser.add_argument("--tcp-scale", action="store_true", help="Exercise the expanded TCP table and a 320-entry event set")
+    parser.add_argument("--tcp-scale-wire", action="store_true", help="Use 256 host-forwarded connections for the scale test")
     parser.add_argument("--require-scaling", action="store_true", help="Require the Task 587 scaling target of 2.5x")
     options = parser.parse_args()
     if options.require_scaling and not options.socket_smp:
@@ -322,6 +370,9 @@ def main():
     kernel, image = options.kernel.resolve(), options.image.resolve()
     record = {}
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
+        if options.tcp_scale or options.tcp_scale_wire:
+            scaled_connections(kernel, image, directory, wire=options.tcp_scale_wire)
+            return
         if options.socket_smp:
             for cpus in (1, 4):
                 record[str(cpus)] = four_streams(kernel, image, directory, "on", cpus, socket_counters=True)

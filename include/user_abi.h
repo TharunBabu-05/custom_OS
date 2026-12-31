@@ -806,7 +806,7 @@ enum {
     UOS_ESET_DEL,
     UOS_ESET_EDGE = 1,
     UOS_ESET_ONESHOT = 2,
-    UOS_EVENT_SET_ENTRIES = 256,
+    UOS_EVENT_SET_ENTRIES = 512,
     UOS_EVENT_SETS = 4
 };
 struct uos_event_set_ctl {
@@ -875,7 +875,7 @@ enum {
     UOS_TIMER_ARM_ABS_US,
     UOS_TIMER_INFO_US
 };
-enum { UOS_TIMER_MAX = 64, UOS_TIMER_OWNER_MAX = 8, UOS_TIMER_MAX_MS = 3600000 };
+enum { UOS_TIMER_MAX = 64, UOS_TIMER_OWNER_MAX = 64, UOS_TIMER_MAX_MS = 3600000 };
 /* Times are milliseconds in the UOS_SYS_TIME_MS clock domain. A zero
  * deadline means disarmed. An interval of zero selects a one-shot. */
 struct uos_timer_info {

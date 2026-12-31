@@ -792,6 +792,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-virtio-net-irq-qemu.py $image --socket-smp
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/test-virtio-net-irq-qemu.py $image --tcp-scale
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-distributed-qemu.py --image $image --fixtures build/handoff-test/distributed-fixtures --only multicast
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Remote attestation over HTTPS and five tampering cases (task 595).
