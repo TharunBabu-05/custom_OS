@@ -15,6 +15,7 @@
 #include "vector_path.h"
 #include "accounts.h"
 #include "crypto.h"
+#include "virtio_gpu.h"
 #include <string.h>
 
 enum {
@@ -45,7 +46,7 @@ static struct {
     uint64_t canvas_frame_at;
     unsigned canvas_latency[64], canvas_sample_count, canvas_sample_next;
     struct ui_tiles damage;
-    bool dirty;
+    bool dirty, gpu_cursor;
     struct ui_rect clip;
     struct desktop_settings settings;
     unsigned uid, gid;
@@ -743,7 +744,7 @@ static void draw(void)
     if (browser.open && browser.bad_path) {
         (void)ui_dialog(&ui, files_dialog, "Cannot open path", "Clipboard path unavailable", -1, -1);
     }
-    for (int j = 0; j < 16; ++j) {
+    for (int j = 0; !desktop.gpu_cursor && j < 16; ++j) {
         int width = j < 11 ? 1 + j / 2 : (j < 14 ? 5 : 2);
         rectangle(desktop.x + 1, desktop.y + j + 1, width + 1, 1, 0, 208);
         rectangle(desktop.x, desktop.y + j, width, 1, 0xffffff, 255);
@@ -811,6 +812,9 @@ bool fb_desktop_start(void)
 
 void fb_desktop_stop(void)
 {
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+    if (desktop.gpu_cursor) { (void)virtio_gpu_cursor(0, 0, false); }
+#endif
     display_deadline = 0;
     lock.active = false;
     lock.used = 0;
@@ -839,6 +843,13 @@ void fb_desktop_stop(void)
 void fb_desktop_service(void)
 {
     if (!desktop.active) { return; }
+#if !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
+    bool hardware = virtio_gpu_cursor((unsigned)desktop.x, (unsigned)desktop.y, !lock.active);
+    if (hardware != desktop.gpu_cursor) {
+        desktop.gpu_cursor = hardware;
+        damage((struct ui_rect){desktop.x, desktop.y, 10, 17});
+    }
+#endif
     if (display_deadline && (int64_t)(timer_ticks() - display_deadline) >= 0) {
         desktop.settings.refresh_hz = display_previous;
         display_deadline = 0;
@@ -1274,7 +1285,7 @@ static void desktop_pointer(int x, int y, bool absolute, unsigned buttons, int w
     desktop.y = clamp(absolute ? y * (h - 1) / 32767 : desktop.y + y, 0, h - 1);
     x = desktop.x;
     y = desktop.y;
-    if (x != old_cursor.x || y != old_cursor.y) {
+    if (!desktop.gpu_cursor && (x != old_cursor.x || y != old_cursor.y)) {
         damage(old_cursor);
         damage(cursor());
     }

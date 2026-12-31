@@ -218,9 +218,11 @@ what is still open.
   padded, truncated and corrupt EDID, and bounds. QEMU checked both EDIDs,
   no-EDID fallback, invalid-output recovery, both scanout images, a VirtIO
   tablet resize and drag moving the focused terminal from head 0 to head 1,
-  and release of GPU claims. Multi-touch gestures, the hardware cursor
-  queue, an explicit disconnect/reconnect test and physical HDMI capture
-  remain open.
+  and release of GPU claims. The cursor now has a separate 64×64 resource
+  on queue 1. QEMU checked UPDATE_CURSOR and MOVE_CURSOR completions,
+  scanout-relative coordinates and hiding the cursor on the previous head
+  during a crossing. Multi-touch gestures, an explicit disconnect/reconnect
+  test and physical HDMI capture remain open.
 
 - **586 (2026-12-31), partial.** The AArch64 `tcpscale` profile expands the
   four-slot TCP table on demand to a ceiling of 1,024 stable slots, retaining

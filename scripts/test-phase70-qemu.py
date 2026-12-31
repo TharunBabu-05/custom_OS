@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import argparse
+import re
 import runpy
 import shutil
 import socket
@@ -90,6 +91,23 @@ def run_dual_desktop(kernel: Path) -> None:
 
                 focused = bytes.fromhex("26548a")
                 await_views("before", lambda views: views[0] != views[1] and pixel(views, 150, 40) == focused)
+                def cursor_state(head, x, y):
+                    guest.send("gpu display status")
+                    row = guest.wait("GPU display active frames=")
+                    assert "cursor=ready" in row and "cursor_visible=yes" in row, row
+                    fields = {name: int(value) for name, value in re.findall(r"(cursor_\w+)=(\d+)", row)}
+                    assert fields["cursor_head"] == head and abs(fields["cursor_x"] - x) <= 2 and abs(fields["cursor_y"] - y) <= 2, row
+                    return fields
+
+                guest.pointer(100, 100)
+                first = cursor_state(0, 100, 100)
+                guest.pointer(170, 125)
+                second = cursor_state(0, 170, 125)
+                assert second["cursor_moves"] > first["cursor_moves"], second
+                guest.pointer(510, 90)
+                third = cursor_state(1, 110, 90)
+                assert third["cursor_updates"] >= second["cursor_updates"] + 2, third
+                evidence.assertion("hardware cursor update/move and transition between scanouts")
                 # Shrink the focused terminal so it fits entirely on one head.
                 guest.pointer(713, 215, True)
                 guest.pointer(310, 215)

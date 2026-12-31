@@ -166,6 +166,15 @@ static void test_video_conversion_and_gpu(void)
     assert(scan_req.scanout_id == 0 && scan_req.resource_id == 1 && scan_req.r.height == 240);
     assert(
         xfer_req.hdr.type == VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D && flush_req.hdr.type == VIRTIO_GPU_CMD_RESOURCE_FLUSH);
+    struct virtio_gpu_update_cursor cursor;
+    virtio_gpu_encode_cursor(&cursor, false, 1, 83, 45, 2);
+    assert(
+        cursor.hdr.type == VIRTIO_GPU_CMD_UPDATE_CURSOR && cursor.scanout_id == 1 && cursor.resource_id == 2 &&
+        cursor.x == 83 && cursor.y == 45 && !cursor.hot_x && !cursor.hot_y && !cursor.padding);
+    virtio_gpu_encode_cursor(&cursor, true, 1, 84, 46, 2);
+    assert(
+        cursor.hdr.type == VIRTIO_GPU_CMD_MOVE_CURSOR && cursor.scanout_id == 1 && !cursor.resource_id &&
+        cursor.x == 84 && cursor.y == 46);
 
     struct virtio_gpu_resp_display_info disp = {
         .hdr = {.type = VIRTIO_GPU_RESP_OK_DISPLAY_INFO},

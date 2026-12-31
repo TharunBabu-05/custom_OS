@@ -10,6 +10,7 @@ enum {
     VIRTIO_GPU_MAX_SCANOUTS = 16,
     VIRTIO_GPU_F_EDID = 1u << 1,
     VIRTIO_GPU_EDID_BYTES = 1024,
+    VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM = 1,
     VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM = 2,
     VIRTIO_GPU_CMD_GET_DISPLAY_INFO = 0x0100,
     VIRTIO_GPU_CMD_RESOURCE_CREATE_2D = 0x0101,
@@ -20,6 +21,9 @@ enum {
     VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING = 0x0106,
     VIRTIO_GPU_CMD_RESOURCE_DETACH_BACKING = 0x0107,
     VIRTIO_GPU_CMD_GET_EDID = 0x010a,
+    VIRTIO_GPU_CMD_UPDATE_CURSOR = 0x0300,
+    VIRTIO_GPU_CMD_MOVE_CURSOR = 0x0301,
+    VIRTIO_GPU_CURSOR_SIZE = 64,
     VIRTIO_GPU_RESP_OK_NODATA = 0x1100,
     VIRTIO_GPU_RESP_OK_DISPLAY_INFO = 0x1101,
     VIRTIO_GPU_RESP_OK_EDID = 0x1104
@@ -36,6 +40,15 @@ struct virtio_gpu_ctrl_hdr {
 struct virtio_gpu_rect {
     uint32_t x, y, width, height;
 };
+
+struct virtio_gpu_update_cursor {
+    struct virtio_gpu_ctrl_hdr hdr;
+    uint32_t scanout_id, x, y, position_padding;
+    uint32_t resource_id, hot_x, hot_y, padding;
+};
+
+void virtio_gpu_encode_cursor(
+    struct virtio_gpu_update_cursor *, bool move, unsigned scanout, unsigned x, unsigned y, unsigned resource);
 
 struct virtio_gpu_display_one {
     struct virtio_gpu_rect r;
@@ -139,6 +152,7 @@ bool virtio_gpu_parse_display_info(
 bool virtio_gpu_command(const char *line);
 void virtio_gpu_present(void);
 void virtio_gpu_service(void);
+bool virtio_gpu_cursor(unsigned x, unsigned y, bool visible);
 #endif
 
 #endif

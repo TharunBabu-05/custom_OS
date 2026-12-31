@@ -5,6 +5,18 @@
 _Static_assert(
     sizeof(struct virtio_gpu_get_edid) == 32 && sizeof(struct virtio_gpu_resp_edid) == 1056,
     "VirtIO GPU EDID wire layout");
+_Static_assert(sizeof(struct virtio_gpu_update_cursor) == 56, "VirtIO GPU cursor wire layout");
+
+void virtio_gpu_encode_cursor(
+    struct virtio_gpu_update_cursor *out, bool move, unsigned scanout, unsigned x, unsigned y, unsigned resource)
+{
+    *out = (struct virtio_gpu_update_cursor){
+        .hdr = {.type = move ? VIRTIO_GPU_CMD_MOVE_CURSOR : VIRTIO_GPU_CMD_UPDATE_CURSOR},
+        .scanout_id = scanout,
+        .x = x,
+        .y = y,
+        .resource_id = move ? 0 : resource};
+}
 
 bool virtio_gpu_parse_edid(const struct virtio_gpu_resp_edid *resp, struct hdmi_edid_info *info)
 {
@@ -211,9 +223,88 @@ static struct {
     struct fb_mode mode;
     unsigned pages, ticket, scanout, scanout_mask, connected_mask;
     uint64_t frames;
+    uint64_t cursor_updates, cursor_moves;
+    unsigned cursor_head, cursor_x, cursor_y;
+    bool cursor_ready, cursor_visible;
     bool active, failed, disconnected;
 } display;
 enum { GPU_AUTO_SCANOUT = VIRTIO_GPU_MAX_SCANOUTS, GPU_SPAN_SCANOUTS = VIRTIO_GPU_MAX_SCANOUTS + 1 };
+enum { CURSOR_RESOURCE = 2, CURSOR_BYTES = VIRTIO_GPU_CURSOR_SIZE * VIRTIO_GPU_CURSOR_SIZE * 4 };
+
+static bool cursor_submit(bool move, unsigned head, unsigned x, unsigned y, unsigned resource)
+{
+    struct virtio_queue *q = &display.dev.queues[1];
+    uint16_t previous = q->used.index;
+    if (previous != q->available.index) { return false; }
+    struct virtio_gpu_update_cursor request;
+    virtio_gpu_encode_cursor(&request, move, head, x, y, resource);
+    memcpy(q->buffers[0], &request, sizeof(request));
+    virtio_mmio_submit(&display.dev, 1, 0, sizeof(request), false);
+    virtio_barrier();
+    virtio_mmio_write(display.dev.base, VMMIO_NOTIFY, 1);
+    uint64_t start = timer_ticks(), limit = timer_frequency() / 10 + 1;
+    while (q->used.index == previous) {
+        if (timer_ticks() - start >= limit) { return false; }
+    }
+    unsigned bytes;
+    if (virtio_queue_pop(q, &previous, &bytes) != 0 || bytes) { return false; }
+    if (move) {
+        ++display.cursor_moves;
+    } else {
+        ++display.cursor_updates;
+    }
+    return true;
+}
+
+static bool cursor_create(uint64_t base)
+{
+    uint32_t *pixels = (void *)(uintptr_t)base;
+    memset(pixels, 0, CURSOR_BYTES);
+    for (unsigned y = 0; y < 16; ++y) {
+        unsigned width = y < 11 ? 1 + y / 2 : (y < 14 ? 5 : 2);
+        for (unsigned x = 1; x <= width + 1; ++x) { pixels[(y + 1) * VIRTIO_GPU_CURSOR_SIZE + x] = 0xd0000000; }
+    }
+    for (unsigned y = 0; y < 16; ++y) {
+        unsigned width = y < 11 ? 1 + y / 2 : (y < 14 ? 5 : 2);
+        for (unsigned x = 0; x < width; ++x) { pixels[y * VIRTIO_GPU_CURSOR_SIZE + x] = 0xffffffff; }
+    }
+    struct virtio_gpu_resource_create_2d create;
+    struct virtio_gpu_attach_single attach;
+    struct virtio_gpu_transfer_to_host_2d transfer;
+    virtio_gpu_encode_create_2d(
+        &create, CURSOR_RESOURCE, VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM, VIRTIO_GPU_CURSOR_SIZE, VIRTIO_GPU_CURSOR_SIZE);
+    virtio_gpu_encode_attach_single(&attach, CURSOR_RESOURCE, base, CURSOR_BYTES);
+    virtio_gpu_encode_transfer_2d(&transfer, CURSOR_RESOURCE, VIRTIO_GPU_CURSOR_SIZE, VIRTIO_GPU_CURSOR_SIZE);
+    return gpu_nodata(&display.dev, &create, sizeof(create)) && gpu_nodata(&display.dev, &attach, sizeof(attach)) &&
+        gpu_nodata(&display.dev, &transfer, sizeof(transfer));
+}
+
+bool virtio_gpu_cursor(unsigned x, unsigned y, bool visible)
+{
+    if (!display.active || display.failed || !display.cursor_ready) { return false; }
+    unsigned width = display.scanout_mask == 3 ? display.mode.width / 2 : display.mode.width;
+    unsigned head = display.scanout_mask == 3 ? x / width : display.scanout;
+    visible = visible && x < display.mode.width && y < display.mode.height && (display.connected_mask & (1u << head));
+    if (display.cursor_visible && (!visible || head != display.cursor_head)) {
+        if (!cursor_submit(false, display.cursor_head, display.cursor_x, display.cursor_y, 0)) { goto fail; }
+        display.cursor_visible = false;
+    }
+    if (!visible) { return true; }
+    x %= width;
+    if (!display.cursor_visible || x != display.cursor_x || y != display.cursor_y) {
+        bool move = display.cursor_visible;
+        if (!cursor_submit(move, head, x, y, CURSOR_RESOURCE)) { goto fail; }
+        display.cursor_head = head;
+        display.cursor_x = x;
+        display.cursor_y = y;
+        display.cursor_visible = true;
+    }
+    return true;
+fail:
+    display.cursor_ready = false;
+    console_write("GPU cursor queue failed; desktop software cursor available.\n");
+    return false;
+}
 
 static bool display_bind(unsigned index)
 {
@@ -246,14 +337,15 @@ static bool display_start(unsigned width, unsigned height, unsigned requested)
     /* The framebuffer needs most of the 128-page DMA pool as one run. Take
      * it before the device's queues: those can land mid-pool and leave two
      * 64-page halves, too short for 320x240 (75 pages). */
-    unsigned bytes = width * height * 4, pages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
+    unsigned bytes = width * height * 4, fb_pages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
+    unsigned pages = fb_pages + CURSOR_BYTES / PAGE_SIZE;
     uint64_t base;
     bool allocated = span ? page_alloc_run(pages, &base)
                           : page_pool_alloc(PAGE_POOL_DMA, pages, (struct memory_range){0, PMM_ADDRESS_LIMIT}, &base);
     if (!allocated) { return false; }
     display.mode = (struct fb_mode){base, bytes, width, height, width * 4, FB_XRGB8888};
     display.pages = pages;
-    if (!virtio_mmio_attach(&display.dev, VIRTIO_GPU_DEVICE_ID, 1, 0, VIRTIO_GPU_F_EDID, "desktop-gpu")) { goto fail; }
+    if (!virtio_mmio_attach(&display.dev, VIRTIO_GPU_DEVICE_ID, 2, 0, VIRTIO_GPU_F_EDID, "desktop-gpu")) { goto fail; }
     struct virtio_gpu_ctrl_hdr request = {.type = VIRTIO_GPU_CMD_GET_DISPLAY_INFO};
     struct virtio_gpu_resp_display_info response = {0};
     struct virtio_gpu_scanout_summary info = {0};
@@ -285,6 +377,7 @@ static bool display_start(unsigned width, unsigned height, unsigned requested)
     }
     if (!framebuffer_external_mode(&display.mode)) { goto fail; }
     display.connected_mask = display.scanout_mask;
+    display.cursor_ready = cursor_create(base + (uint64_t)fb_pages * PAGE_SIZE);
     display.active = true;
     return true;
 fail:
@@ -497,6 +590,18 @@ bool virtio_gpu_command(const char *line)
         console_u64(display.scanout);
         console_write(" mask=");
         console_u64(display.scanout_mask);
+        console_write(display.cursor_ready ? " cursor=ready" : " cursor=software");
+        console_write(" cursor_updates=");
+        console_u64(display.cursor_updates);
+        console_write(" cursor_moves=");
+        console_u64(display.cursor_moves);
+        console_write(" cursor_head=");
+        console_u64(display.cursor_head);
+        console_write(" cursor_x=");
+        console_u64(display.cursor_x);
+        console_write(" cursor_y=");
+        console_u64(display.cursor_y);
+        console_write(display.cursor_visible ? " cursor_visible=yes" : " cursor_visible=no");
         console_write("\n");
         return true;
     }
