@@ -177,6 +177,21 @@ static bool fill(unsigned inode, uint64_t file_bytes, uint32_t index, uint64_t r
     return true;
 }
 
+static struct cache_entry *read_page(unsigned inode, uint64_t file_bytes, uint32_t index, uint64_t revision)
+{
+    struct cache_entry *entry = find(inode, index);
+    if (entry && entry->revision == revision) {
+        ++stats.hits;
+    } else {
+        ++stats.misses;
+        if (!fill(inode, file_bytes, index, revision)) { return NULL; }
+        entry = find(inode, index);
+        if (!entry || entry->revision != revision) { return NULL; }
+    }
+    entry->referenced = true;
+    return entry;
+}
+
 static bool read_pages(unsigned inode, uint64_t file_bytes, uint64_t offset, void *buffer, size_t bytes);
 bool page_cache_read(unsigned inode, uint64_t file_bytes, uint64_t offset, void *buffer, size_t bytes)
 {
@@ -195,16 +210,8 @@ static bool read_pages(unsigned inode, uint64_t file_bytes, uint64_t offset, voi
     unsigned char *out = buffer;
     while (bytes) {
         uint32_t index = (uint32_t)(offset / PAGE_SIZE), within = (uint32_t)(offset % PAGE_SIZE);
-        struct cache_entry *entry = find(inode, index);
-        if (entry && entry->revision == revision) {
-            ++stats.hits;
-        } else {
-            ++stats.misses;
-            if (!fill(inode, file_bytes, index, revision)) { return false; }
-            entry = find(inode, index);
-            if (!entry || entry->revision != revision) { return false; }
-        }
-        entry->referenced = true;
+        struct cache_entry *entry = read_page(inode, file_bytes, index, revision);
+        if (!entry || within >= entry->bytes) { return false; }
         size_t part = entry->bytes - within;
         if (part > bytes) { part = bytes; }
         const unsigned char *page = (const unsigned char *)(uintptr_t)entry->physical;
@@ -213,6 +220,30 @@ static bool read_pages(unsigned inode, uint64_t file_bytes, uint64_t offset, voi
         offset += part;
         bytes -= part;
     }
+    return true;
+}
+
+bool page_cache_take(unsigned inode, uint64_t file_bytes, uint64_t offset, uint64_t *physical)
+{
+    if (!physical || !inode || offset >= file_bytes || (offset & (PAGE_SIZE - 1)) || offset > UINT32_MAX || busy ||
+        !ready()) {
+        return false;
+    }
+    busy = true;
+    struct cache_entry *entry = read_page(inode, file_bytes, (uint32_t)(offset / PAGE_SIZE), vfs_v7_revision());
+    if (!entry || !page_set_kind(entry->physical, 1, PAGE_KIND_USER, 0)) {
+        busy = false;
+        return false;
+    }
+    __builtin_memset((unsigned char *)(uintptr_t)entry->physical + entry->bytes, 0, PAGE_SIZE - entry->bytes);
+    *physical = entry->physical;
+    unlink_entry(entry);
+    entry->physical = 0;
+    entry->next = empty;
+    empty = entry;
+    --stats.pages;
+    ++stats.mapped;
+    busy = false;
     return true;
 }
 

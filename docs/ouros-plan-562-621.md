@@ -200,6 +200,18 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 36 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **569 (2026-12-31), partial.** OurFS v7 file mappings can take ownership
+  of a clean page-cache frame. Alias references, private copy-on-write,
+  EOF zeroing and shared dirty writeback still follow the VM's mapping
+  rules. Sanitized host tests checked frame identity, allocation failure,
+  COW and teardown. QEMU verified that 34 shared pages came from the cache
+  and retained their data across restart. Four USB and two queued VirtIO
+  abrupt stops during mapped updates and concurrent writes passed recovery
+  and offline `fsck-v7`.
+  Eight QEMU instances still shared executable pages through the existing
+  ELF cache. Direct file-cache backing for authenticated ELF segments
+  remains open.
+
 - **572 (2026-12-31), partial.** `ouros.root=v7` selects a checked OurFS v7
   root with explicit mountpoints. `/etc`, `/home`, `/sys` and `/var` are
   persistent. `/tmp` supports volatile files up to 1 MiB using kernel heap

@@ -94,6 +94,10 @@ def dirty_budget(source, qemu, kernel, disk, logs):
                 guest.lines.append(f"Diagnostic collection failed: {error}")
             details = "\n".join(guest.lines[-35:])
             raise RuntimeError(f"MMAPCHK dirty-budget failed (exit {result[1]}). See {guest.log}\n{details}")
+        guest.expect("exit", "App resources restored")
+        mapped = guest.expect("fileinfo", r"^Page cache .*\bmapped=(\d+)$")
+        if int(mapped[1]) < 34:
+            raise RuntimeError(f"Expected 34 pages from the v7 cache, recorded {mapped[1]}. See {guest.log}")
         guest.process.kill()
     expected = bytearray(34*4096)
     for i in range(34):
@@ -105,7 +109,7 @@ def dirty_budget(source, qemu, kernel, disk, logs):
         guest.expect("sha256 /data/dirty-budget", rf"^{hashlib.sha256(expected).hexdigest()}  /data/dirty-budget$")
         guest.expect("exit", "App resources restored")
         guest.poweroff()
-    print("PASS: 34 shared pages crossed the 32-page dirty budget and survived restart.")
+    print("PASS: 34 shared cache pages crossed the 32-page dirty budget and survived restart.")
 
 
 def main():

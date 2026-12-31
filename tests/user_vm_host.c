@@ -178,6 +178,15 @@ enum fs_result kfile_pread(uint64_t owner, uint64_t pin, void *buffer, size_t co
     *got = count;
     return FS_OK;
 }
+static uint64_t cached_page;
+bool kfile_take_mapping_page(uint64_t owner, uint64_t pin, uint64_t offset, uint64_t *physical)
+{
+    assert(owner && pin == 2 && pins);
+    if (!cached_page || offset != PAGE_SIZE) { return false; }
+    *physical = cached_page;
+    cached_page = 0;
+    return true;
+}
 enum fs_result kfile_write_mapping(uint64_t owner, uint64_t pin, const void *buffer, size_t count, uint64_t offset)
 {
     assert(owner && pin == 2 && pins && offset + count <= sizeof(file));
@@ -259,13 +268,22 @@ static void files(void)
     fail_read = true;
     assert(user_vm_fault(&vm, root, 1, a, true, 3) == USER_VM_FAULT_DENIED);
     assert(pins == 3 && !live && !root[ROOT_INDEX]);
-    fail_read = false;
+    assert(page_alloc(&cached_page));
+    (void)page_zero(cached_page);
+    memcpy((void *)(uintptr_t)cached_page, file + PAGE_SIZE, 7);
+    uint64_t original = cached_page;
+    allocation_budget = 0;
+    assert(user_vm_fault(&vm, root, 1, a, true, 3) == USER_VM_FAULT_NO_PAGES && cached_page == original);
+    allocation_budget = -1;
     assert(user_vm_fault(&vm, root, 1, a, true, 3) == USER_VM_FAULT_OK);
+    assert(!cached_page);
     assert(user_vm_fault(&vm, root, 1, b, false, 1) == USER_VM_FAULT_OK);
     assert(user_vm_fault(&vm, root, 1, c, false, 1) == USER_VM_FAULT_OK);
+    fail_read = false;
     assert(!user_vm_discardable(&vm));
     struct user_translation shared, alias, private;
     assert(user_vm_lookup(&vm, a, &shared) && user_vm_lookup(&vm, b, &alias) && user_vm_lookup(&vm, c, &private));
+    assert(shared.physical == original);
     assert(shared.physical == alias.physical && shared.physical == private.physical && private.kind == USER_PAGE_RO);
     assert(!user_vm_move_page(&vm, 1, shared.physical, 0));
     assert(

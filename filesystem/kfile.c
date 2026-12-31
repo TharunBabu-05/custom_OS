@@ -826,6 +826,19 @@ bool kfile_immutable_boot(uint64_t owner, uint64_t handle)
     const struct descriptor *fd = lookup(owner, handle);
     return fd && fd->file->kind == VFS_REGULAR && vfs_on_boot(fd->file->path);
 }
+
+bool kfile_take_mapping_page(uint64_t owner, uint64_t pin, uint64_t offset, uint64_t *physical)
+{
+    const struct descriptor *fd = lookup(owner, pin);
+    if (operating || !fd || !fd->mapping || !(fd->flags & KFILE_READ) || !fd->file->v7_inode ||
+        (fd->file->flags & KFILE_DIRECT) || vfs_data_failed()) {
+        return false;
+    }
+    operating = true;
+    bool ready = page_cache_take(fd->file->v7_inode, fd->file->length, offset, physical);
+    operating = false;
+    return ready;
+}
 bool kfile_regular(uint64_t owner, uint64_t handle)
 {
     const struct descriptor *fd = lookup(owner, handle);
@@ -1477,10 +1490,11 @@ void kfile_info(void)
     }
     console_write("\n");
     struct page_cache_stats cache = page_cache_stats();
-    static const char *const cache_names[] = {"pages",     "limit", "hits",     "misses",    "filled",
-                                              "evictions", "stale", "failures", "reclaimed", "metadata"};
-    const uint64_t cache_values[] = {cache.pages,     cache.limit, cache.hits,     cache.misses,    cache.filled,
-                                     cache.evictions, cache.stale, cache.failures, cache.reclaimed, cache.metadata};
+    static const char *const cache_names[] = {"pages", "limit",    "hits",      "misses",   "filled", "evictions",
+                                              "stale", "failures", "reclaimed", "metadata", "mapped"};
+    const uint64_t cache_values[] = {cache.pages,     cache.limit,     cache.hits,  cache.misses,
+                                     cache.filled,    cache.evictions, cache.stale, cache.failures,
+                                     cache.reclaimed, cache.metadata,  cache.mapped};
     console_write("Page cache");
     for (unsigned i = 0; i < sizeof(cache_values) / sizeof(*cache_values); ++i) {
         console_write(" ");
@@ -1488,8 +1502,7 @@ void kfile_info(void)
         console_write("=");
         console_u64(cache_values[i]);
     }
-    console_write("\n");
-    console_write("Open files: ");
+    console_write("\nOpen files: ");
     console_u64(kfile_count());
     console_write("/");
     console_u64(table_slots);

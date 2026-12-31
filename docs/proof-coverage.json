@@ -56,7 +56,7 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "dea33e053b7ed026b068dded37b3db70557881c3c7f07729e3241d510b9cf4c4",
+      "source_sha256": "f0cb922ce0d460283db6afac06dd0d12f507488f8424982cb80a0fb11a62e47c",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -67,7 +67,7 @@
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "07df171651fef82a2f5df7022bf2dd2aea4878e5525e140527e2d00c6cb91452",
+      "source_sha256": "8ab7c4b0c7d4364c5cc244cdf864790447fd4f7c7d39c9a6956d93f56b4b77b0",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "461d9b00f11acdceb3212d08ca3d09e150582d86aedcb3aeeb9873d21cab836b",
+      "source_sha256": "c8cce969834ed78d48147c7d3da17d099fdbf2dbaf6549bb706aa2f8904108bd",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,7 +89,7 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "7074f90d82ef76933108dab404f83dc451ae068b479262b61baac3ffe3028074",
+      "source_sha256": "9d47e5b6f15d1f0ec2ed9645777c2d90969021889201213ae986c23d0619b0cc",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -133,7 +133,7 @@
     },
     "Local filesystems and package management": {
       "maturity": "works",
-      "source_sha256": "a7329572ebe3305dd88689c642c72b7aceb7e3a468cb5500d25bbb1f5367129c",
+      "source_sha256": "a528081c208b418399e44a7bc046c79bfb7c236703ef184d2c6d61308b0dd75c",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-storage-migration-power-cut-2026-11-27.txt",
@@ -144,7 +144,7 @@
     },
     "OurFS v7": {
       "maturity": "partial",
-      "source_sha256": "ca735cda38d98cb08f34d7e7067f60adb4be6325517f11a5e1bb6a4422e89026",
+      "source_sha256": "1a2cf22bcdea6f815415c1175c602946f15d2909d5f229143c4bd5397e766255",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",

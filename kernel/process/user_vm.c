@@ -589,11 +589,19 @@ static struct vm_page *read_page(const struct user_vma *area, uint64_t address, 
     }
     struct vm_page *page = new_page(result);
     if (!page) { return NULL; }
-    size_t bytes = file_bytes(file, offset), got;
-    if (kfile_pread(file->owner, file->pin, (void *)(uintptr_t)page->physical, bytes, offset, &got) != FS_OK ||
-        got != bytes) {
-        (void)put_page(page);
-        return NULL;
+    uint64_t physical;
+    if (kfile_take_mapping_page(file->owner, file->pin, offset, &physical)) {
+        /* Obtain a user frame first so reserve limits and allocation fault injection
+         * apply equally to cached and uncached faults. */
+        (void)page_free(page->physical);
+        page->physical = physical;
+    } else {
+        size_t bytes = file_bytes(file, offset), got;
+        if (kfile_pread(file->owner, file->pin, (void *)(uintptr_t)page->physical, bytes, offset, &got) != FS_OK ||
+            got != bytes) {
+            (void)put_page(page);
+            return NULL;
+        }
     }
     if (file->immutable) { return share_image_page(page); }
     page->identity = file->identity;

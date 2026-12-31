@@ -275,11 +275,17 @@ reclaim watermark (to at most three quarters of RAM, 256 MiB), then reuses
 its own pages in clock order, and the PMM's reclaim takes pages back from
 it under pressure (see [reclaim](core-vm-smp.md#memory-reclaim)). Its
 entries and hash table live in whole PMM pages, not the kernel heap.
-`fileinfo` prints `Page cache pages=.. limit=.. hits=.. misses=..
-filled=.. evictions=.. stale=.. failures=.. reclaimed=.. metadata=..`
-and `pageaudit` counts its frames as `cache`. Writes and file mappings do not use it yet.
+`fileinfo` reports cache occupancy, activity and the cumulative `mapped`
+count. When a regular v7 file mapping faults, the VM can take ownership of
+the clean cache page with its tail zeroed at EOF. Shared and private aliases
+start from that same frame. Private writes copy the frame, while shared
+writes are visible to buffered reads and use the existing v7 writeback path.
+`pageaudit` counts transferred frames as user pages. Direct I/O uses the
+positioned-read path, and file faults still respect the PMM user reserve.
 `scripts/test-page-cache-qemu.py` builds a 96 MiB large-index volume with
-a 64 MiB file and reads it twice from QEMU.
+a 64 MiB file and reads it twice from QEMU. `scripts/test-v7-workload.py`
+checks frame transfer, shared writeback across a restart and journal replay
+after abrupt stops.
 
 ## Snapshot capacity, discard and compression
 

@@ -86,6 +86,7 @@ enum fs_result kfile_pin_boot(uint64_t owner, uint64_t handle, uint64_t recipien
  * against live pins. Mapping writeback preserves the descriptor cursor. */
 enum fs_result kfile_pin_mapping(
     uint64_t owner, uint64_t handle, uint64_t recipient, unsigned access, uint64_t *pin, const void **identity);
+bool kfile_take_mapping_page(uint64_t owner, uint64_t pin, uint64_t offset, uint64_t *physical);
 enum fs_result kfile_write_mapping(uint64_t owner, uint64_t pin, const void *buffer, size_t bytes, uint64_t offset);
 enum fs_result kfile_sync_mapping(uint64_t owner, uint64_t pin);
 enum fs_result kfile_sync(uint64_t owner, uint64_t handle);
