@@ -19,6 +19,8 @@ from ci_qemu import Evidence
 
 
 ROOT = Path(__file__).resolve().parents[1]
+OURGUI_GOLDENS = ROOT / "tests/fixtures/ourgui"
+UPDATE_OURGUI_GOLDENS = False
 KERNEL = ROOT / "build/handoff-test/kernel.bin"
 QEMU = ROOT / ".dist/qemu/qemu-system-aarch64.exe"
 OUT = ROOT / "build/handoff-test/peripherals"
@@ -121,7 +123,7 @@ class Guest:
                  [self.key_event(key, False) for key in reversed(keys)])
         time.sleep(0.2)
 
-    def pointer(self, x, y, down=None):
+    def pointer(self, x, y, down=None, settle=0.2):
         events = [
             {"type": "abs", "data": {"axis": "x", "value": x * 32767 // (self.width - 1)}},
             {"type": "abs", "data": {"axis": "y", "value": y * 32767 // (self.height - 1)}},
@@ -129,7 +131,8 @@ class Guest:
         if down is not None:
             events.append({"type": "btn", "data": {"button": "left", "down": down}})
         self.rpc("input-send-event", events=events)
-        time.sleep(0.2)
+        if settle:
+            time.sleep(settle)
 
     def terminal_tab(self, index):
         x = 50 + 131 * index
@@ -343,6 +346,25 @@ def hardening(guest):
     print("PASS: PAN, quota sandbox, ELF symbolization, and one-shot hardware write watchpoint.")
 
 
+def ourgui_golden(name, screen, bounds):
+    x1, y1, x2, y2 = bounds
+    crop = region(screen, x1, y1, x2, y2)
+    header = f"P6\n{x2 - x1} {y2 - y1}\n255\n".encode("ascii")
+    path = OURGUI_GOLDENS / f"{name}.ppm"
+    if UPDATE_OURGUI_GOLDENS:
+        OURGUI_GOLDENS.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(header + crop)
+        return
+    expected = path.read_bytes()
+    if not expected.startswith(header) or len(expected) != len(header) + len(crop):
+        raise RuntimeError(f"Invalid OurGUI golden geometry {path}")
+    wanted = expected[len(header):]
+    pixels = len(crop) // 3
+    mismatched = sum(any(abs(crop[i + j] - wanted[i + j]) > 2 for j in range(3)) for i in range(0, len(crop), 3))
+    if mismatched * 100 > pixels:
+        raise RuntimeError(f"OurGUI golden {name} differs at {mismatched} of {pixels} pixels")
+
+
 def ourgui(guest):
     guest.send("storageinit")
     guest.wait("/boot: FAT32")
@@ -389,21 +411,36 @@ def ourgui(guest):
     guest.pointer(965, 460, True)
     guest.pointer(965, 460, False)
     guest.chord("ctrl", "g")
-    guest.await_screen("ourgui-empty-workspace",
+    empty = guest.await_screen("ourgui-empty-workspace",
                        lambda screen: pixel(screen, 920, 444) == pixel(screen, 886, 420) == bytes((20, 32, 44)),
                        "Switching to an empty workspace left a window visible")
+    ourgui_golden("empty-workspace", empty, (880, 416, 912, 448))
     for _ in range(3):
         guest.chord("ctrl", "g")
-    guest.await_screen("ourgui-original-workspace",
+    original = guest.await_screen("ourgui-original-workspace",
                        lambda screen: pixel(screen, 920, 444) == bytes((40, 86, 154)) and
                            pixel(screen, 886, 420) == bytes((36, 48, 68)),
                        "Returning to a workspace did not restore its focus and windows")
+    ourgui_golden("workspace-focus", original, (908, 436, 940, 452))
     guest.pointer(899, 421, True)
     guest.pointer(954, 427)
     guest.pointer(954, 427, False)
     moved=guest.await_screen("ourgui-window-moved",
                        lambda screen: pixel(screen, 940, 425) == bytes((40, 86, 154)),
                        "The window did not move on a routed pointer drag")
+    ourgui_golden("moved-window", moved, (928, 416, 951, 435))
+    guest.pointer(954, 427, True, settle=0.04)
+    started = time.monotonic()
+    moves = 0
+    while time.monotonic() - started < 1.5:
+        guest.pointer(954 + (moves % 16), 427 + (moves % 4), settle=0.008)
+        moves += 1
+    guest.pointer(954, 427, settle=0.04)
+    guest.pointer(954, 427, False)
+    drag = guest.wait("guicomp: drag frames=")
+    frames, elapsed = map(int, re.search(r"frames=(\d+) elapsed_ms=(\d+)", drag).groups())
+    assert frames * 1000 >= elapsed * 30, f"Window drag fell below 30 FPS ({drag}, {moves} moves)"
+    print(f"PASS: OurGUI drag rendered {1000 * frames / elapsed:.1f} FPS.", flush=True)
     guest.pointer(1053, 495, True)
     guest.pointer(1097, 520)
     guest.pointer(1097, 520, False)
@@ -1446,8 +1483,12 @@ if __name__ == "__main__":
     parser.add_argument("--image", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--only", choices=("all", "display", "audio", "audio-edf", "nvme", "nvme-4k", "forth", "media", "desktop", "desktop-modes", "desktop-development", "desktop-daily", "desktop-files", "ourgui", "hardening", "usb-pointer", "usb-hub"), default="all")
     parser.add_argument("--output", type=Path, default=OUT)
+    parser.add_argument("--update-ourgui-goldens", action="store_true", help="Refresh the OurGUI golden screen crops")
     parser.add_argument("--edf-seconds", type=int, default=0, help="Run two concurrent EDF audio streams for 3–240 seconds.")
     options = parser.parse_args()
+    if options.update_ourgui_goldens and options.only != "ourgui":
+        parser.error("--update-ourgui-goldens requires --only ourgui")
+    UPDATE_OURGUI_GOLDENS = options.update_ourgui_goldens
     if options.only in ("all", "audio-edf", "forth", "media", "desktop", "desktop-development", "desktop-daily", "desktop-files", "ourgui", "hardening", "usb-pointer", "usb-hub") and not options.image:
         parser.error("--image is required for the selected checks")
     if options.edf_seconds and (options.only!="audio-edf" or not 3<=options.edf_seconds<=240):

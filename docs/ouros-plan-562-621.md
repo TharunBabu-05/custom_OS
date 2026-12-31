@@ -197,7 +197,7 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 37 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 38 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
 - **610 (2026-12-31), done.** OurHV can run a four-vCPU AArch64 guest with
@@ -290,12 +290,17 @@ what is still open.
   checks. Full C11, a 30-program test matrix and a whole-compiler bootstrap
   remain open.
 
-- **598 (2026-12-31), partial.** OurGUI has four workspaces with independent
+- **598 (2026-12-31), done in QEMU.** OurGUI has four workspaces with independent
   window visibility, hit testing and keyboard focus. Ctrl+G switches and
   Ctrl+T takes the focused window along. Layout files retain workspace
-  assignments and older layouts open on workspace one. QEMU checked
-  screenshot regions while switching, moving, resizing and closing
-  windows. The 30 FPS drag benchmark and physical HDMI capture remain open.
+  assignments and older layouts open on workspace one. QEMU replayed the
+  golden screenshot crops for window movement, workspace switching and focus,
+  then verified resize and close. The compositor now polls input more often
+  during a drag and uses a 60 Hz frame ceiling while the pointer is held.
+  The scripted drag measured 37.5 FPS in the golden replay and the test
+  enforces 30 FPS. Regenerate the crops with `scripts/test-qemu-devices.py`
+  using `--only ourgui --image IMAGE --update-ourgui-goldens`. Physical HDMI
+  verification with a keyboard and mouse remains pending.
 
 - **599 (2026-12-31), partial.** The GUI terminal decodes UTF-8 across PTY
   reads, attaches combining marks to a base cell, reserves two columns for

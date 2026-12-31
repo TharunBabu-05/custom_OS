@@ -50,7 +50,8 @@ static struct {
     struct window windows[GUI_WINDOWS];
     struct ui_damage damage;
     uint64_t pixels_drawn, pixels_requested, frames, render_ms, peak_ms;
-    int64_t next_frame;
+    uint64_t drag_first_frame;
+    int64_t next_frame, drag_started;
     uint32_t pixels[CANVAS_WIDTH * CANVAS_HEIGHT];
     uint64_t sequence;
     int focus, drag, capture, x, y;
@@ -471,9 +472,9 @@ static bool flush_damage(int canvas, int64_t now)
         desktop.render_ms += (uint64_t)elapsed;
         if ((uint64_t)elapsed > desktop.peak_ms) { desktop.peak_ms = (uint64_t)elapsed; }
     }
-    /* Keep a 60 Hz ceiling under light load and back off to 30 Hz when the
+    /* Keep a 60 Hz ceiling under light load and back off outside drags when the
      * canvas needs more than half a frame to process the current batch. */
-    desktop.next_frame = now + (elapsed > 8 ? 34 : 17);
+    desktop.next_frame = now + (desktop.drag < 0 && elapsed > 8 ? 34 : 17);
     return true;
 }
 
@@ -769,6 +770,8 @@ static bool input(unsigned socket, int canvas, struct canvas_input event)
                 desktop.resize = event.x >= win->rect.x + win->rect.w - 8 && event.y >= win->rect.y + win->rect.h - 8;
                 if (desktop.resize || event.y < win->rect.y + TITLE) {
                     desktop.drag = slot;
+                    desktop.drag_started = uos_time_ms();
+                    desktop.drag_first_frame = desktop.frames;
                     desktop.x = event.x - win->rect.x;
                     desktop.y = event.y - win->rect.y;
                 } else {
@@ -790,6 +793,12 @@ static bool input(unsigned socket, int canvas, struct canvas_input event)
             if (!render(canvas, combined(old, *win))) { return false; }
         }
         if (!pressed && desktop.drag >= 0) {
+            int64_t elapsed = uos_time_ms() - desktop.drag_started;
+            if (!desktop.resize && elapsed >= 1000) {
+                printf(
+                    "guicomp: drag frames=%llu elapsed_ms=%llu\n",
+                    (unsigned long long)(desktop.frames - desktop.drag_first_frame), (unsigned long long)elapsed);
+            }
             desktop.drag = -1;
             workspace_save(false);
             desktop.buttons = event.buttons;
@@ -842,7 +851,7 @@ int app_main(void)
     while (ok && uos_time_ms() < deadline && (!headless || desktop.closed < 2)) {
         struct uos_poll_fd poll = {.fd = (unsigned)socket, .events = UOS_EVENT_READ};
         int64_t remaining = desktop.next_frame - uos_time_ms();
-        unsigned wait = desktop.damage.count ? (remaining > 0 ? (unsigned)remaining : 0) : 25;
+        unsigned wait = desktop.damage.count ? (remaining > 0 ? (unsigned)remaining : 0) : desktop.drag >= 0 ? 8 : 25;
         int64_t ready = uos_poll(&poll, 1, wait);
         if (ready < 0) { break; }
         for (unsigned n = 0; n < 8 && ready > 0 && ok; ++n) {
