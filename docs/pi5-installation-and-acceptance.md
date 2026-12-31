@@ -34,7 +34,7 @@ Begin with the verified older release at active slot A with its active sequence 
 python scripts/pi5-version-upgrade.py prepare --old-archive $oldArchive --old-manifest $oldManifest --new-archive $archive --new-manifest $manifest --sequence 1 --signer $trialSigner --output build/version-trial
 ```
 
-This prepares a bounded signed kernel and selected runtime-file upgrade, using the current ORB format (12 files, 2 MiB maximum). Additional boot applications must follow their signed package/update procedures. Copy `upgrade/RELNEXT.ORB` to `/exchange/UPGRADE.ORB` and `failed-trial/RELNEXT.ORB` to `/exchange/FAIL.ORB` on the selected spare installation after shutdown. Enroll the shared fingerprint from `TRIALKEY.TXT` in each boot that stages a trial.
+This prepares a bounded signed kernel and selected runtime-file upgrade, using the current ORB format (12 files, 4 MiB maximum including headers and signature). Bundles above 2 MiB require an installer or recovery image that supports the 4 MiB limit. Additional boot applications must follow their signed package/update procedures. Copy `upgrade/RELNEXT.ORB` to `/exchange/UPGRADE.ORB` and `failed-trial/RELNEXT.ORB` to `/exchange/FAIL.ORB` on the selected spare installation after shutdown. Enroll the shared fingerprint from `TRIALKEY.TXT` in each boot that stages a trial.
 
 Capture five consecutive boots in **separate** files. Each must contain firmware `boardrev`, the kernel `Build commit` and USB boot source. At each monitor, initialize storage, data, IRQ and timer if needed. Run the following in order, using the kernel and data file hashes for that boot from the plan and fixture.
 

@@ -20,15 +20,6 @@ struct fat32_entry {
     unsigned offset, long_slots;
     bool directory, readonly;
 };
-/* Read-only opened file. Validate its complete chain once, then use a fixed
- * cluster index for bounded binary reads without repeated chain traversal. */
-struct fat32_file {
-    struct fat32_volume *volume;
-    struct fat32_entry entry;
-    uint32_t chain[4096];
-    unsigned clusters;
-    bool ready;
-};
 /* Read index of an open file: runs of adjacent clusters, checked once. Files
  * in more pieces than this are read through the chain instead. */
 enum { FAT32_PLAN_RUNS = 64 };
@@ -38,6 +29,18 @@ struct fat32_read_plan {
     struct {
         uint32_t sector, lba; /* first sector within the file, and on the disk */
     } run[FAT32_PLAN_RUNS];
+};
+/* Read-only opened file. Keep a full index for small, fragmented files and
+ * use a run index when a longer chain would exceed the fixed storage. */
+struct fat32_file {
+    struct fat32_volume *volume;
+    struct fat32_entry entry;
+    union {
+        uint32_t chain[4096];
+        struct fat32_read_plan plan;
+    };
+    unsigned clusters;
+    bool ready, use_plan;
 };
 struct fat32_extent {
     const struct fat32_volume *volume;

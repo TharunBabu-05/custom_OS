@@ -451,37 +451,20 @@ static enum fs_result index_chain(
     uint64_t needed = ((uint64_t)entry->size + v->spc * 512 - 1) / (v->spc * 512);
     if (needed > capacity || needed > v->clusters) { return FS_FILE_TOO_LARGE; }
     uint32_t cluster = entry->cluster;
+    struct fat_window window;
+    window.lba = 0;
     for (unsigned i = 0; i < needed; ++i) {
-        if (!valid_cluster(v, cluster)) { return FS_CORRUPT; }
-        for (unsigned j = 0; j < i; ++j) {
-            if (chain[j] == cluster) { return FS_CORRUPT; }
-        }
         chain[i] = cluster;
         uint32_t next;
-        enum fs_result r = next_cluster(v, cluster, &next);
+        enum fs_result r = window_next(v, &window, cluster, &next);
         if (r != FS_OK) { return r; }
-        if (i + 1 == needed) {
-            if (next < 0x0ffffff8) { return FS_CORRUPT; }
-        } else {
-            if (next >= 0x0ffffff8) { return FS_CORRUPT; }
-            cluster = next;
-        }
+        /* A loop cannot reach EOC at exactly the length from the directory. */
+        if ((i + 1 == needed) != (next >= 0x0ffffff8)) { return FS_CORRUPT; }
+        cluster = next;
     }
     *count = (unsigned)needed;
     return FS_OK;
 }
-enum fs_result fat32_open(struct fat32_volume *v, const char *path, struct fat32_file *file)
-{
-    if (!file || !path) { return FS_BAD_ARGUMENT; }
-    file->ready = false;
-    enum fs_result r = fat32_lookup(v, path, &file->entry);
-    if (r == FS_OK) { r = index_chain(v, &file->entry, file->chain, 4096, &file->clusters); }
-    if (r != FS_OK) { return r; }
-    file->volume = v;
-    file->ready = true;
-    return FS_OK;
-}
-
 enum fs_result fat32_contiguous_extent(struct fat32_volume *v, const char *path, struct fat32_extent *out)
 {
     if (!out || !v || !v->ready) { return FS_BAD_ARGUMENT; }
@@ -524,26 +507,21 @@ fat32_extent_read_window(const struct fat32_extent *extent, uint32_t offset, uns
 enum fs_result fat32_extent_read(const struct fat32_extent *extent, uint32_t offset, unsigned char *bytes)
 { return fat32_extent_read_window(extent, offset, bytes, 1); }
 enum { CHAIN_CLUSTERS = 32768 };
-enum fs_result fat32_plan_open(struct fat32_volume *v, const char *path, struct fat32_read_plan *plan)
+static enum fs_result plan_entry(struct fat32_volume *v, const struct fat32_entry *entry, struct fat32_read_plan *plan)
 {
-    if (!plan) { return FS_BAD_ARGUMENT; }
     plan->volume = NULL;
-    if (!v || !v->ready || !v->device.cached || v->device.check_media) { return FS_UNSUPPORTED; }
-    struct fat32_entry entry;
-    enum fs_result r = fat32_lookup(v, path, &entry);
-    if (r != FS_OK) { return r; }
-    if (entry.directory) { return FS_IS_DIR; }
-    uint32_t cluster_bytes = v->spc * 512, cluster = entry.cluster, expected = 0;
-    uint64_t needed = ((uint64_t)entry.size + cluster_bytes - 1) / cluster_bytes;
+    if (entry->directory) { return FS_IS_DIR; }
+    uint32_t cluster_bytes = v->spc * 512, cluster = entry->cluster, expected = 0;
+    uint64_t needed = ((uint64_t)entry->size + cluster_bytes - 1) / cluster_bytes;
     if (needed > CHAIN_CLUSTERS || needed > v->clusters) { return FS_FILE_TOO_LARGE; }
     struct fat_window window;
     window.lba = 0;
-    plan->bytes = entry.size;
+    plan->bytes = entry->size;
     plan->runs = 0;
     /* A chain that ends right after the clusters its size needs has no loop. */
     for (uint32_t i = 0; i < needed; ++i) {
         uint32_t next;
-        r = window_next(v, &window, cluster, &next);
+        enum fs_result r = window_next(v, &window, cluster, &next);
         if (r != FS_OK) { return r; }
         if ((i + 1 == needed) != (next >= 0x0ffffff8)) { return FS_CORRUPT; }
         if (cluster != expected) {
@@ -555,6 +533,35 @@ enum fs_result fat32_plan_open(struct fat32_volume *v, const char *path, struct 
         cluster = next;
     }
     plan->volume = v;
+    return FS_OK;
+}
+enum fs_result fat32_plan_open(struct fat32_volume *v, const char *path, struct fat32_read_plan *plan)
+{
+    if (!plan) { return FS_BAD_ARGUMENT; }
+    plan->volume = NULL;
+    if (!v || !v->ready || !v->device.cached || v->device.check_media) { return FS_UNSUPPORTED; }
+    struct fat32_entry entry;
+    enum fs_result r = fat32_lookup(v, path, &entry);
+    return r == FS_OK ? plan_entry(v, &entry, plan) : r;
+}
+enum fs_result fat32_open(struct fat32_volume *v, const char *path, struct fat32_file *file)
+{
+    if (!file || !path) { return FS_BAD_ARGUMENT; }
+    file->ready = false;
+    file->use_plan = false;
+    enum fs_result r = fat32_lookup(v, path, &file->entry);
+    if (r != FS_OK) { return r; }
+    r = index_chain(v, &file->entry, file->chain, sizeof(file->chain) / sizeof(file->chain[0]), &file->clusters);
+    if (r == FS_FILE_TOO_LARGE) {
+        r = plan_entry(v, &file->entry, &file->plan);
+        if (r == FS_OK) {
+            file->use_plan = true;
+            file->clusters = (file->entry.size - 1) / (v->spc * 512) + 1;
+        }
+    }
+    if (r != FS_OK) { return r; }
+    file->volume = v;
+    file->ready = true;
     return FS_OK;
 }
 /* Where a sector of the file is, and how many follow it on the disk. */
@@ -607,6 +614,7 @@ enum fs_result
 fat32_file_read(const struct fat32_file *f, uint32_t offset, void *buffer, size_t capacity, size_t *count)
 {
     if (!f || !f->ready || !f->volume || !f->volume->ready) { return FS_NOT_READY; }
+    if (f->use_plan) { return fat32_plan_read(&f->plan, offset, buffer, capacity, count, false); }
     if (!count || (!buffer && capacity)) { return FS_BAD_ARGUMENT; }
     *count = 0;
     if (offset >= f->entry.size || !capacity) { return FS_OK; }

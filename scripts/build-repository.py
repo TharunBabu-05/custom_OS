@@ -21,6 +21,7 @@ ARCH_MAP = {
 }
 ARCH_MACHINE = {1: 183, 2: 62, 3: 243}
 P256_SPKI = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d03010703420004")
+RELEASE_MAX_BYTES = 4 * 1024 * 1024  # PACKAGE_RELEASE_MAX_BYTES in include/package_format.h
 
 
 def parse_arch(name):
@@ -273,21 +274,27 @@ def build_release(entries, sequence, arch_name, key, executable):
     arch = parse_arch(arch_name)
     public_key = public_key_xy(key, executable)
     body = bytearray(struct.pack("<8sIBB2x", b"OUROSOS1", sequence, arch, len(entries)) + public_key)
+    row = struct.Struct("<24sI32s")
+    signature_bytes = 64
     seen = set()
     for spec in entries:
         rel_path, src = spec.split("=", 1)
         if not valid_release_path(rel_path) or rel_path.upper() in seen:
             raise ValueError(f"Invalid or duplicate release path {rel_path!r}")
         seen.add(rel_path.upper())
-        data = Path(src).read_bytes()
-        if not data or len(data) > 2 * 1024 * 1024:
+        remaining = RELEASE_MAX_BYTES - len(body) - row.size - signature_bytes
+        if remaining <= 0:
+            raise ValueError("Signed release exceeds 4 MiB limit")
+        with Path(src).open("rb") as member:
+            data = member.read(remaining + 1)
+        if len(data) > remaining:
+            raise ValueError("Signed release exceeds 4 MiB limit")
+        if not data:
             raise ValueError(f"Release member size out of bounds: {src}")
         if rel_path.upper() == "OUROS.IMG" and arch == 1 and (len(data) < 64 or data[56:60] != b"ARM\x64"):
             raise ValueError("OUROS.IMG must carry an AArch64 Image header")
-        encoded = rel_path.encode("ascii").ljust(24, b"\0")
-        body.extend(encoded + struct.pack("<I", len(data)) + hashlib.sha256(data).digest() + data)
-    if len(body) + 64 > 2 * 1024 * 1024:
-        raise ValueError("Signed release exceeds 2 MiB limit")
+        body.extend(row.pack(rel_path.encode("ascii"), len(data), hashlib.sha256(data).digest()))
+        body.extend(data)
     signature = compact_signature(openssl(executable, ["dgst", "-sha256", "-sign", str(key)], body))
     return bytes(body) + signature, hashlib.sha256(public_key).hexdigest()
 

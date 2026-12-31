@@ -611,8 +611,9 @@ build_release(const char *keypath, uint32_t seq, unsigned arch, const char *outp
             break;
         }
         struct uos_file_metadata info;
-        if (uos_vfs_control(UOS_VFS_STAT, src, (uintptr_t)&info, sizeof(info)) || !info.bytes ||
-            info.bytes > PACKAGE_RELEASE_MAX_BYTES - used - PACKAGE_RELEASE_ROW - PACKAGE_SIGNATURE_BYTES) {
+        size_t remaining = PACKAGE_RELEASE_MAX_BYTES - used - PACKAGE_SIGNATURE_BYTES;
+        if (remaining <= PACKAGE_RELEASE_ROW || uos_vfs_control(UOS_VFS_STAT, src, (uintptr_t)&info, sizeof(info)) ||
+            !info.bytes || info.bytes > remaining - PACKAGE_RELEASE_ROW) {
             ok = false;
             break;
         }

@@ -14,13 +14,13 @@
     },
     "Signed A/B updates and watchdog rollback": {
       "maturity": "works",
-      "source_sha256": "39e0974df4b7133281aac8681a24b0330d8fccfd864cb88f36578cfadf95200c",
+      "source_sha256": "24fea55721fd09e096ce51363e2f822e1388527fb06481bf6b12aaf36a7dfb19",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-preview-uart-2026-12-19.txt",
       "capture_commit": "f385bb78c4a8",
       "status": "stale",
-      "changed_files": 2,
+      "changed_files": 3,
       "capture_date": "2026-12-19"
     },
     "Automatic trial health gate": {
@@ -133,7 +133,7 @@
     },
     "Local filesystems and package management": {
       "maturity": "works",
-      "source_sha256": "39bc5e47ae7dad431b4d1952a3e43a82b465d666d76635c2b6e288507d5ad368",
+      "source_sha256": "27f633247f9993827040b92fc96038209f4d53ec15929a33f91a0c1816e3fd04",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-storage-migration-power-cut-2026-11-27.txt",
@@ -144,7 +144,7 @@
     },
     "OurFS v7": {
       "maturity": "partial",
-      "source_sha256": "d4d525b78106efdfb8a752bf7da72ff633fe67363fdab711dbfd55ae5855b8a0",
+      "source_sha256": "06f4623394d341fe548a715dff74f37025d63639a23220730f1ff1096088bff4",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -177,7 +177,7 @@
     },
     "Pi 5 Ethernet and Wi-Fi route selection": {
       "maturity": "partial",
-      "source_sha256": "066e6b58dbd2ccbb6352c1f984d2150e8961f1015d9e27a33e7e243d92574117",
+      "source_sha256": "3ed1314f7fca551bd9d2e7741ae292492cad8f2c0fdf1559a136308aa187ec99",
       "physical_captures": 2,
       "documentation_links": 3,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -210,7 +210,7 @@
     },
     "SSH, HTTP, chat and distributed networking": {
       "maturity": "partial",
-      "source_sha256": "03136f9487cd00fd890d36df5b4345817475ee5004f5dc2e27b34b752136d9b6",
+      "source_sha256": "152bde46dc20a98131d228f8369e7140405042b7356a83c055e183c41cb4f424",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",

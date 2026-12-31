@@ -62,6 +62,18 @@ with tempfile.TemporaryDirectory(dir='build/app-tests') as tmp:
     (d / 'config.txt').write_text('arm_64bit=1\n', encoding='ascii')
     rel, rpin = repo_mod['build_release'](['OUROS.IMG=' + str(d / 'ouros.img'), 'CONFIG.TXT=' + str(d / 'config.txt')], 2, 'aarch64', key2, openssl)
     assert rel[:8] == b'OUROSOS1' and struct.unpack_from('<IBB', rel, 8) == (2, 1, 2) and len(rpin) == 64
+    # A full-size release must fit its header, file row and signature too.
+    limit = 4 * 1024 * 1024
+    img.extend(bytes(limit - 80 - 60 - 64 - len(img)))
+    (d / 'ouros.img').write_bytes(img)
+    rel, _ = repo_mod['build_release'](['OUROS.IMG=' + str(d / 'ouros.img')], 3, 'aarch64', key2, openssl)
+    assert len(rel) == limit
+    try:
+        repo_mod['build_release'](['OUROS.IMG=' + str(d / 'ouros.img'),
+                                   'CONFIG.TXT=' + str(d / 'config.txt')], 4, 'aarch64', key2, openssl)
+        raise AssertionError('Expected aggregate release size rejection')
+    except ValueError as exc:
+        assert 'exceeds 4 MiB limit' in str(exc)
     (d / 'bad.img').write_bytes(b'\x00' * 128)
     try:
         repo_mod['build_release'](['OUROS.IMG=' + str(d / 'bad.img')], 3, 'aarch64', key2, openssl)

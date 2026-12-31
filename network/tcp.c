@@ -26,6 +26,7 @@ _Static_assert((unsigned)TX_BYTES >= (unsigned)UOS_TCP_MAX_BYTES && RX_BYTES / 4
  * No PTB can lower its already smaller segment size. */
 _Static_assert(40 + TCP_HEADER_MAX + UOS_TCP_MAX_BYTES <= IPV6_MIN_MTU, "IPv6 TCP segment MTU");
 enum tcp_phase { FREE, ARP, SYN, SYN_RCVD, OPEN, TIME_WAIT, FAILED };
+/* Assign indices when claiming slots so the large default buffers stay in BSS. */
 static struct connection {
     struct connection *tuple_next;
     unsigned tuple_bucket, slot_index;
@@ -60,7 +61,7 @@ static struct connection {
     bool passive, v6, reset;
     unsigned char tx[TX_BYTES], rx[RX_BYTES];
     unsigned char pending[RX_BYTES / 8];
-} base_slots[BASE_SLOTS] = {{.slot_index = 0}, {.slot_index = 1}, {.slot_index = 2}, {.slot_index = 3}};
+} base_slots[BASE_SLOTS];
 /* Slot indices are stable for a whole link lifetime, including RX worker batches. */
 static struct connection *sockets[MAX_SLOTS] = {&base_slots[0], &base_slots[1], &base_slots[2], &base_slots[3]};
 static struct connection *tuples[TUPLE_BUCKETS];
@@ -541,7 +542,6 @@ void tcp_link_down_on(enum net_link_id interface)
     if (!network_online()) {
         memset(tuples, 0, sizeof(tuples));
         memset(base_slots, 0, sizeof(base_slots));
-        for (unsigned i = 0; i < BASE_SLOTS; ++i) { base_slots[i].slot_index = i; }
         while (slot_count > BASE_SLOTS) {
             --slot_count;
             crypto_wipe(sockets[slot_count], sizeof(*sockets[slot_count]));
@@ -649,7 +649,10 @@ static struct connection *open_slot(enum net_link_id interface, uint64_t owner, 
 {
     struct connection *slot = NULL;
     for (unsigned i = 0; i < slot_count && !slot; ++i) {
-        if (sockets[i]->phase == FREE) { slot = sockets[i]; }
+        if (sockets[i]->phase == FREE) {
+            slot = sockets[i];
+            slot->slot_index = i;
+        }
     }
     if (owned(owner) >= slot_limit - 1 || generation == INT64_MAX) { return NULL; }
     if (!slot) { slot = grow_slot(); }
@@ -1475,7 +1478,10 @@ static void receive_syn(
             ++admitted;
             if (!sockets[i]->accepted) { ++pending; }
         }
-        if (!slot && sockets[i]->phase == FREE) { slot = sockets[i]; }
+        if (!slot && sockets[i]->phase == FREE) {
+            slot = sockets[i];
+            slot->slot_index = i;
+        }
     }
     struct syn_options options;
     bool reject = !l || (l->connections && admitted >= l->connections);

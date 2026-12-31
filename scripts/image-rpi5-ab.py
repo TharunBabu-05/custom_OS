@@ -396,6 +396,8 @@ def verify_fixture(bundle, sequence, kernel, config, pin, work, repository):
 
 def verify_acceptance(image):
     """Validate a factory acceptance image before it is copied to physical media."""
+    repository = runpy.run_path(str(REPOSITORY))
+    release_limit = repository["RELEASE_MAX_BYTES"]
     with image.open("rb") as source:
         a, data, exchange, b = image_partitions(source, BOOT_LAYOUT)
         end = source.tell() // SECTOR
@@ -413,7 +415,7 @@ def verify_acceptance(image):
                 raise ValueError("FAT root volume label mismatch")
         if slot_a.contents(b"AUTOBOOTTXT", 512) != AUTOBOOT or slot_b.find(b"AUTOBOOTTXT") or shared.find(b"OUROS   IMG"):
             raise ValueError("invalid boot selector or exchange layout")
-        kernel = slot_a.contents(b"OUROS   IMG", 2*1024*1024)
+        kernel = slot_a.contents(b"OUROS   IMG", release_limit)
         config = slot_a.contents(b"CONFIG  TXT", 65536)
         if len(kernel) < 64 or kernel[56:60] != b"ARM\x64" or kernel != slot_b.contents(b"OUROS   IMG", len(kernel)):
             raise ValueError("A/B kernel mismatch")
@@ -444,11 +446,10 @@ def verify_acceptance(image):
                 sentinel_block[:len(SENTINEL)] != SENTINEL):
             raise ValueError("missing or damaged OurFS v7 acceptance sentinel")
         pin = shared.contents(b"TRUST   TXT", 128).strip()
-        repository = runpy.run_path(str(REPOSITORY))
         with tempfile.TemporaryDirectory() as tmp:
             for sequence in (2, 3):
                 name = f"REL{sequence}    ORB".encode("ascii")
-                verify_fixture(shared.contents(name, 2*1024*1024), sequence, kernel, config, pin, Path(tmp), repository)
+                verify_fixture(shared.contents(name, release_limit), sequence, kernel, config, pin, Path(tmp), repository)
 
 
 class RejectRedirect(HTTPRedirectHandler):
