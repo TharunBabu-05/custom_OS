@@ -200,6 +200,15 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 36 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **604 (2026-12-31), partial.** UCC supports member and array designators
+  in local aggregate initializers, including reordered members, constant
+  index expressions, nested braced initializers, and continuation after a
+  designated index. QEMU ran the generated program and verified zero fill,
+  repeated designations and the selected union member. The native-tools
+  suite also passed its deterministic output and numeric-lexer rebuild
+  checks. Full C11, a 30-program test matrix and a whole-compiler bootstrap
+  remain open.
+
 - **569 (2026-12-31), partial.** OurFS v7 file mappings can take ownership
   of a clean page-cache frame. Alias references, private copy-on-write,
   EOF zeroing and shared dirty writeback still follow the VM's mapping

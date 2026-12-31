@@ -1396,6 +1396,8 @@ static bool declaration(struct compiler *c)
     return need(c, ';') && add_local(c, name) && local_store(c, c->local_count - 1, 0);
 }
 
+static bool zero_local(struct compiler *c, unsigned offset, unsigned bytes);
+
 static bool initialize(struct compiler *c, struct type type, unsigned offset, unsigned depth)
 {
     if (depth > MAX_DEPTH) { return fail(c, "initializer nesting is too deep"); }
@@ -1408,15 +1410,39 @@ static bool initialize(struct compiler *c, struct type type, unsigned offset, un
         }
         return frame_address(c, 1, offset) && memory_access(c, type, 1, 0, false);
     }
-    if (!need(c, '{')) { return false; }
+    if (!need(c, '{') || !zero_local(c, offset, type_size(c, type))) { return false; }
     const struct record *record = type.array ? NULL : &c->records[type.base - TYPE_STRUCT];
-    unsigned entries = type.array ? type.array : record->union_type ? 1 : record->count;
+    unsigned entries = type.array ? type.array : record->count;
     type.array = 0;
-    for (unsigned i = 0; !take(c, '}'); ++i) {
+    unsigned i = 0;
+    bool union_initialized = false;
+    while (!take(c, '}')) {
+        if (take(c, '.')) {
+            char name[NAME];
+            if (!record) { return fail(c, "member designator needs a record"); }
+            if (!name_token(c, name)) { return false; }
+            i = 0;
+            while (i < record->count && strcmp(record->member[i].name, name)) { ++i; }
+            if (i == record->count) { return fail(c, "unknown initializer member"); }
+            if (!need(c, '=')) { return false; }
+        } else if (take(c, '[')) {
+            uint32_t index;
+            if (record) { return fail(c, "index designator needs an array"); }
+            if (!constant(c, 1, 0, &index) || !need(c, ']') || !need(c, '=')) { return false; }
+            if (index >= entries) { return fail(c, "initializer index out of range"); }
+            i = (unsigned)index;
+        }
         if (i >= entries) { return fail(c, "too many initializers"); }
+        if (record && record->union_type && union_initialized && !zero_local(c, offset, record->size)) { return false; }
         struct type member = record ? record->member[i].type : type;
         unsigned at = record ? record->member[i].offset : i * type_size(c, type);
         if (!initialize(c, member, offset + at, depth + 1)) { return false; }
+        if (record && record->union_type) {
+            union_initialized = true;
+            i = entries;
+        } else {
+            ++i;
+        }
         if (c->token.kind != '}' && !need(c, ',')) { return false; }
     }
     return true;
@@ -1446,9 +1472,7 @@ static bool typed_declaration(struct compiler *c)
         return literal(c, 0, true, 0) && need(c, ';') && frame_address(c, 1, offset) &&
             memory_access(c, type, 1, 0, false);
     }
-    if (take(c, '=') && (!zero_local(c, offset, type_size(c, type)) || !initialize(c, type, offset, 0))) {
-        return false;
-    }
+    if (take(c, '=') && !initialize(c, type, offset, 0)) { return false; }
     return need(c, ';');
 }
 

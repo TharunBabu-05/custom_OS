@@ -129,11 +129,20 @@ int main(void) {
     enum Size size = NEXT;
     char *label = KEEP(ignored);
     int values[PLUS(WIDTH, 1)] = { PLUS(2, 3), 9 };
+    int indexed[6] = { [BASE + 1] = 7, 8, [1] = 2, [BASE + 1] = 9 };
+    struct Shape selected = { .tail = 17, 65, .corner = {
+        [1] = { .y = 11, .x = 13 }, [0] = { .x = 3, .y = 5 }, [0] = { .x = 2 }
+    } };
+    union Storage chosen = { .low = 24 };
     switch (size) {
     case WIDTH + 1:
         if (shape.corner[0].x == 8 && shape.corner[0].y == 4 && shape.corner[1].x == 3 &&
             shape.corner[1].y == 0 && shape.tail == 19 && shape.code == ZERO() &&
             values[0] == 5 && values[3] == 0 && *label == 'x' && frame(TEST_SEED) == 41 &&
+            indexed[0] == 0 && indexed[1] == 2 && indexed[2] == 0 && indexed[3] == 9 &&
+            indexed[4] == 8 && indexed[5] == 0 && selected.tail == 17 && selected.code == 65 &&
+            selected.corner[0].x == 2 && selected.corner[0].y == 0 &&
+            selected.corner[1].x == 13 && selected.corner[1].y == 11 && chosen.low == 24 &&
             arguments(1, 2, 3, 4, 5, 6, 7, 8)) {
             puts("typed-compiler-ok");
             return 0;
