@@ -123,7 +123,51 @@ static bool start(int64_t set, struct job *job)
         return false;
     }
     printf("init: started %s pid=%lld\n", job->name, (long long)job->pid);
-    return watch(set, UOS_ESET_ADD, (uint64_t)(job - jobs), job->pid);
+    if (watch(set, UOS_ESET_ADD, (uint64_t)(job - jobs), job->pid)) { return true; }
+    (void)uos_signal_send((uint64_t)job->pid, UOS_SIGTERM);
+    (void)uos_wait((uint64_t)job->pid);
+    job->pid = 0;
+    return false;
+}
+
+static bool configured(uint64_t pid)
+{
+    for (unsigned i = 0; i < job_count; ++i) {
+        if ((uint64_t)jobs[i].pid == pid) { return true; }
+    }
+    return false;
+}
+
+/* PID 1 can acquire children that were never in the configuration. The
+ * paged inventory keeps this scan bounded even with enlarged proclimits. */
+static bool reap_adopted(bool stop, unsigned *remaining)
+{
+    static struct uos_process_page page;
+    uint64_t cursor = 0;
+    *remaining = 0;
+    do {
+        if (uos_processes_page(&page, cursor) || page.count > UOS_PROCESS_PAGE_MAX) { return false; }
+        for (unsigned i = 0; i < page.count; ++i) {
+            const struct uos_process_entry *entry = &page.entries[i].process;
+            if (!(entry->flags & UOS_PROCESS_CHILD) || (entry->flags & UOS_PROCESS_THREAD) ||
+                entry->parent_pid != page.caller_pid || configured(entry->pid)) {
+                continue;
+            }
+            struct uos_child_info info;
+            if (uos_child_poll(entry->pid, &info)) { return false; }
+            if (!info.finished && !stop) {
+                ++*remaining;
+                continue;
+            }
+            if (!info.finished && uos_signal_send(entry->pid, UOS_SIGTERM)) { return false; }
+            int64_t code = uos_wait(entry->pid);
+            if (code < 0) { return false; }
+            printf("init: adopted child pid=%llu reaped code=%lld\n", (unsigned long long)entry->pid, (long long)code);
+            if (stop) { ++*remaining; } /* Rescan for descendants adopted during shutdown. */
+        }
+        cursor = page.next_cursor;
+    } while (cursor);
+    return true;
 }
 
 int app_main(void)
@@ -135,11 +179,20 @@ int app_main(void)
     }
     int64_t set = event_set(UOS_ESET_CREATE, 0, 0, 0, 0);
     if (set <= 0) { return 3; }
+    bool system_init = uos_getpid() == 1;
+    if (system_init) { uos_puts("init: running as PID 1\n"); }
     for (unsigned i = 0; i < job_count; ++i) { (void)start(set, &jobs[i]); }
     int64_t deadline = shutdown_ms ? uos_time_us() + (int64_t)shutdown_ms * 1000 : 0;
     unsigned running = 0;
     for (unsigned i = 0; i < job_count; ++i) { running += jobs[i].pid != 0; }
-    while ((running || deadline) && (!deadline || uos_time_us() < deadline)) {
+    unsigned adopted = 0;
+    while (!deadline || uos_time_us() < deadline) {
+        if (system_init && !reap_adopted(false, &adopted)) { return 4; }
+        if (!running && !adopted && !deadline) { break; }
+        if (!running) {
+            (void)uos_sleep_ms(50);
+            continue;
+        }
         struct uos_event_ready ready[INIT_JOBS];
         int64_t n = event_set(UOS_ESET_WAIT, (uint64_t)set, (uintptr_t)ready, INIT_JOBS, 200);
         for (int64_t i = 0; i < n; ++i) {
@@ -163,7 +216,13 @@ int app_main(void)
         if (!jobs[i].pid) { continue; }
         (void)uos_signal_send((uint64_t)jobs[i].pid, UOS_SIGTERM);
         printf("init: %s stopped with SIGTERM code=%lld\n", jobs[i].name, (long long)uos_wait((uint64_t)jobs[i].pid));
+        jobs[i].pid = 0;
         ++stopped;
+    }
+    if (system_init) {
+        do {
+            if (!reap_adopted(true, &adopted)) { return 4; }
+        } while (adopted);
     }
     (void)event_set(UOS_ESET_CLOSE, (uint64_t)set, 0, 0, 0);
     printf("init: clean shutdown, %u still running were stopped\n", stopped);

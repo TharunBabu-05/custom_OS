@@ -101,6 +101,25 @@ void proc_record_event(const struct process *p, unsigned kind, unsigned flags)
     proc_inventory_dirty = true;
 }
 
+static void adopt_children(const struct process *parent)
+{
+    struct process *init = proc_task_at(0);
+    if (!proc_live(init) || init->owner != PROCESS_INIT_OWNER || parent == init || proc_pid_namespace(parent)) {
+        return;
+    }
+    for (struct process *child = proc_tasks; child; child = child->next) {
+        /* Threads and pipeline stages still depend on the original parent's
+         * address space/channel. PID namespaces retain their own lifetime. */
+        if (!proc_is_child(parent->slot, child) || child->thread_stack || child->pipe_stage ||
+            proc_pid_namespace(child)) {
+            continue;
+        }
+        child->parent = init->slot;
+        if (!proc_live(child)) { proc_signal_child(child); }
+    }
+    proc_inventory_dirty = true;
+}
+
 void proc_stop_process(struct process *p, enum status status, int code, unsigned signal)
 {
     deadline_remove(&p->wake);
@@ -111,6 +130,7 @@ void proc_stop_process(struct process *p, enum status status, int code, unsigned
     keyring_drop(p->owner);
     user_timers_close_owner(p->owner);
     proc_record_event(p, UOS_PROCESS_EVENT_STOP, 0);
+    adopt_children(p);
     proc_signal_child(p);
     if (p->owner && proc_pid_namespace(p) == p->owner) {
         for (struct process *child = proc_tasks; child; child = child->next) {
@@ -717,7 +737,7 @@ void process_info(void)
 
 int proc_run(
     const char *const *paths, unsigned count, unsigned repeat, const struct app_args *args, bool terminal,
-    unsigned seconds, bool multicore)
+    unsigned seconds, bool multicore, bool system_init)
 {
     uint64_t requested = (uint64_t)count + repeat - 1;
     if (!paths || !count || !repeat || requested >= SERVICE_SLOT_BASE ||
@@ -782,7 +802,9 @@ int proc_run(
             break;
         }
         proc_total = i + 1;
-        if (proc_load(p, path, filesystem_cwd(), args, NULL)) {
+        int64_t result = system_init ? proc_load_init(p, path, filesystem_cwd(), args)
+                                     : proc_load(p, path, filesystem_cwd(), args, NULL);
+        if (result) {
             loaded = false;
             break;
         }
@@ -947,7 +969,7 @@ int proc_run(
 }
 
 int process_run(const char *const *paths, unsigned count)
-{ return proc_run(paths, count, 1, NULL, false, PROCESS_BATCH_SECONDS, false); }
+{ return proc_run(paths, count, 1, NULL, false, PROCESS_BATCH_SECONDS, false, false); }
 
 int process_run_multi(const char *const *paths, unsigned count, unsigned seconds)
 { return process_run_repeated(paths, count, 1, seconds, true); }
@@ -955,14 +977,14 @@ int process_run_multi(const char *const *paths, unsigned count, unsigned seconds
 int process_run_repeated(const char *const *paths, unsigned count, unsigned repeat, unsigned seconds, bool multicore)
 {
     if (multicore && (!seconds || seconds > PROCESS_MULTI_MAX_SECONDS || ((uint64_t)count + repeat <= 2))) { return 2; }
-    return proc_run(paths, count, repeat, NULL, false, seconds, multicore);
+    return proc_run(paths, count, repeat, NULL, false, seconds, multicore, false);
 }
 
 static int exec_args(const struct app_args *args, bool terminal, unsigned seconds)
 {
     if (!app_args_valid(args)) { return 2; }
     const char *paths[] = {args->bytes};
-    return proc_run(paths, 1, 1, args, terminal, seconds, false);
+    return proc_run(paths, 1, 1, args, terminal, seconds, false, false);
 }
 
 int process_exec(const struct app_args *args) { return exec_args(args, false, 2); }
@@ -972,12 +994,19 @@ int process_exec_timed(const struct app_args *args, unsigned seconds) { return e
 int process_terminal(const struct app_args *args, unsigned seconds)
 { return seconds && seconds <= 3600 ? exec_args(args, true, seconds) : 2; }
 
+int process_boot_init(const struct app_args *args)
+{
+    if (!app_args_valid(args)) { return 2; }
+    const char *paths[] = {args->bytes};
+    return proc_run(paths, 1, 1, args, true, 3600, false, true);
+}
+
 int proc_shell(bool multicore)
 {
     struct app_args args;
     if (!app_args_parse("/boot/SHELL.ELF", &args)) { return 2; }
     const char *paths[] = {args.bytes};
-    return proc_run(paths, 1, 1, &args, true, 0, multicore);
+    return proc_run(paths, 1, 1, &args, true, 0, multicore, false);
 }
 
 int process_shell(void) { return proc_shell(false); }
@@ -989,7 +1018,7 @@ int process_shell_vts(void)
     const char *paths[VT_COUNT] = {"/boot/SHELL.ELF", "/boot/SHELL.ELF", "/boot/SHELL.ELF", "/boot/SHELL.ELF"};
     if (!framebuffer_console_vts_start()) { return 2; }
     console_write("Virtual consoles: Alt+F1..F4 on USB keyboard, Ctrl+^ then 1..4 over serial.\n");
-    int result = proc_run(paths, VT_COUNT, 1, NULL, true, 0, false);
+    int result = proc_run(paths, VT_COUNT, 1, NULL, true, 0, false, false);
     framebuffer_console_vts_stop();
     return result;
 }
@@ -1004,7 +1033,7 @@ int process_shell_desktop_as(const struct uos_credentials *credentials)
     desktop_clip_clear();
     desktop_credentials = credentials;
     proc_desktop_session = true;
-    int result = proc_run(paths, VT_COUNT, 1, &args, true, 0, false);
+    int result = proc_run(paths, VT_COUNT, 1, &args, true, 0, false, false);
     proc_desktop_session = false;
     desktop_credentials = NULL;
     return result;

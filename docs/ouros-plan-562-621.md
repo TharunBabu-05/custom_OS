@@ -200,6 +200,18 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 36 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **572 (2026-12-31), partial.** `ouros.root=v7` selects a checked OurFS v7
+  root with explicit mountpoints. `/etc`, `/home`, `/sys` and `/var` are
+  persistent. `/tmp` supports volatile files up to 1 MiB using kernel heap
+  pages. The boot-selected INIT runs as PID 1 and adopts and collects
+  orphaned processes from its namespace. QEMU verified persistence across
+  a reboot, byte-identical `/tmp` streaming and its cleanup at reboot,
+  fallback after superblock corruption, and real PID 1 adoption with the
+  orphan's exit status. The legacy overlay and corrupt-marker checks,
+  container PID namespaces, sanitized RAMFS tests, and Pi 5 header build
+  passed. Sharing `/tmp` backing with the file page cache, the full
+  userland matrix under the new root, and a physical Pi capture remain open.
+
 - **571 (2026-12-31), partial.** RAMFS caches positive and negative path
   lookups for the complete caller identity, including supplementary groups.
   OurFS v7 caches metadata and negative lookups for a matching volume

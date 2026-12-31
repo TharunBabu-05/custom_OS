@@ -155,6 +155,17 @@ built-in README continue to use their existing backends. An invalid or
 incomplete root marker leaves RAMFS active and the persistent tree accessible
 through a successful `/data` mount. Rescue startup uses RAMFS.
 
+Boot with `ouros.root=v7` to mount the checked, ownership-enabled OurFS v7
+root tree directly at `/`. `/etc`, `/home`, `/sys` and `/var` live on disk.
+The namespace grafts `/boot`, `/data`, `/dev`, `/proc`, `/tmp` and `/mnt`
+onto that root. `/tmp` uses volatile RAMFS storage with page-backed buffers
+for files up to 1 MiB. `/data/root` exposes the same persistent root tree
+for maintenance. A failed volume or root check selects the RAM root and
+prints the reason on the serial console. With `ouros.startup=init`, the
+boot-selected `INIT.ELF` runs as PID 1. It adopts and reaps orphaned
+processes from its PID namespace and returns control to the monitor at
+shutdown.
+
 `/proc/storage` reports I/O sectors, syncs, boot-average rates and the
 device write-cache depth for each storage mount. It also reports the
 deferred-file queue on `/data` and shared cache and discard counters.

@@ -366,11 +366,11 @@ static bool proc_load_at(
     return true;
 }
 
-int64_t proc_load(
+static int64_t load_owned(
     struct process *p, const char *path, const char *cwd, const struct app_args *args,
-    const struct app_environment *env)
+    const struct app_environment *env, uint64_t owner)
 {
-    if (!proc_load_at(p, path, cwd, args, env, 0)) { return UOS_ERROR; }
+    if (!proc_load_at(p, path, cwd, args, env, owner)) { return UOS_ERROR; }
     if (!proc_charge_image(p, p->map_count, &p->tables)) {
         p->status = UNUSED;
         console_write("App load refused: process page budget exhausted.\n");
@@ -378,6 +378,14 @@ int64_t proc_load(
     }
     return 0;
 }
+
+int64_t proc_load(
+    struct process *p, const char *path, const char *cwd, const struct app_args *args,
+    const struct app_environment *env)
+{ return load_owned(p, path, cwd, args, env, 0); }
+
+int64_t proc_load_init(struct process *p, const char *path, const char *cwd, const struct app_args *args)
+{ return load_owned(p, path, cwd, args, NULL, PROCESS_INIT_OWNER); }
 
 int64_t proc_replace_image(
     struct process *p, uint64_t address, uint64_t path_address, uint64_t env_address, struct exception_frame *f)

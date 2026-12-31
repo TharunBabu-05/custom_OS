@@ -25,7 +25,7 @@
     },
     "Automatic trial health gate": {
       "maturity": "works",
-      "source_sha256": "c93d4e55a4a28313fdac148645c9e4e3ab2aab2b2bfbdf8f16106d6acbca10c7",
+      "source_sha256": "6f3d35457f246b59c9b83a30cadd3cf49bf442ffdeba381612597edca80bf6e1",
       "physical_captures": 1,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-automatic-trial-health-2026-12-12.txt",
@@ -56,7 +56,7 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "a8972d032e5def4df0a8023654c5756785c00b2857c6836c6d8ed07bd35a3861",
+      "source_sha256": "dea33e053b7ed026b068dded37b3db70557881c3c7f07729e3241d510b9cf4c4",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -67,7 +67,7 @@
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "949dda8e32be746c4c84c7e43fd68d1c2d9ab3a542a68d012b8332d15c6c8f1c",
+      "source_sha256": "07df171651fef82a2f5df7022bf2dd2aea4878e5525e140527e2d00c6cb91452",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "32b2fcd52802dcf6f6d7ea0502d9e5c75d9856452f21edef47d05371640ec589",
+      "source_sha256": "461d9b00f11acdceb3212d08ca3d09e150582d86aedcb3aeeb9873d21cab836b",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,7 +89,7 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "348817d04e6fc8157bf89e73aa1ad0ce46dcab71446dab1a5e9a97c5dac1cef9",
+      "source_sha256": "7074f90d82ef76933108dab404f83dc451ae068b479262b61baac3ffe3028074",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -122,7 +122,7 @@
     },
     "ELF runtime and native tools": {
       "maturity": "partial",
-      "source_sha256": "baa6c8f2b8810126c95f371dcf456618f3c0e042793e650d0cd26e18b37cf92d",
+      "source_sha256": "0fe6ad7b78a7bc9f09455caa8ab2ab2c773ef8f4bd8a2f281209f450e293f68b",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

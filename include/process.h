@@ -16,6 +16,7 @@ int process_run_repeated(const char *const *paths, unsigned count, unsigned repe
 int process_exec(const struct app_args *args);
 int process_exec_timed(const struct app_args *args, unsigned seconds);
 int process_terminal(const struct app_args *args, unsigned seconds);
+int process_boot_init(const struct app_args *args);
 int process_shell_vts(void);
 int process_shell_desktop(void);
 struct uos_credentials;

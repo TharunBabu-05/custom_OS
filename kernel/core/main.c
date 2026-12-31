@@ -616,7 +616,7 @@ static void startup_init(void)
     }
     bool started_workers = startup_smp();
     console_write("Starting user-space init from /boot/INIT.ELF\n");
-    int code = process_terminal(&args, 3600);
+    int code = process_boot_init(&args);
     startup_smp_finish(started_workers);
     console_write(
         code ? "Init failed; serial monitor available.\n" : "Init shut down cleanly; serial monitor available.\n");

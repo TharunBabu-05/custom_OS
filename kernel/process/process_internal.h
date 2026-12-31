@@ -2,6 +2,10 @@
 #ifndef OUROS_PROCESS_INTERNAL_H
 #define OUROS_PROCESS_INTERNAL_H
 
+/* Ordinary process owners start at sequence 1, which is public PID 2.
+ * The boot-selected init uses the reserved sequence-zero owner (PID 1). */
+#define PROCESS_INIT_OWNER (1ULL << 63)
+
 #include "fb_desktop.h"
 /* The boot CPU owns process and driver state. Optional SMP batches run
  * lower-EL slices on workers and broker their exceptions on the boot CPU. */
@@ -885,6 +889,7 @@ bool proc_retain_mapping(const struct user_mapping *map);
 int64_t proc_load(
     struct process *p, const char *path, const char *cwd, const struct app_args *args,
     const struct app_environment *env);
+int64_t proc_load_init(struct process *p, const char *path, const char *cwd, const struct app_args *args);
 struct uos_process_event proc_describe_event(const struct process *p, unsigned event);
 void proc_record_event(const struct process *p, unsigned kind, unsigned flags);
 bool proc_load_elf_page(
@@ -1316,7 +1321,7 @@ void proc_run_remote(unsigned worker_mask, unsigned workers, uint64_t flags);
 
 int proc_run(
     const char *const *paths, unsigned count, unsigned repeat, const struct app_args *args, bool terminal,
-    unsigned seconds, bool multicore);
+    unsigned seconds, bool multicore, bool system_init);
 
 int proc_shell(bool multicore);
 
