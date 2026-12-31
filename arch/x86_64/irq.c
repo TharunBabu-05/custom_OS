@@ -9,7 +9,7 @@ void x86_print_hex64(uint64_t value)
     x86_console_print(buf);
 }
 
-_Noreturn void x86_fault_detail(const char *tag, const struct x86_frame *frame, uint64_t cr2)
+_Noreturn void x86_fault_detail(const char *tag, const struct exception_frame *frame, uint64_t cr2)
 {
     x86_console_print(tag);
     if (frame) {
@@ -30,7 +30,7 @@ _Noreturn void x86_fault_detail(const char *tag, const struct x86_frame *frame, 
     x86_fault();
 }
 
-static void handle_user_fault(struct x86_frame *frame, uint64_t vector, uint64_t cr2)
+static void handle_user_fault(struct exception_frame *frame, uint64_t vector, uint64_t cr2)
 {
     struct cpu_local *cpu = x86_this_cpu();
     struct process *p = cpu->active;
@@ -63,12 +63,17 @@ static void handle_user_fault(struct x86_frame *frame, uint64_t vector, uint64_t
              .flags = vector == 14 ? UOS_FAULT_FAR_VALID : 0},
         .stack_pointer = frame->rsp,
         .status = frame->rflags};
-    memcpy(p->core.registers, frame, 15 * sizeof(uint64_t));
+    /* Preserve the published core dump register order across the internal
+     * trap frame migration. */
+    const uint64_t registers[] = {frame->r15, frame->r14, frame->r13, frame->r12, frame->r11,
+                                  frame->r10, frame->r9,  frame->r8,  frame->rbp, frame->rdi,
+                                  frame->rsi, frame->rdx, frame->rcx, frame->rbx, frame->rax};
+    memcpy(p->core.registers, registers, sizeof(registers));
     memcpy(p->core.image_sha256, p->mm->image_sha256, sizeof(p->core.image_sha256));
     x86_terminate_current(frame, EXIT_FAULT, true);
 }
 
-static void handle_timer_irq(struct x86_frame *frame)
+static void handle_timer_irq(struct exception_frame *frame)
 {
     x86_lapic[0xb0 / 4] = 0;
     struct cpu_local *cpu = x86_this_cpu();
@@ -151,7 +156,7 @@ static void handle_timer_irq(struct x86_frame *frame)
     x86_unlock(sg);
 }
 
-static void handle_resched_irq(struct x86_frame *frame)
+static void handle_resched_irq(struct exception_frame *frame)
 {
     x86_lapic[0xb0 / 4] = 0;
     struct cpu_local *cpu = x86_this_cpu();
@@ -175,7 +180,7 @@ static void handle_resched_irq(struct x86_frame *frame)
     }
 }
 
-void x86_interrupt(struct x86_frame *frame)
+void x86_interrupt(struct exception_frame *frame)
 {
     uint64_t vector = frame->vector;
     if (vector == X86_TIMER_VECTOR) {
@@ -202,9 +207,8 @@ void x86_interrupt(struct x86_frame *frame)
         handle_resched_irq(frame);
         return;
     }
-    uint64_t cr2 = 0;
-    if (vector == 14) { __asm__ volatile("mov %%cr2,%0" : "=r"(cr2)); }
-    if ((frame->cs & 3) == 3) {
+    uint64_t cr2 = vector == X86_PAGE_FAULT ? arch_frame_fault_address(frame) : 0;
+    if (arch_frame_to_user(frame)) {
         handle_user_fault(frame, vector, cr2);
         return;
     }

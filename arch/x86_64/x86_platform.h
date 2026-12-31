@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "arch.h"
 
 enum {
     X86_PAGE = 4096,
@@ -15,13 +16,11 @@ enum {
     X86_CPU_STATS_MAX = 4
 };
 
-struct x86_frame {
-    uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
-    uint64_t rbp, rdi, rsi, rdx, rcx, rbx, rax;
-    uint64_t vector, error;
-    uint64_t rip, cs, rflags, rsp, ss;
-};
-_Static_assert(sizeof(struct x86_frame) == 22 * 8, "x86_frame layout matches assembly");
+_Static_assert(sizeof(struct exception_frame) == 24 * 8, "shared x86 frame size matches assembly");
+_Static_assert(offsetof(struct exception_frame, rdi) == 0, "shared syscall arguments start at frame base");
+_Static_assert(offsetof(struct exception_frame, cr2) == 15 * 8, "shared fault address offset");
+_Static_assert(offsetof(struct exception_frame, vector) == 17 * 8, "shared vector offset");
+_Static_assert(offsetof(struct exception_frame, rip) == 19 * 8, "shared iret offset");
 
 struct process;
 
@@ -111,7 +110,7 @@ extern void (*const x86_exc_stubs[32])(void);
 extern void x86_timer_entry(void), x86_uart_entry(void), x86_worker_ipi(void);
 extern void x86_tlb_ipi(void), x86_resched_ipi(void), x86_spurious_entry(void);
 extern void x86_syscall_entry(void);
-extern _Noreturn void x86_switch_to_frame(const struct x86_frame *frame);
+extern _Noreturn void x86_switch_to_frame(const struct exception_frame *frame);
 extern _Noreturn void x86_enter_idle(uint64_t sched_rsp);
 
 void x86_wrmsr(uint32_t index, uint64_t value);

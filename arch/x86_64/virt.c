@@ -339,7 +339,7 @@ int64_t x86_close_file_handle(struct process *p, struct data_handle *file, bool 
 }
 
 /* Kernel paths are used only to open standard streams before publishing a pipeline. */
-int64_t x86_data_io_path(struct process *p, const struct x86_frame *frame, const char *open_path)
+int64_t x86_data_io_path(struct process *p, const struct exception_frame *frame, const char *open_path)
 {
     uint64_t a = frame->rdi, b = frame->rsi, c = frame->rdx, d = frame->r10;
     bool v7 = x86_data_v7.inode_count != 0;
@@ -699,7 +699,7 @@ int64_t x86_data_io_path(struct process *p, const struct x86_frame *frame, const
 /* Every user file operation, including numbered-descriptor opens and writes,
  * passes here, so the shared permission table is applied once more after the
  * syscall-entry check. Reflinks and snapshots also write. */
-int64_t x86_data_io(struct process *p, const struct x86_frame *frame)
+int64_t x86_data_io(struct process *p, const struct exception_frame *frame)
 {
     const uint64_t args[6] = {frame->rdi, frame->rsi, frame->rdx, frame->r10, frame->r8, frame->r9};
     unsigned needed = syscall_policy_required(frame->rax, args, false);

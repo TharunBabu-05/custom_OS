@@ -101,7 +101,7 @@ struct data_handle {
 
 struct process {
     _Alignas(16) unsigned char fpu[512];
-    struct x86_frame frame;
+    struct exception_frame frame;
     struct addr_space *mm;
     struct app_args args;
     struct data_handle files[DATA_HANDLES];
@@ -170,8 +170,8 @@ enum fs_result x86_v7_mutation(
     uint64_t call, uint64_t op, const char *path, const char *target, uint64_t flags, const void *data, size_t bytes);
 int64_t x86_commit_process_file(const struct data_handle *file, const uint32_t *initial);
 int64_t x86_close_file_handle(struct process *p, struct data_handle *file, bool commit);
-int64_t x86_data_io_path(struct process *p, const struct x86_frame *frame, const char *open_path);
-int64_t x86_data_io(struct process *p, const struct x86_frame *frame);
+int64_t x86_data_io_path(struct process *p, const struct exception_frame *frame, const char *open_path);
+int64_t x86_data_io(struct process *p, const struct exception_frame *frame);
 void x86_uart_init(void);
 void x86_console_keyboard(bool present);
 bool x86_console_keyboard_present(void);
@@ -202,31 +202,31 @@ int64_t x86_vm_unmap_region(struct addr_space *mm, uint64_t base, uint64_t bytes
 int64_t x86_vm_resize_region(struct addr_space *mm, uint64_t base, uint64_t new_pages);
 int64_t x86_vm_protect_region(struct addr_space *mm, uint64_t base, uint64_t bytes, uint64_t prot);
 bool x86_load_user(
-    struct addr_space *mm, const struct app_args *args, struct app_args *args_out, struct x86_frame *frame);
+    struct addr_space *mm, const struct app_args *args, struct app_args *args_out, struct exception_frame *frame);
 void x86_wakeup_idle_cpu_locked(unsigned mask);
 struct process *x86_pick_next_locked(unsigned cpu_slot);
 struct process *x86_deadline_next_locked(unsigned cpu_slot, uint64_t now);
-bool x86_switch_to_next_in_trap(struct x86_frame *frame);
+bool x86_switch_to_next_in_trap(struct exception_frame *frame);
 void x86_park_current_locked(
-    struct process *p, struct x86_frame *frame, enum wait_kind wait, struct x86_lock_guard guard, bool *switched);
+    struct process *p, struct exception_frame *frame, enum wait_kind wait, struct x86_lock_guard guard, bool *switched);
 void x86_stop_all_timers(void);
-void x86_terminate_current(struct x86_frame *frame, unsigned status, bool faulted);
-int64_t x86_start_child(struct process *active, const struct x86_frame *frame, bool fork, bool new_namespace);
-int64_t x86_create_thread(struct process *active, const struct x86_frame *frame);
-int64_t x86_replace_process(struct process *active, struct x86_frame *frame);
+void x86_terminate_current(struct exception_frame *frame, unsigned status, bool faulted);
+int64_t x86_start_child(struct process *active, const struct exception_frame *frame, bool fork, bool new_namespace);
+int64_t x86_create_thread(struct process *active, const struct exception_frame *frame);
+int64_t x86_replace_process(struct process *active, struct exception_frame *frame);
 /* UOS_SYS_POLICY_GET and UOS_SYS_POLICY_RESTRICT (shared rules, syscall_policy.h). */
-int64_t x86_policy_call(struct process *p, const struct x86_frame *frame);
+int64_t x86_policy_call(struct process *p, const struct exception_frame *frame);
 int64_t x86_block_wait_locked(
-    struct process *active, struct x86_frame *frame, uint64_t target_pid, bool thread, bool *switched);
-void x86_yield_to_scheduler(struct process *active, struct x86_frame *frame, bool *switched);
+    struct process *active, struct exception_frame *frame, uint64_t target_pid, bool thread, bool *switched);
+void x86_yield_to_scheduler(struct process *active, struct exception_frame *frame, bool *switched);
 struct byte_pipe *x86_stage_pipe(const struct process *p, bool reading);
 void x86_wake_pipe_waiters_locked(uint64_t now);
 void x86_close_stage_endpoint_locked(struct process *p, bool reading);
-int64_t x86_start_pipeline(struct process *p, struct x86_frame *frame, bool *switched);
+int64_t x86_start_pipeline(struct process *p, struct exception_frame *frame, bool *switched);
 int64_t x86_standard_io(
-    struct process *p, struct x86_frame *frame, unsigned fd, uint64_t address, uint64_t bytes, bool *switched);
+    struct process *p, struct exception_frame *frame, unsigned fd, uint64_t address, uint64_t bytes, bool *switched);
 void x86_print_hex64(uint64_t value);
-_Noreturn void x86_fault_detail(const char *tag, const struct x86_frame *frame, uint64_t cr2);
+_Noreturn void x86_fault_detail(const char *tag, const struct exception_frame *frame, uint64_t cr2);
 void x86_interrupt_init(unsigned bsp_lapic, const struct acpi_pc *platform);
 extern struct x86_pipeline x86_pipeline;
 extern struct addr_space x86_mms[MM_SLOTS];

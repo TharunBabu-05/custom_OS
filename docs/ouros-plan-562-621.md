@@ -200,6 +200,15 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 36 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **614 (2026-12-31), partial.** x86-64 now saves the shared exception frame,
+  captures CR2 at trap entry and extracts syscall arguments through the
+  architecture interface. The page accessibility operation walks the actual
+  four-level page tables and checks user and write permissions at every level.
+  Existing core-dump register ordering is preserved. The x86 QEMU suite,
+  cross-architecture contract, architecture interface check, 20 four-CPU
+  boots and 61,206 syscall fuzz inputs passed. Moving the remaining bespoke
+  process and scheduler policy to the shared core remains open.
+
 - **573 (2026-12-31), partial.** Compressed v7 volumes now have per-file
   compression policy inherited from directories. `datacompress` reports
   and updates the policy. Host tests verified inheritance, raw and compressed

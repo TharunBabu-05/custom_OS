@@ -1,9 +1,9 @@
 /* x86-64 implementation of the inline architecture interface (arch.h), for
  * the shared core on x86-64 (kernel plan task 558, ADR 0007 stage 4). The
  * frame holds the general registers, vector and error code, the CPU's iret
- * frame, the fault address (CR2) and the return address a user entry gets:
- * x86-64 calls take it from the user stack, so the entry path pushes
- * ret_address before iret. System calls use
+ * frame, the fault address (CR2) and a return-address field for future
+ * shared-core thread entry. Existing x86-64 thread entry prepares the
+ * return address on the user stack. System calls use
  * the number in rax, arguments in rdi, rsi, rdx, r10, r8, r9 and the result
  * in rax. Only arch.h includes this header. */
 #ifndef OUROS_ARCH_X86_64_H
@@ -14,14 +14,14 @@ enum { X86_PAGE_FAULT = 14, X86_DEBUG = 1, X86_BREAKPOINT = 3, X86_DEVICE_NOT_AV
 enum { X86_PF_PRESENT = 1, X86_PF_WRITE = 2, X86_PF_USER = 4, X86_PF_FETCH = 16 };
 
 /* The shared-core frame: the entry stub saves the system call argument
- * registers first, in argument order, then the rest, then the CPU's iret
- * frame. */
+ * registers first, in argument order, then the rest and the saved fault
+ * address, followed by the CPU's iret frame. */
 struct exception_frame {
     uint64_t rdi, rsi, rdx, r10, r8, r9;
     uint64_t rax, rcx, rbx, rbp, r11, r12, r13, r14, r15;
+    uint64_t cr2, ret_address;
     uint64_t vector, error;
     uint64_t rip, cs, rflags, rsp, ss;
-    uint64_t cr2, ret_address;
 };
 
 struct task_context {
@@ -138,11 +138,28 @@ static inline void arch_user_registers_restore(uint64_t sp, uint64_t thread_poin
     (void)thread_pointer;
 }
 
+static inline uint64_t arch_address_space_current(void)
+{
+    uint64_t root;
+    __asm__ volatile("mov %%cr3,%0" : "=r"(root));
+    return root;
+}
+
 static inline bool arch_user_page_accessible(uint64_t page, bool write)
 {
-    (void)page;
-    (void)write;
-    return false; /* the x86-64 layer translates through the page tables */
+    if (page >= ARCH_USER_ADDRESS_LIMIT) { return false; }
+    const uint64_t address_mask = UINT64_C(0x000ffffffffff000);
+    const uint64_t required = 5u | (write ? 2u : 0u); /* present, user, writable */
+    uint64_t table = arch_address_space_current() & address_mask;
+    for (unsigned level = 4; level; --level) {
+        const uint64_t *entries = (const void *)(uintptr_t)table;
+        uint64_t descriptor = entries[(page >> (12 + 9 * (level - 1))) & 511u];
+        if ((descriptor & required) != required) { return false; }
+        if (level == 1) { return true; }
+        if (descriptor & (1u << 7)) { return false; } /* no huge EL0 leaves yet */
+        table = descriptor & address_mask;
+    }
+    return false;
 }
 static inline uint64_t arch_user_load64(uint64_t address) { return *(const volatile uint64_t *)(uintptr_t)address; }
 static inline void arch_user_store64(uint64_t address, uint64_t word)
@@ -152,7 +169,6 @@ static inline unsigned char arch_user_load8(uint64_t address)
 static inline void arch_user_store8(uint64_t address, unsigned char value)
 { *(volatile unsigned char *)(uintptr_t)address = value; }
 
-static inline uint64_t arch_address_space_current(void) { return 0; }
 static inline void arch_task_context_entry(struct task_context *context, uint64_t pc) { context->entry = pc; }
 
 static inline void arch_cpu_relax(void) {}

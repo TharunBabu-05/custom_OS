@@ -719,7 +719,7 @@ static bool randomize_libraries(struct elf_link *link, uint64_t limit)
     return true;
 }
 bool x86_load_user(
-    struct addr_space *mm, const struct app_args *args, struct app_args *args_out, struct x86_frame *frame)
+    struct addr_space *mm, const struct app_args *args, struct app_args *args_out, struct exception_frame *frame)
 {
     if (!mm || !app_args_valid(args)) { return false; }
     struct elf_link *link = x86_kheap_alloc(sizeof(*link));
@@ -762,7 +762,7 @@ bool x86_load_user(
     if (!x86_kheap_free(link)) { x86_fault(); }
     if (!ok) { return false; }
     *args_out = *args;
-    *frame = (struct x86_frame){
+    *frame = (struct exception_frame){
         .rip = entry, .cs = 0x23, .rflags = 0x202, .rsp = USER_BASE + (uint64_t)USER_SLOTS * PAGE, .ss = 0x1b};
     return true;
 }
@@ -825,7 +825,7 @@ struct process *x86_pick_next_locked(unsigned cpu_slot)
     return &x86_processes[slots[cpu_slot]];
 }
 
-bool x86_switch_to_next_in_trap(struct x86_frame *frame)
+bool x86_switch_to_next_in_trap(struct exception_frame *frame)
 {
     struct cpu_local *cpu = x86_this_cpu();
     struct x86_lock_guard sg = x86_lock(&x86_sched_lock);
@@ -848,7 +848,7 @@ bool x86_switch_to_next_in_trap(struct x86_frame *frame)
 }
 
 void x86_park_current_locked(
-    struct process *p, struct x86_frame *frame, enum wait_kind wait, struct x86_lock_guard guard, bool *switched)
+    struct process *p, struct exception_frame *frame, enum wait_kind wait, struct x86_lock_guard guard, bool *switched)
 {
     struct cpu_local *cpu = x86_this_cpu();
     p->state = PROC_BLOCKED;
@@ -993,7 +993,7 @@ static void reap_namespaces_locked(void)
     }
 }
 
-void x86_terminate_current(struct x86_frame *frame, unsigned status, bool faulted)
+void x86_terminate_current(struct exception_frame *frame, unsigned status, bool faulted)
 {
     struct cpu_local *cpu = x86_this_cpu();
     struct process *p = cpu->active;
@@ -1111,7 +1111,7 @@ _Noreturn void x86_cpu_idle(void)
             next->visited_mask |= 1u << cpu->slot;
             next->slice_left = x86_quantum(next);
             cpu->active = next;
-            struct x86_frame *slot = (struct x86_frame *)(cpu->kernel_rsp - sizeof(struct x86_frame));
+            struct exception_frame *slot = (struct exception_frame *)(cpu->kernel_rsp - sizeof(struct exception_frame));
             *slot = next->frame;
             __asm__ volatile("fxrstor64 %0" ::"m"(next->fpu) : "memory");
             x86_load_mm_cr3(next->mm);
@@ -1137,12 +1137,12 @@ static struct process *alloc_process_slot_locked(void)
     return NULL;
 }
 
-int64_t x86_start_child(struct process *active, const struct x86_frame *frame, bool fork, bool new_namespace)
+int64_t x86_start_child(struct process *active, const struct exception_frame *frame, bool fork, bool new_namespace)
 {
     if (active->pipe_stage) { return UOS_EBUSY; }
     struct addr_space *child_mm = x86_mm_alloc_new();
     if (!child_mm) { return UOS_ENOSPC; }
-    struct x86_frame child_frame = *frame;
+    struct exception_frame child_frame = *frame;
     struct app_args child_args = active->args;
     uint64_t deadline = 0;
 
@@ -1263,7 +1263,7 @@ int64_t x86_start_child(struct process *active, const struct x86_frame *frame, b
     return (int64_t)child_pid;
 }
 
-int64_t x86_create_thread(struct process *active, const struct x86_frame *frame)
+int64_t x86_create_thread(struct process *active, const struct exception_frame *frame)
 {
     if (active->pipe_stage) { return UOS_EBUSY; }
     uint64_t entry = frame->rdi, arg = frame->rsi, tls = frame->rdx, ret_stub = frame->r10;
@@ -1330,20 +1330,20 @@ int64_t x86_create_thread(struct process *active, const struct x86_frame *frame)
     t->quantum_ticks = x86_quantum(active);
     t->state = PROC_RUNNABLE;
     t->frame =
-        (struct x86_frame){.rdi = arg, .rip = entry, .cs = 0x23, .rflags = 0x202, .rsp = initial_rsp, .ss = 0x1b};
+        (struct exception_frame){.rdi = arg, .rip = entry, .cs = 0x23, .rflags = 0x202, .rsp = initial_rsp, .ss = 0x1b};
     uint64_t tid = t->parent_view_pid;
     x86_wakeup_idle_cpu_locked(t->affinity);
     x86_unlock(sg);
     return (int64_t)tid;
 }
 
-int64_t x86_replace_process(struct process *active, struct x86_frame *frame)
+int64_t x86_replace_process(struct process *active, struct exception_frame *frame)
 {
     struct app_args args;
     if (!x86_copy_from_user(active->mm, &args, frame->rdi, sizeof(args))) { return UOS_EFAULT; }
     struct addr_space *next_mm = x86_mm_alloc_new();
     if (!next_mm) { return UOS_ENOSPC; }
-    struct x86_frame next_frame = *frame;
+    struct exception_frame next_frame = *frame;
     struct app_args next_args;
     if (!x86_load_user(next_mm, &args, &next_args, &next_frame)) {
         x86_mm_release(next_mm);
@@ -1369,7 +1369,7 @@ int64_t x86_replace_process(struct process *active, struct x86_frame *frame)
     return 0;
 }
 
-int64_t x86_policy_call(struct process *p, const struct x86_frame *frame)
+int64_t x86_policy_call(struct process *p, const struct exception_frame *frame)
 {
     uint64_t a = frame->rdi, b = frame->rsi, c = frame->rdx;
     if (frame->rax == UOS_SYS_POLICY_GET) {
@@ -1422,8 +1422,8 @@ int64_t x86_policy_call(struct process *p, const struct x86_frame *frame)
     return 0;
 }
 
-int64_t
-x86_block_wait_locked(struct process *active, struct x86_frame *frame, uint64_t target_pid, bool thread, bool *switched)
+int64_t x86_block_wait_locked(
+    struct process *active, struct exception_frame *frame, uint64_t target_pid, bool thread, bool *switched)
 {
     struct cpu_local *cpu = x86_this_cpu();
     struct x86_lock_guard sg = x86_lock(&x86_sched_lock);
@@ -1460,7 +1460,7 @@ x86_block_wait_locked(struct process *active, struct x86_frame *frame, uint64_t 
     return 0;
 }
 
-void x86_yield_to_scheduler(struct process *active, struct x86_frame *frame, bool *switched)
+void x86_yield_to_scheduler(struct process *active, struct exception_frame *frame, bool *switched)
 {
     struct cpu_local *cpu = x86_this_cpu();
     struct x86_lock_guard sg = x86_lock(&x86_sched_lock);
@@ -1555,7 +1555,7 @@ static size_t stream_path_length(const char *path, size_t capacity)
     return len;
 }
 
-int64_t x86_start_pipeline(struct process *p, struct x86_frame *frame, bool *switched)
+int64_t x86_start_pipeline(struct process *p, struct exception_frame *frame, bool *switched)
 {
     bool chain = frame->rax == UOS_SYS_PIPE_CHAIN;
     uint64_t count = chain ? frame->rsi : 2;
@@ -1623,13 +1623,13 @@ int64_t x86_start_pipeline(struct process *p, struct x86_frame *frame, bool *swi
     }
     struct process *first = x86_pipeline.stages[0], *last = x86_pipeline.stages[count - 1];
     if (input_bytes) {
-        struct x86_frame open = {.rax = UOS_SYS_OPEN, .rsi = input_bytes, .rdx = UOS_READ};
+        struct exception_frame open = {.rax = UOS_SYS_OPEN, .rsi = input_bytes, .rdx = UOS_READ};
         error = x86_data_io_path(first, &open, io.input);
         if (error < 0) { goto failed; }
         first->stream_input = (unsigned)error;
     }
     if (output_bytes) {
-        struct x86_frame open = {
+        struct exception_frame open = {
             .rax = UOS_SYS_OPEN, .rsi = output_bytes, .rdx = UOS_WRITE | UOS_CREATE | (append ? UOS_APPEND : UOS_EXCL)};
         error = x86_data_io_path(last, &open, io.output);
         if (error < 0) { goto failed; }
@@ -1677,8 +1677,8 @@ failed:
 }
 
 static int64_t pipe_transfer(
-    struct process *p, struct x86_frame *frame, struct byte_pipe *ring, uint64_t address, size_t bytes, bool reading,
-    bool *switched)
+    struct process *p, struct exception_frame *frame, struct byte_pipe *ring, uint64_t address, size_t bytes,
+    bool reading, bool *switched)
 {
     unsigned char buffer[BYTE_PIPE_CAPACITY];
     if (bytes > sizeof(buffer)) { bytes = sizeof(buffer); }
@@ -1711,7 +1711,7 @@ static int64_t pipe_transfer(
 }
 
 int64_t x86_standard_io(
-    struct process *p, struct x86_frame *frame, unsigned fd, uint64_t address, uint64_t bytes, bool *switched)
+    struct process *p, struct exception_frame *frame, unsigned fd, uint64_t address, uint64_t bytes, bool *switched)
 {
     if (p->closed_streams & (1u << fd)) { return UOS_EBADF; }
     if (bytes > PAGE) { return UOS_EFAULT; }
@@ -1722,7 +1722,7 @@ int64_t x86_standard_io(
         if (ring) { return pipe_transfer(p, frame, ring, address, (size_t)bytes, reading, switched); }
         unsigned handle = reading ? p->stream_input : p->stream_output;
         if (handle) {
-            struct x86_frame file = {
+            struct exception_frame file = {
                 .rax = reading ? UOS_SYS_READ : UOS_SYS_WRITE_FILE, .rdi = handle, .rsi = address, .rdx = bytes};
             int64_t result = x86_data_io(p, &file);
             if (!reading && result < 0) { p->stream_error = (int)result; }

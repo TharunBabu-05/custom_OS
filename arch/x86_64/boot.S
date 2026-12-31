@@ -187,6 +187,28 @@ x86_ap_end:
     call x86_ap_main
     jmp .Lhalt
 
+.macro SAVE_FRAME
+    pushq $0               /* ret_address is already on the user stack */
+    push %rax
+    mov %cr2,%rax
+    xchg %rax,(%rsp)       /* capture CR2 without losing the interrupted RAX */
+    push %r15
+    push %r14
+    push %r13
+    push %r12
+    push %r11
+    push %rbp
+    push %rbx
+    push %rcx
+    push %rax
+    push %r9
+    push %r8
+    push %r10
+    push %rdx
+    push %rsi
+    push %rdi
+.endm
+
 .global x86_syscall_entry
 x86_syscall_entry:
     swapgs
@@ -200,21 +222,7 @@ x86_syscall_entry:
     pushq %rcx
     pushq $0
     pushq $0x80
-    push %rax
-    push %rbx
-    push %rcx
-    push %rdx
-    push %rsi
-    push %rdi
-    push %rbp
-    push %r8
-    push %r9
-    push %r10
-    push %r11
-    push %r12
-    push %r13
-    push %r14
-    push %r15
+    SAVE_FRAME
     cld
     mov %rsp,%rdi
     call x86_dispatch
@@ -222,22 +230,22 @@ x86_syscall_entry:
 .global x86_trap_return
 x86_trap_return:
     cli
-    pop %r15
-    pop %r14
-    pop %r13
-    pop %r12
-    pop %r11
-    pop %r10
-    pop %r9
-    pop %r8
-    pop %rbp
     pop %rdi
     pop %rsi
     pop %rdx
+    pop %r10
+    pop %r8
+    pop %r9
+    pop %rax
     pop %rcx
     pop %rbx
-    pop %rax
-    add $16,%rsp
+    pop %rbp
+    pop %r11
+    pop %r12
+    pop %r13
+    pop %r14
+    pop %r15
+    add $32,%rsp          /* cr2, ret_address, vector, error */
     testb $3,8(%rsp)
     jz 1f
     swapgs
@@ -262,21 +270,7 @@ x86_common_trap:
     jz 1f
     swapgs
 1:
-    push %rax
-    push %rbx
-    push %rcx
-    push %rdx
-    push %rsi
-    push %rdi
-    push %rbp
-    push %r8
-    push %r9
-    push %r10
-    push %r11
-    push %r12
-    push %r13
-    push %r14
-    push %r15
+    SAVE_FRAME
     cld
     mov %rsp,%rdi
     call x86_interrupt

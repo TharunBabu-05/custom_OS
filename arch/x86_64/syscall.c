@@ -1,7 +1,7 @@
 #include "runtime_internal.h"
 
 /* All socket operations, numbered or not, pass here. */
-static int64_t net_syscall(struct process *p, const struct x86_frame *frame)
+static int64_t net_syscall(struct process *p, const struct exception_frame *frame)
 {
     if (p->policy.denied & UOS_ALLOW_NETWORK) { return UOS_EACCES; }
     uint64_t number = frame->rax, a = frame->rdi, b = frame->rsi, c = frame->rdx, d = frame->r10;
@@ -160,7 +160,7 @@ static unsigned numbered_file_slot(const struct process *p, uint64_t fd)
     return 0;
 }
 
-static int64_t vm_map_file(struct process *p, const struct x86_frame *frame)
+static int64_t vm_map_file(struct process *p, const struct exception_frame *frame)
 {
     const uint64_t bytes = frame->rsi, offset = frame->r9, flags = frame->r10;
     if (!bytes || bytes > 16 * PAGE || offset % PAGE || offset > UINT32_MAX || frame->rdx != UOS_READ ||
@@ -206,7 +206,7 @@ static unsigned next_numbered_slot(const struct process *p)
     return 0;
 }
 
-static int64_t record_call(struct process *p, struct x86_frame *frame, unsigned handle, bool *switched)
+static int64_t record_call(struct process *p, struct exception_frame *frame, unsigned handle, bool *switched)
 {
     struct uos_file_lock request;
     if (!x86_copy_from_user(p->mm, &request, frame->rdx, sizeof(request))) { return UOS_EFAULT; }
@@ -233,10 +233,10 @@ static int64_t record_call(struct process *p, struct x86_frame *frame, unsigned 
     return result;
 }
 
-static int64_t numbered_tcp_call(struct process *p, const struct x86_frame *frame)
+static int64_t numbered_tcp_call(struct process *p, const struct exception_frame *frame)
 {
     uint64_t op = frame->rdi, fd = frame->rsi;
-    struct x86_frame call = {.rdi = fd, .rsi = frame->rdx, .rdx = frame->r10};
+    struct exception_frame call = {.rdi = fd, .rsi = frame->rdx, .rdx = frame->r10};
     if (op == UOS_NFD_TCP_OPEN || op == UOS_NFD_TCP_LISTEN || op == UOS_NFD_TCP_ACCEPT) {
         unsigned number = next_numbered_slot(p);
         if (!number) { return UOS_ENOSPC; }
@@ -301,7 +301,7 @@ static unsigned numbered_events(struct process *p, uint64_t fd)
     return ready;
 }
 
-static int64_t event_wait_call(struct process *p, struct x86_frame *frame, bool *switched)
+static int64_t event_wait_call(struct process *p, struct exception_frame *frame, bool *switched)
 {
     uint64_t ptr = frame->rdi, count = frame->rsi, wait_ms = frame->rdx, flags = frame->r10;
     bool poll = flags == UOS_EVENT_POLL;
@@ -381,7 +381,7 @@ static bool schedule_descendant(struct process *peer, struct process *root)
     return false;
 }
 
-static int64_t sched_control_call(struct process *p, struct x86_frame *frame, bool *need_resched)
+static int64_t sched_control_call(struct process *p, struct exception_frame *frame, bool *need_resched)
 {
     uint64_t action = frame->rdi, pid = frame->rsi, arg = frame->rdx;
     unsigned online = x86_cpu_online_mask();
@@ -571,7 +571,7 @@ static int64_t scheduler_ticks(struct process *p, uint64_t pid, uint64_t argumen
     return x86_copy_to_user(p->mm, argument, &info, sizeof(info)) ? 0 : UOS_EFAULT;
 }
 
-static int64_t pi_futex_call(struct process *p, struct x86_frame *frame, bool wake, bool *switched)
+static int64_t pi_futex_call(struct process *p, struct exception_frame *frame, bool wake, bool *switched)
 {
     uint64_t address = frame->rdi, value = frame->rsi, timeout = frame->rdx;
     if (value != UOS_FUTEX_PI) { return UOS_ERROR; }
@@ -657,7 +657,7 @@ static int64_t pi_futex_call(struct process *p, struct x86_frame *frame, bool wa
     return 0;
 }
 
-static int64_t syscall_dispatch(struct process *p, struct x86_frame *frame, bool *switched)
+static int64_t syscall_dispatch(struct process *p, struct exception_frame *frame, bool *switched)
 {
     uint64_t number = frame->rax, a = frame->rdi, b = frame->rsi, c = frame->rdx;
     switch (number) {
@@ -867,7 +867,7 @@ static int64_t syscall_dispatch(struct process *p, struct x86_frame *frame, bool
             if (a == UOS_NFD_OPEN) {
                 unsigned fd = next_numbered_slot(p);
                 if (!fd) { return UOS_ENOSPC; }
-                struct x86_frame open = {.rax = UOS_SYS_OPEN, .rdi = b, .rsi = c, .rdx = frame->r10};
+                struct exception_frame open = {.rax = UOS_SYS_OPEN, .rdi = b, .rsi = c, .rdx = frame->r10};
                 int64_t handle = x86_data_io(p, &open);
                 if (handle < 0) { return handle; }
                 struct data_handle *file = &p->files[handle - 1];
@@ -894,7 +894,7 @@ static int64_t syscall_dispatch(struct process *p, struct x86_frame *frame, bool
             unsigned handle = numbered_file_slot(p, b);
             if (handle && a == UOS_NFD_LOCK) { return record_call(p, frame, handle, switched); }
             if (handle) {
-                struct x86_frame call = {.rdi = handle, .rsi = c, .rdx = frame->r10};
+                struct exception_frame call = {.rdi = handle, .rsi = c, .rdx = frame->r10};
                 switch (a) {
                     case UOS_NFD_READ: call.rax = UOS_SYS_READ; break;
                     case UOS_NFD_WRITE: call.rax = UOS_SYS_WRITE_FILE; break;
@@ -1015,12 +1015,12 @@ static int64_t syscall_dispatch(struct process *p, struct x86_frame *frame, bool
     }
 }
 
-void x86_dispatch(struct x86_frame *frame)
+void x86_dispatch(struct exception_frame *frame)
 {
     struct cpu_local *cpu = x86_this_cpu();
     struct process *p = cpu->active;
     if (!p) { x86_fault_detail("dispatch-no-active", frame, 0); }
-    if (!x86_check_user_code(p->mm, frame->rip)) {
+    if (!arch_user_page_accessible(frame->rip, false) || !x86_check_user_code(p->mm, frame->rip)) {
         x86_terminate_current(frame, EXIT_FAULT, true);
         return;
     }
@@ -1034,7 +1034,7 @@ void x86_dispatch(struct x86_frame *frame)
         return;
     }
     /* Shared sandbox policy: filter rule first, then permissions. */
-    const uint64_t args[6] = {frame->rdi, frame->rsi, frame->rdx, frame->r10, frame->r8, frame->r9};
+    const uint64_t *args = arch_syscall_args(frame);
     int64_t ret = 0;
     enum syscall_verdict verdict = syscall_policy_check(&p->policy, frame->rax, args, p->stream_output != 0, &ret);
     if (verdict == SYSCALL_KILL) {
