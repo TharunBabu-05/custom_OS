@@ -12,6 +12,7 @@
 #include "persist.h"
 #include "heap.h"
 #include "memory.h"
+#include "page_cache.h"
 #include "console.h"
 #include "cpu.h"
 
@@ -20,6 +21,7 @@ _Alignas(4096) static unsigned char page_memory[HOST_PAGES][4096];
 static bool used_pages[HOST_PAGES];
 static int allocation_budget = -1;
 static unsigned live_pages;
+static bool enable_page_cache;
 static unsigned data_min_sectors = DATA_MIN_SECTORS;
 /* These fixtures exercise local filesystems without a scheduled FUSE daemon. */
 uint64_t timer_ticks(void) { return 0; }
@@ -32,7 +34,13 @@ page_shrinker page_reclaim_register(page_shrinker shrinker)
 }
 struct page_reclaim_stats page_reclaim_stats(void) { return (struct page_reclaim_stats){.free = 1u << 20}; }
 struct page_stats pages_stats(void)
-{ return (struct page_stats){.ready = true, .allocated_pages = live_pages, .free_pages = HOST_PAGES - live_pages}; }
+{
+    return (struct page_stats){
+        .ready = true,
+        .allocated_pages = live_pages,
+        .free_pages = HOST_PAGES - live_pages,
+        .managed_pages = enable_page_cache ? HOST_PAGES * 4 : 0};
+}
 bool page_alloc(uint64_t *physical) { return page_alloc_run(1, physical); }
 bool page_free(uint64_t physical) { return page_free_run(physical, 1); }
 bool page_set_kind(uint64_t physical, unsigned count, enum page_kind kind, uint32_t owner)
@@ -40,7 +48,7 @@ bool page_set_kind(uint64_t physical, unsigned count, enum page_kind kind, uint3
     (void)physical;
     (void)count;
     (void)owner;
-    return kind == PAGE_KIND_CACHE || kind == PAGE_KIND_HEAP;
+    return kind == PAGE_KIND_CACHE || kind == PAGE_KIND_HEAP || (enable_page_cache && kind == PAGE_KIND_USER);
 }
 bool page_alloc_run(unsigned count, uint64_t *physical)
 {
@@ -822,6 +830,32 @@ static void v7_name_cache(void)
         "PASS: V7 positive/negative name cache, write size refresh, rename, unlink, credential and permission isolation.");
 }
 
+static void v7_image_cache(void)
+{
+    static unsigned char expected[PAGE_SIZE], readback[PAGE_SIZE];
+    memset(expected, 0x5a, sizeof(expected));
+    enable_page_cache = true;
+    assert(vfs_write("/data/exec-cache", expected, sizeof(expected)) == FS_OK);
+    unsigned inode = vfs_v7_file_id("/data/exec-cache");
+    uint64_t revision = vfs_v7_revision(), physical = 0;
+    assert(inode && page_cache_read(inode, sizeof(expected), 0, readback, sizeof(readback)));
+    assert(!memcmp(expected, readback, sizeof(expected)));
+    assert(!page_cache_take_image(inode, revision + 1, 0, expected, PAGE_SIZE, &physical));
+    assert(!page_cache_take_image(inode, revision, 0, expected, PAGE_SIZE - 1, &physical));
+    expected[0] ^= 1;
+    assert(!page_cache_take_image(inode, revision, 0, expected, PAGE_SIZE, &physical));
+    expected[0] ^= 1;
+    uint64_t before = reads;
+    assert(page_cache_take_image(inode, revision, 0, expected, PAGE_SIZE, &physical));
+    assert(
+        reads == before && page_cache_stats().mapped == 1 &&
+        !memcmp(expected, (const void *)(uintptr_t)physical, PAGE_SIZE));
+    assert(!page_cache_take_image(inode, revision, 0, expected, PAGE_SIZE, &physical));
+    assert(page_free(physical));
+    assert(vfs_remove("/data/exec-cache", false) == FS_OK);
+    puts("PASS: V7 executable cache transfer verifies source revision, bytes and segment tail without rereading disk.");
+}
+
 int main(int argc, char **argv)
 {
     static _Alignas(
@@ -862,6 +896,7 @@ int main(int argc, char **argv)
         vfs_mount_data(&disk) == FS_OK);
     if (is_v7) {
         v7_name_cache();
+        v7_image_cache();
         free(media);
         return 0;
     }

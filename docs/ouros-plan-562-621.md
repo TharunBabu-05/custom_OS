@@ -329,8 +329,16 @@ what is still open.
   Demand-paged ELF segments now look up authenticated bytes and the zero
   tail in the executable cache before allocating a frame. Host tests proved
   reuse when frame allocation is unavailable. QEMU passed the PIE and dynamic
-  loader suites and the eight-instance ELF sharing test. Direct backing
-  of ELF segments from the storage page cache remains open.
+  loader suites and the eight-instance ELF sharing test. Demand-paged PIE
+  and dynamically loaded read-only ELF segments can now take a resident
+  OurFS v7 page directly when its revision, bytes and zero tail match the
+  authenticated image snapshot, without rereading storage. Host tests
+  verified physical frame identity and rejected stale revisions, changed
+  contents and nonzero padding. QEMU ran a PIE executable copied to `/data`
+  using three storage cache frames, verified the dynamic loader and repeated
+  the eight-instance sharing check. Legacy fixed-address executables still
+  share the existing executable cache in their reserved physical pool.
+  Direct storage backing for that legacy path remains open.
 
 - **572 (2026-12-31), partial.** `ouros.root=v7` selects a checked OurFS v7
   root with explicit mountpoints. `/etc`, `/home`, `/sys` and `/var` are

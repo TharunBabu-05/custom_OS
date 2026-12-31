@@ -5,6 +5,7 @@
 #include "kfile.h"
 #include "mmu.h"
 #include "page_swap.h"
+#include "page_cache.h"
 #include "sha256.h"
 #include "crypto.h"
 #include <string.h>
@@ -21,6 +22,8 @@ struct elf_backing {
     struct elf_backing *next;
     unsigned refs;
     size_t bytes;
+    unsigned inode;
+    uint64_t revision, file_offset;
     bool share;
     unsigned char data[];
 };
@@ -592,6 +595,18 @@ static struct vm_page *read_image_page(const struct user_vma *area, uint64_t add
          * allocating a frame for this fault. */
         struct vm_page *cached = find_image_page(data, bytes);
         if (cached) { return cached; }
+        if (image->inode && bytes) {
+            struct vm_page *donated = kmalloc(sizeof(*donated));
+            uint64_t physical;
+            if (donated &&
+                page_cache_take_image(
+                    image->inode, image->revision, image->file_offset + offset, data, bytes, &physical)) {
+                *donated = (struct vm_page){.physical = physical, .refs = 1};
+                cache_image_page(donated);
+                return donated;
+            }
+            if (donated) { (void)kfree(donated); }
+        }
     }
     struct vm_page *page = new_page(result);
     if (!page) { return NULL; }
@@ -1102,8 +1117,9 @@ static bool release_image_backing(struct elf_backing *image)
     }
     return kfree(image);
 }
-bool user_vm_load_segment(
-    struct user_vm_space *vm, uint64_t *root, const struct app_segment *segment, const unsigned char *file, bool share)
+bool user_vm_load_cached_segment(
+    struct user_vm_space *vm, uint64_t *root, const struct app_segment *segment, const unsigned char *file, bool share,
+    unsigned inode, uint64_t revision)
 {
     bool write = (segment->flags & APP_PF_W) != 0, execute = (segment->flags & APP_PF_X) != 0;
     unsigned protection = UOS_READ | (write ? UOS_WRITE : 0);
@@ -1121,6 +1137,11 @@ bool user_vm_load_segment(
         for (struct elf_backing *cached = image_backings; cached; cached = cached->next) {
             if (cached->bytes == segment->filesz && crypto_equal(cached->data, data, cached->bytes)) {
                 ++cached->refs;
+                if (inode) {
+                    cached->inode = inode;
+                    cached->revision = revision;
+                    cached->file_offset = segment->offset;
+                }
                 area->image = cached;
                 return true;
             }
@@ -1130,6 +1151,9 @@ bool user_vm_load_segment(
     if (!backing) { return false; }
     backing->refs = 1;
     backing->bytes = segment->filesz;
+    backing->inode = share ? inode : 0;
+    backing->revision = revision;
+    backing->file_offset = segment->offset;
     backing->share = share;
     backing->next = NULL;
     memcpy(backing->data, data, segment->filesz);
@@ -1140,6 +1164,10 @@ bool user_vm_load_segment(
     area->image = backing;
     return true;
 }
+
+bool user_vm_load_segment(
+    struct user_vm_space *vm, uint64_t *root, const struct app_segment *segment, const unsigned char *file, bool share)
+{ return user_vm_load_cached_segment(vm, root, segment, file, share, 0, 0); }
 bool user_vm_executable(const struct user_vm_space *vm, uint64_t address)
 {
     const struct user_vma *area = area_at(vm, address);

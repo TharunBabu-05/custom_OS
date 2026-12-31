@@ -56,7 +56,7 @@
     },
     "EL0 processes and IPC": {
       "maturity": "works",
-      "source_sha256": "1bb02f1b01ecb9506484043d0dcea2194c510f1c0b5d79abc1831c98712f27db",
+      "source_sha256": "15bc69f977b4166a0476175425c552200d6240cf865e65f70b871520c57c341e",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -67,7 +67,7 @@
     },
     "Multicore kernel": {
       "maturity": "partial",
-      "source_sha256": "c42e93a3a389a0269c9bdfe5e068dae087b7a26e89e92f0cd54cca5a905d1f92",
+      "source_sha256": "b1c263af4df1344165393b4857e1c751faa04930374633683435ca1c94c9e572",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-p1-syscall-and-smp-2026-12-13.txt",
@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "ddb79a2c37d69b7c6f5e6bc496111165da70aec02a0d9e89035bd9b7b51f6a63",
+      "source_sha256": "426a3b2c6bfac704516676c60000853de6c156bbccfe1aa109a9413cef526fec",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
@@ -89,7 +89,7 @@
     },
     "Shell, PTYs, editor and multiplexer": {
       "maturity": "works",
-      "source_sha256": "07f55cc764a8852e8c804740809ebf244f2f6639971a80e77282ff7de2d086e4",
+      "source_sha256": "a3a9e81339d5b988cc1aa7652f041bc858a24933494181d148dd5dd81c9ab840",
       "physical_captures": 2,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -122,7 +122,7 @@
     },
     "ELF runtime and native tools": {
       "maturity": "partial",
-      "source_sha256": "c5386d8c36ed3adb87de8961b944597f8802a3d2f2e0ae1204e8bad5e1d91a8c",
+      "source_sha256": "2327fe5ff173c37fb848026f2e416ce8e0407a4b6b97a884c1664a214bbec7b8",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -133,7 +133,7 @@
     },
     "Local filesystems and package management": {
       "maturity": "works",
-      "source_sha256": "0816298434d77f15d4ccb22bfc9af83acdea1759f26f769b169cbb06921aeb3d",
+      "source_sha256": "39bc5e47ae7dad431b4d1952a3e43a82b465d666d76635c2b6e288507d5ad368",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-storage-migration-power-cut-2026-11-27.txt",
@@ -144,7 +144,7 @@
     },
     "OurFS v7": {
       "maturity": "partial",
-      "source_sha256": "3229e0d8b5e95acc9e737ec8709ae2e0fda0a83e939c921e9417da5381c0fd51",
+      "source_sha256": "d4d525b78106efdfb8a752bf7da72ff633fe67363fdab711dbfd55ae5855b8a0",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",

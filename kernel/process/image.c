@@ -1,7 +1,9 @@
 #include "process_internal.h"
 #include "accounts.h"
 
-static bool load_segments(struct process *p, const struct app_image_plan *plan, const unsigned char *image, bool share)
+static bool load_segments(
+    struct process *p, const struct app_image_plan *plan, const unsigned char *image, bool share, unsigned inode,
+    uint64_t revision)
 {
     for (unsigned i = 0; i < plan->count; ++i) {
         const struct app_segment *s = &plan->segments[i];
@@ -46,7 +48,8 @@ static bool load_segments(struct process *p, const struct app_image_plan *plan, 
     }
     for (unsigned i = 0; i < plan->count; ++i) {
         const struct app_segment *s = &plan->segments[i];
-        if (user_mmap_address(s->vaddr) && !user_vm_load_segment(&p->vm, p->tables.root.entries, s, image, share)) {
+        if (user_mmap_address(s->vaddr) &&
+            !user_vm_load_cached_segment(&p->vm, p->tables.root.entries, s, image, share || inode, inode, revision)) {
             return false;
         }
     }
@@ -168,8 +171,11 @@ static bool open_link_object(
         module->plan.interpreter_bytes || !app_elf_dynamic(module->image, &module->plan, &module->dynamic)) {
         return false;
     }
+    unsigned inode = vfs_v7_file_id(path);
+    uint64_t revision = vfs_v7_revision();
     for (unsigned i = 0; i < module->plan.count; ++i) {
-        if (!user_vm_load_segment(&p->vm, p->tables.root.entries, &module->plan.segments[i], module->image, true)) {
+        if (!user_vm_load_cached_segment(
+                &p->vm, p->tables.root.entries, &module->plan.segments[i], module->image, true, inode, revision)) {
             return false;
         }
     }
@@ -318,9 +324,10 @@ static bool proc_load_at(
     }
     struct app_elf_dynamic dynamic;
     uint64_t entry = er == APP_ELF_OK ? plan.entry : 0;
+    unsigned inode = p->debug_child ? 0 : vfs_v7_file_id(absolute);
     bool loaded = er == APP_ELF_OK && (!p->debug_child || !plan.interpreter_bytes) &&
         app_elf_dynamic(image, &plan, &dynamic) &&
-        load_segments(p, &plan, image, !p->debug_child && proc_ancestor("/boot", absolute));
+        load_segments(p, &plan, image, !p->debug_child && proc_ancestor("/boot", absolute), inode, vfs_v7_revision());
     if (loaded) {
         loaded = plan.interpreter_bytes
             ? dynamic_link(p, image, &plan, &dynamic, absolute, &entry)

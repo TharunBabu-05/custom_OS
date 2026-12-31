@@ -60,6 +60,9 @@ int64_t user_vm_map(
     uint64_t owner, uint64_t handle, uint64_t offset, bool allow_write);
 bool user_vm_load_segment(
     struct user_vm_space *, uint64_t *root, const struct app_segment *, const unsigned char *file, bool share);
+bool user_vm_load_cached_segment(
+    struct user_vm_space *, uint64_t *root, const struct app_segment *, const unsigned char *file, bool share,
+    unsigned inode, uint64_t revision);
 unsigned user_vm_image_shared(unsigned *references);
 /* PARTIAL: part of a new 2 MiB block was zeroed and nothing was mapped yet;
  * the access must be retried (a user access simply faults again).

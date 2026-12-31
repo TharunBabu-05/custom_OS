@@ -223,6 +223,17 @@ static bool read_pages(unsigned inode, uint64_t file_bytes, uint64_t offset, voi
     return true;
 }
 
+static void transfer(struct cache_entry *entry, uint64_t *physical)
+{
+    *physical = entry->physical;
+    unlink_entry(entry);
+    entry->physical = 0;
+    entry->next = empty;
+    empty = entry;
+    --stats.pages;
+    ++stats.mapped;
+}
+
 bool page_cache_take(unsigned inode, uint64_t file_bytes, uint64_t offset, uint64_t *physical)
 {
     if (!physical || !inode || offset >= file_bytes || (offset & (PAGE_SIZE - 1)) || offset > UINT32_MAX || busy ||
@@ -236,15 +247,37 @@ bool page_cache_take(unsigned inode, uint64_t file_bytes, uint64_t offset, uint6
         return false;
     }
     __builtin_memset((unsigned char *)(uintptr_t)entry->physical + entry->bytes, 0, PAGE_SIZE - entry->bytes);
-    *physical = entry->physical;
-    unlink_entry(entry);
-    entry->physical = 0;
-    entry->next = empty;
-    empty = entry;
-    --stats.pages;
-    ++stats.mapped;
+    transfer(entry, physical);
     busy = false;
     return true;
+}
+
+bool page_cache_take_image(
+    unsigned inode, uint64_t revision, uint64_t offset, const void *bytes, size_t count, uint64_t *physical)
+{
+    if (!physical || !inode || !bytes || !count || count > PAGE_SIZE || offset > UINT32_MAX ||
+        (offset & (PAGE_SIZE - 1)) || !buckets || busy || revision != vfs_v7_revision()) {
+        return false;
+    }
+    busy = true;
+    struct cache_entry *entry = find(inode, (uint32_t)(offset / PAGE_SIZE));
+    bool match = entry && entry->revision == revision && entry->bytes >= count;
+    if (match) {
+        const unsigned char *data = (const void *)(uintptr_t)entry->physical;
+        const unsigned char *expected = bytes;
+        for (unsigned i = 0; match && i < count; ++i) { match = data[i] == expected[i]; }
+        /* Never allow optional ELF padding or unrelated section bytes to
+         * become visible in the zero-filled part of the virtual page. */
+        for (unsigned i = (unsigned)count; match && i < entry->bytes; ++i) { match = data[i] == 0; }
+    }
+    if (match && page_set_kind(entry->physical, 1, PAGE_KIND_USER, 0)) {
+        __builtin_memset((unsigned char *)(uintptr_t)entry->physical + entry->bytes, 0, PAGE_SIZE - entry->bytes);
+        transfer(entry, physical);
+    } else {
+        match = false;
+    }
+    busy = false;
+    return match;
 }
 
 struct page_cache_stats page_cache_stats(void) { return stats; }

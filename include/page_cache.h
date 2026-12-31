@@ -18,6 +18,10 @@ bool page_cache_read(unsigned inode, uint64_t file_bytes, uint64_t offset, void 
 /* Transfer one clean page to the mapped-file cache. The VM becomes its
  * sole owner and publishes the resident page for subsequent buffered I/O. */
 bool page_cache_take(unsigned inode, uint64_t file_bytes, uint64_t offset, uint64_t *physical);
+/* Transfer an existing clean page only when its full contents match the
+ * authenticated segment and zero-filled tail. No disk read on a cache miss. */
+bool page_cache_take_image(
+    unsigned inode, uint64_t revision, uint64_t offset, const void *bytes, size_t count, uint64_t *physical);
 struct page_cache_stats page_cache_stats(void);
 /* Reclaim: free up to pages cached pages in clock order. Boot CPU only;
  * returns 0 while the cache is filling. */

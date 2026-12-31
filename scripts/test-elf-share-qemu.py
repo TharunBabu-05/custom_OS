@@ -10,7 +10,6 @@ import argparse
 from pathlib import Path
 import re
 import runpy
-import shutil
 import subprocess
 import tempfile
 import time
@@ -23,10 +22,12 @@ Console = DIAG["Console"]
 def run(kernel, image):
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
         disk = Path(directory) / "elf.img"
-        shutil.copyfile(image, disk)
+        format_copy = runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))["format_copy"]
+        format_copy(image, disk, 32, path_cow=True)
         args = [str(DIAG["QEMU"]), "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76", "-smp", "4",
                 "-m", "256", "-display", "none", "-monitor", "none", "-net", "none", "-serial", "stdio", "-kernel",
                 str(kernel), "-append", "ouros.startup=monitor", "-drive", f"file={disk},if=none,format=raw,id=m",
+                "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device",
                 "-device", "qemu-xhci,id=xhci,p3=0", "-device", "usb-storage,bus=xhci.0,drive=m"]
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
             guest = Console(process)
@@ -43,6 +44,24 @@ def run(kernel, image):
                 guest.send("appmulti -t 3 -n 8 /boot/SPIN.ELF")
                 guest.wait("App resources restored", 60)
                 after = guest.check("elfshare", "ELF shared pages")
+                guest.check("datainit", "/data: OurFS v7")
+                guest.check("datawrite on", "OurFS v7 writable")
+                guest.check("appshell", "OurOS EL0 shell")
+                guest.check("cp /boot/PIECHK.ELF /data/pie.elf && echo copied", "&& echo copied")
+                assert guest.wait("copied").strip() == "copied"
+                guest.check("exit", "App resources restored")
+                cache_before = guest.check("fileinfo", "Page cache pages=")
+                guest.check("appterm 30 /data/pie.elf exec", "PASS: PIE relative relocation, writable globals and exec reset.")
+                guest.wait("App resources restored")
+                cache_after = guest.check("fileinfo", "Page cache pages=")
+                mapped_before = int(re.search(r"mapped=(\d+)", cache_before)[1])
+                mapped_after = int(re.search(r"mapped=(\d+)", cache_after)[1])
+                assert mapped_after >= mapped_before + 2, (cache_before, cache_after)
+                print(f"PASS: PIE text used {mapped_after - mapped_before} storage page-cache frames.", flush=True)
+                guest.check("appterm 30 /boot/DYNCHK.ELF", "PASS: dynamic interpreter, libc symbols and PLT calls.")
+                guest.wait("App resources restored")
+                guest.send("elfshare")
+                assert "pages=0 refs=0" in guest.wait("ELF shared object pages=")
             finally:
                 process.kill()
                 process.wait()

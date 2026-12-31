@@ -8,6 +8,7 @@
 #include <time.h>
 #include "user_abi.h"
 #include "page_swap.h"
+#include "page_cache.h"
 
 enum { PAGES = 1600, ROOT_INDEX = USER_MMAP_BASE >> 30 };
 static unsigned char arena[PAGES * PAGE_SIZE + UOS_HUGE_PAGE_SIZE - 1];
@@ -179,6 +180,19 @@ enum fs_result kfile_pread(uint64_t owner, uint64_t pin, void *buffer, size_t co
     return FS_OK;
 }
 static uint64_t cached_page;
+static uint64_t cached_image;
+bool page_cache_take_image(
+    unsigned inode, uint64_t revision, uint64_t offset, const void *bytes, size_t count, uint64_t *physical)
+{
+    assert(inode == 7 && revision == 3 && offset == PAGE_SIZE);
+    if (!cached_image || memcmp((const void *)(uintptr_t)cached_image, bytes, count)) { return false; }
+    for (size_t i = count; i < PAGE_SIZE; ++i) {
+        if (((const unsigned char *)(uintptr_t)cached_image)[i]) { return false; }
+    }
+    *physical = cached_image;
+    cached_image = 0;
+    return true;
+}
 bool kfile_take_mapping_page(uint64_t owner, uint64_t pin, uint64_t offset, uint64_t *physical)
 {
     assert(owner && pin == 2 && pins);
@@ -741,6 +755,50 @@ static void immutable_image_pages(void)
     puts("PASS: ELF faults reuse cache frames without allocation, preserve zero tails and isolate private writes.");
 }
 
+static void storage_image_pages(void)
+{
+    struct user_vm_space vm = {0};
+    uint64_t base = USER_MMAP_BASE;
+    struct app_segment segment = {
+        .vaddr = base, .offset = PAGE_SIZE, .filesz = 7, .memsz = PAGE_SIZE, .flags = APP_PF_R | APP_PF_X};
+    assert(page_alloc(&cached_image));
+    (void)page_zero(cached_image);
+    memcpy((void *)(uintptr_t)cached_image, file + PAGE_SIZE, 7);
+    uint64_t expected = cached_image;
+    assert(user_vm_load_cached_segment(&vm, root, &segment, file, true, 7, 3));
+    /* Build the tables first on another VMA. A donated cache frame then
+     * satisfies the executable fault without allocating user memory. */
+    assert(
+        user_vm_map(
+            &vm, root, base + 2 * PAGE_SIZE, PAGE_SIZE, UOS_READ | UOS_WRITE, UOS_MAP_ANON | UOS_MAP_PRIVATE, 0, 0, 0,
+            false) > 0);
+    assert(user_vm_fault(&vm, root, 1, base + 2 * PAGE_SIZE, true, 3) == USER_VM_FAULT_OK);
+    allocation_budget = 0;
+    assert(user_vm_fault(&vm, root, 1, base, false, 1) == USER_VM_FAULT_OK);
+    struct user_translation code;
+    assert(!cached_image && user_vm_lookup(&vm, base, &code) && code.physical == expected);
+    allocation_budget = -1;
+    assert(user_vm_destroy(&vm, false));
+    root[ROOT_INDEX] = 0;
+    assert(!live && !objects);
+
+    assert(page_alloc(&cached_image));
+    (void)page_zero(cached_image);
+    memcpy((void *)(uintptr_t)cached_image, file + PAGE_SIZE, 7);
+    ((unsigned char *)(uintptr_t)cached_image)[7] = 1;
+    expected = cached_image;
+    assert(user_vm_load_cached_segment(&vm, root, &segment, file, true, 7, 3));
+    assert(user_vm_fault(&vm, root, 1, base, false, 3) == USER_VM_FAULT_OK);
+    assert(cached_image == expected && user_vm_lookup(&vm, base, &code) && code.physical != expected);
+    assert(!memcmp((const void *)(uintptr_t)code.physical, file + PAGE_SIZE, 7));
+    assert(!((const unsigned char *)(uintptr_t)code.physical)[7]);
+    assert(page_free(cached_image));
+    cached_image = 0;
+    assert(user_vm_destroy(&vm, false) && !live && !objects);
+    root[ROOT_INDEX] = 0;
+    puts("PASS: ELF uses an existing authenticated storage frame and refuses a nonzero segment tail.");
+}
+
 /* Task 539: 10,000 mappings with randomized placement through the AVL
  * index. Lookups must match a page model, and lookup cost must stay flat
  * as the number of areas grows. */
@@ -818,6 +876,7 @@ int main(void)
     batched_writeback();
     reclaim_cursor();
     immutable_image_pages();
+    storage_image_pages();
     blocks_and_reclaim();
     transparent_blocks();
     transparent_zeroing_steps();
