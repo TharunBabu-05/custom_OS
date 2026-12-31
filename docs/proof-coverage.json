@@ -177,7 +177,7 @@
     },
     "Pi 5 Ethernet and Wi-Fi route selection": {
       "maturity": "partial",
-      "source_sha256": "c12c6ba6d3a583533fc324df923c425f5e30a5f90f07cefb62010872913343d7",
+      "source_sha256": "066e6b58dbd2ccbb6352c1f984d2150e8961f1015d9e27a33e7e243d92574117",
       "physical_captures": 2,
       "documentation_links": 3,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",
@@ -210,7 +210,7 @@
     },
     "SSH, HTTP, chat and distributed networking": {
       "maturity": "partial",
-      "source_sha256": "c7628ac724c3e92486adaade10ab075ed2c40bd315c7ded6135157ebec48c9e5",
+      "source_sha256": "03136f9487cd00fd890d36df5b4345817475ee5004f5dc2e27b34b752136d9b6",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",

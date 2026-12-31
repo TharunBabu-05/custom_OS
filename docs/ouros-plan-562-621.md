@@ -239,8 +239,12 @@ what is still open.
   negotiated timestamps and samples RTT from echoed values. Sanitized tests
   covered serial wrap, the SACK option bound and 50,000 parser mutations;
   QEMU passed the 320-entry event set again with timestamp-enabled loopback.
-  The 256-forwarded variant, hashed tuple lookup and the fourfold VirtIO
-  throughput target are open.
+  TCP receive now uses a tuple hash for IPv4, IPv6 and loopback, with stable
+  slot indices for receive workers. The Windows QEMU Ethernet fixture held
+  256 host TCP streams over VirtIO and 64 timers in the same event set,
+  checked the payload on each stream and verified slot cleanup. The mixed
+  forwarding and loopback case passed as well. The fourfold VirtIO bulk
+  throughput target and larger wire segments remain open.
 
 - **614 (2026-12-31), partial.** x86-64 now saves the shared exception frame,
   captures CR2 at trap entry and extracts syscall arguments through the

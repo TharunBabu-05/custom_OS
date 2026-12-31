@@ -10,6 +10,7 @@
 enum {
     BASE_SLOTS = 4,
     MAX_SLOTS = 1024,
+    TUPLE_BUCKETS = 2 * MAX_SLOTS,
     LISTEN_LIMIT = 4,
     PENDING_LIMIT = 2,
     SMALL_BYTES = 4096,
@@ -26,6 +27,8 @@ _Static_assert((unsigned)TX_BYTES >= (unsigned)UOS_TCP_MAX_BYTES && RX_BYTES / 4
 _Static_assert(40 + TCP_HEADER_MAX + UOS_TCP_MAX_BYTES <= IPV6_MIN_MTU, "IPv6 TCP segment MTU");
 enum tcp_phase { FREE, ARP, SYN, SYN_RCVD, OPEN, TIME_WAIT, FAILED };
 static struct connection {
+    struct connection *tuple_next;
+    unsigned tuple_bucket, slot_index;
     uint64_t owner, handle, due, close_by, listener;
     enum tcp_phase phase;
     enum net_link_id interface;
@@ -57,9 +60,10 @@ static struct connection {
     bool passive, v6, reset;
     unsigned char tx[TX_BYTES], rx[RX_BYTES];
     unsigned char pending[RX_BYTES / 8];
-} base_slots[BASE_SLOTS];
+} base_slots[BASE_SLOTS] = {{.slot_index = 0}, {.slot_index = 1}, {.slot_index = 2}, {.slot_index = 3}};
 /* Slot indices are stable for a whole link lifetime, including RX worker batches. */
 static struct connection *sockets[MAX_SLOTS] = {&base_slots[0], &base_slots[1], &base_slots[2], &base_slots[3]};
+static struct connection *tuples[TUPLE_BUCKETS];
 static unsigned slot_count = BASE_SLOTS, slot_limit = BASE_SLOTS;
 static void *(*slot_allocate)(size_t);
 static void (*slot_release)(void *);
@@ -187,12 +191,73 @@ bool tcp_configure_slots(unsigned limit, void *(*allocate)(size_t), void (*relea
 unsigned tcp_slot_capacity(void) { return slot_limit; }
 unsigned tcp_slot_allocated(void) { return slot_count; }
 
+static unsigned tuple_hash(
+    enum net_link_id interface, uint16_t local_port, uint16_t remote_port, const uint8_t *remote, const uint8_t *local6)
+{
+    uint32_t hash = ((uint32_t)local_port << 16) | remote_port;
+    hash ^= (uint32_t)interface * 16777619u + (local6 != NULL);
+    for (unsigned i = 0; i < (local6 ? 16u : 4u); ++i) { hash = (hash ^ remote[i]) * 16777619u; }
+    /* One IPv4 address per interface. IPv6 can bind multiple local addresses. */
+    if (local6) {
+        for (unsigned i = 0; i < 16; ++i) { hash = (hash ^ local6[i]) * 16777619u; }
+    }
+    return (hash ^ (hash >> 16)) & (TUPLE_BUCKETS - 1);
+}
+
+static void unlink_tuple(struct connection *slot)
+{
+    if (!slot->tuple_bucket) { return; }
+    struct connection **position = &tuples[slot->tuple_bucket - 1];
+    while (*position != slot) { position = &(*position)->tuple_next; }
+    *position = slot->tuple_next;
+    slot->tuple_bucket = 0;
+    slot->tuple_next = NULL;
+}
+
+static void clear_slot(struct connection *slot)
+{
+    unsigned index = slot->slot_index;
+    unlink_tuple(slot);
+    memset(slot, 0, sizeof(*slot));
+    slot->slot_index = index;
+}
+
+static void index_tuple(struct connection *slot)
+{
+    const uint8_t *remote = slot->v6 ? slot->target6 : slot->peer.ipv4;
+    unsigned bucket = tuple_hash(slot->interface, slot->port, slot->peer.port, remote, slot->v6 ? slot->source6 : NULL);
+    struct connection **position = &tuples[bucket];
+    /* Keep receive precedence identical if records share a bucket or tuple. */
+    while (*position && (*position)->slot_index < slot->slot_index) { position = &(*position)->tuple_next; }
+    slot->tuple_bucket = bucket + 1;
+    slot->tuple_next = *position;
+    *position = slot;
+}
+
+static struct connection *find_tuple(
+    enum net_link_id interface, uint16_t local_port, uint16_t remote_port, const uint8_t *remote, const uint8_t *local,
+    const uint8_t *mac)
+{
+    bool v6 = local != NULL;
+    unsigned bucket = tuple_hash(interface, local_port, remote_port, remote, local);
+    for (struct connection *s = tuples[bucket]; s; s = s->tuple_next) {
+        if (s->interface == interface && s->v6 == v6 && s->phase >= SYN && s->phase <= TIME_WAIT &&
+            s->port == local_port && s->peer.port == remote_port && (!mac || net_equal(s->mac, mac, 6)) &&
+            (v6 ? net_equal(s->target6, remote, 16) && net_equal(s->source6, local, 16)
+                : net_equal(s->peer.ipv4, remote, 4))) {
+            return s;
+        }
+    }
+    return NULL;
+}
+
 static struct connection *grow_slot(void)
 {
     if (slot_count == slot_limit) { return NULL; }
     struct connection *slot = slot_allocate(sizeof(*slot));
     if (!slot) { return NULL; }
     memset(slot, 0, sizeof(*slot));
+    slot->slot_index = slot_count;
     sockets[slot_count++] = slot;
     return slot;
 }
@@ -474,7 +539,9 @@ void tcp_link_down_on(enum net_link_id interface)
     tcp_link_resolver(interface, NULL);
     ++route_generations[interface];
     if (!network_online()) {
+        memset(tuples, 0, sizeof(tuples));
         memset(base_slots, 0, sizeof(base_slots));
+        for (unsigned i = 0; i < BASE_SLOTS; ++i) { base_slots[i].slot_index = i; }
         while (slot_count > BASE_SLOTS) {
             --slot_count;
             crypto_wipe(sockets[slot_count], sizeof(*sockets[slot_count]));
@@ -558,7 +625,7 @@ static bool assign_sequence(
 {
     uint32_t isn;
     if (!initial_sequence(l, local, remote, address_bytes, slot->port, slot->peer.port, now, &isn)) {
-        memset(slot, 0, sizeof(*slot));
+        clear_slot(slot);
         return false;
     }
     slot->una = slot->next = slot->high = isn;
@@ -575,7 +642,7 @@ static struct connection *reuse_time_wait(void)
         struct connection *s = sockets[i];
         if (s->phase == TIME_WAIT && !s->owner && (!oldest || s->close_by < oldest->close_by)) { oldest = s; }
     }
-    if (oldest) { memset(oldest, 0, sizeof(*oldest)); }
+    if (oldest) { clear_slot(oldest); }
     return oldest;
 }
 static struct connection *open_slot(enum net_link_id interface, uint64_t owner, uint64_t now)
@@ -592,7 +659,7 @@ static struct connection *open_slot(enum net_link_id interface, uint64_t owner, 
         local_port = local_port == 65535 ? 49152 : local_port + 1;
     } while (port_used(local_port));
     uint64_t handle = ++generation;
-    memset(slot, 0, sizeof(*slot));
+    clear_slot(slot);
     slot->large = default_large;
     slot->interface = interface;
     slot->phase = ARP;
@@ -619,6 +686,7 @@ int64_t tcp_open(uint64_t owner, const struct uos_tcp_peer *peer, uint64_t now)
         slot->phase = SYN;
         memcpy(slot->mac, links[interface].mac, 6);
     }
+    index_tuple(slot);
     return (int64_t)slot->handle;
 }
 int64_t
@@ -638,6 +706,7 @@ tcp_open6(uint64_t owner, const struct uos_ipv6_peer *peer, const uint8_t *sourc
         slot->phase = SYN;
         memcpy(slot->mac, links[NET_LINK_PRIMARY].mac, 6);
     }
+    index_tuple(slot);
     return (int64_t)slot->handle;
 }
 static bool binding_equal(const struct tcp_binding *a, const struct tcp_binding *b)
@@ -838,7 +907,7 @@ int64_t tcp_shutdown_write(uint64_t owner, uint64_t handle)
 static void detach(struct connection *s, uint64_t now)
 {
     if (s->phase != OPEN) {
-        memset(s, 0, sizeof(*s));
+        clear_slot(s);
         return;
     }
     s->write_closed = true;
@@ -896,7 +965,7 @@ int64_t tcp_abort(uint64_t owner, uint64_t handle, uint64_t now)
         s->owner = 0;
         s->close_by = now + RTO_MS;
     } else {
-        memset(s, 0, sizeof(*s));
+        clear_slot(s);
     }
     return 0;
 }
@@ -986,12 +1055,13 @@ static void fail(struct connection *s, int64_t error)
     if (error == UOS_ETIMEDOUT) { ++counters.timeouts; }
     /* A connection that was never accepted has no owner to report to. */
     bool reported = s->owner && (!s->listener || s->accepted);
+    unlink_tuple(s);
     memset(s->tx, 0, sizeof(s->tx));
     memset(s->rx, 0, sizeof(s->rx));
     s->phase = reported ? FAILED : FREE;
     s->error = error;
     s->tx_bytes = s->rx_bytes = 0;
-    if (!reported) { memset(s, 0, sizeof(*s)); }
+    if (!reported) { clear_slot(s); }
 }
 static void receive_arp(enum net_link_id interface, const unsigned char *p)
 {
@@ -1313,7 +1383,7 @@ static void receive_segment(struct connection *s, const unsigned char *t, unsign
     }
     if (s->phase == SYN_RCVD) {
         if (flags & TCP_RST) {
-            if (seq == s->expect) { memset(s, 0, sizeof(*s)); }
+            if (seq == s->expect) { clear_slot(s); }
             return;
         }
         if (flags & TCP_SYN) {
@@ -1419,7 +1489,7 @@ static void receive_syn(
     if (!slot && !reject) { slot = grow_slot(); }
     if (!slot && !reject) { slot = reuse_time_wait(); }
     if (!slot) { return; }
-    memset(slot, 0, sizeof(*slot));
+    clear_slot(slot);
     slot->large = default_large;
     slot->rx_limit = l ? l->rx_limit : 0;
     slot->port = port;
@@ -1437,6 +1507,7 @@ static void receive_syn(
     }
     slot->una = slot->next = slot->high = isn;
     slot->expect = net_be32(t + 4) + 1;
+    index_tuple(slot);
     if (reject) {
         slot->phase = OPEN;
         slot->reset = true;
@@ -1467,16 +1538,9 @@ static bool receive_header4(enum net_link_id interface, const unsigned char *p, 
         (net_be16(v + 6) & ~0x4000u) || !net_equal(v + 16, links[interface].ip, 4) || net_checksum(v, 20, 0)) {
         return false;
     }
-    *work = (struct tcp_rx_work){.segment = t, .slot = MAX_SLOTS, .header = header, .bytes = length - 20 - header};
-    for (unsigned i = 0; i < slot_count; ++i) {
-        struct connection *s = sockets[i];
-        if (s->interface == interface && !s->v6 && s->phase >= SYN && s->phase <= TIME_WAIT &&
-            s->port == net_be16(t + 2) && s->peer.port == net_be16(t) && net_equal(s->mac, p + 6, 6) &&
-            net_equal(s->peer.ipv4, v + 12, 4)) {
-            work->slot = i;
-            break;
-        }
-    }
+    const struct connection *s = find_tuple(interface, net_be16(t + 2), net_be16(t), v + 12, NULL, p + 6);
+    *work = (struct tcp_rx_work){
+        .segment = t, .slot = s ? s->slot_index : MAX_SLOTS, .header = header, .bytes = length - 20 - header};
     return true;
 }
 
@@ -1525,14 +1589,10 @@ void tcp_receive6(const uint8_t *mac, const uint8_t *from, const uint8_t *to, co
     if (!links[NET_LINK_PRIMARY].online || bytes < 20 || !mac_valid(mac)) { return; }
     unsigned header = (t[12] >> 4) * 4;
     if (header < 20 || header > bytes) { return; }
-    for (unsigned i = 0; i < slot_count; ++i) {
-        struct connection *s = sockets[i];
-        if (s->v6 && s->phase >= SYN && s->phase <= TIME_WAIT && s->port == net_be16(t + 2) &&
-            s->peer.port == net_be16(t) && net_equal(s->mac, mac, 6) && net_equal(s->target6, from, 16) &&
-            net_equal(s->source6, to, 16)) {
-            receive_segment(s, t, header, (unsigned)bytes - header);
-            return;
-        }
+    struct connection *s = find_tuple(NET_LINK_PRIMARY, net_be16(t + 2), net_be16(t), from, to, mac);
+    if (s) {
+        receive_segment(s, t, header, (unsigned)bytes - header);
+        return;
     }
     if ((t[13] & (TCP_SYN | TCP_ACK | TCP_RST | TCP_FIN)) == TCP_SYN && bytes == header) {
         receive_syn(NET_LINK_PRIMARY, mac, from, to, t, header, true);
@@ -1588,7 +1648,7 @@ static bool plan(struct connection *s, struct tcp_packet *packet, uint64_t now)
     if (s->phase == FREE || s->phase == FAILED) { return false; }
     if (s->phase == TIME_WAIT || s->close_by) {
         if (now >= s->close_by) {
-            memset(s, 0, sizeof(*s));
+            clear_slot(s);
             return false;
         }
     }
@@ -1635,7 +1695,7 @@ static bool plan(struct connection *s, struct tcp_packet *packet, uint64_t now)
     if (s->phase == SYN_RCVD) {
         if (now < s->due) { return false; }
         if (s->tries == RETRY_LIMIT) {
-            memset(s, 0, sizeof(*s));
+            clear_slot(s);
             return false;
         }
         packet->flags = TCP_SYN | TCP_ACK;
@@ -1649,7 +1709,7 @@ static bool plan(struct connection *s, struct tcp_packet *packet, uint64_t now)
         /* LAST-ACK ends once our FIN is acknowledged. An active or
          * simultaneous close still retains the tuple in TIME-WAIT. */
         if (s->peer_closed_first) {
-            memset(s, 0, sizeof(*s));
+            clear_slot(s);
         } else {
             s->phase = TIME_WAIT;
             s->close_by = now + TIME_WAIT_MS;
@@ -1736,13 +1796,10 @@ static void receive_loop(enum net_link_id interface, const struct tcp_packet *pa
         return;
     }
     unsigned header = (segment[12] >> 4) * 4;
-    for (unsigned i = 0; i < slot_count; ++i) {
-        struct connection *s = sockets[i];
-        if (s->interface == interface && !s->v6 && s->phase >= SYN && s->phase <= TIME_WAIT &&
-            s->port == packet->peer_port && s->peer.port == packet->local_port && net_equal(s->peer.ipv4, loop4, 4)) {
-            receive_segment(s, segment, header, (unsigned)bytes - header);
-            return;
-        }
+    struct connection *s = find_tuple(interface, packet->peer_port, packet->local_port, loop4, NULL, NULL);
+    if (s) {
+        receive_segment(s, segment, header, (unsigned)bytes - header);
+        return;
     }
     if ((packet->flags & (TCP_SYN | TCP_ACK | TCP_RST | TCP_FIN)) == TCP_SYN) {
         receive_syn(interface, links[interface].mac, loop4, loop4, segment, header, false);
@@ -1768,7 +1825,7 @@ service_family(enum net_link_id interface, tcp_transmit tx, void *context, uint6
         if (s->reset) {
             if (local) { receive_loop(interface, &packet, v6); }
             ++counters.segments_tx;
-            memset(s, 0, sizeof(*s));
+            clear_slot(s);
             return BLOCK_OK;
         }
         if (s->phase == ARP) {

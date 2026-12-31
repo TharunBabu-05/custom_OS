@@ -18,6 +18,7 @@ import runpy
 import shutil
 import socket
 import statistics
+import struct
 import subprocess
 import tempfile
 import threading
@@ -64,13 +65,18 @@ def free_port():
         return probe.getsockname()[1]
 
 
-def boot(kernel, disk, cpus, ports, mq=False):
+def boot(kernel, disk, cpus, ports, mq=False, wire_port=None):
     forwards = "".join(f",hostfwd=tcp:127.0.0.1:{host}-:{7000 + i}" for i, host in enumerate(ports))
+    network = (f"socket,id=lan,connect=127.0.0.1:{wire_port}" if wire_port is not None
+               else f"user,id=lan,restrict=off{forwards}")
+    nic = "virtio-net-device,netdev=lan" + (",mq=on" if mq else "")
+    if wire_port is not None:
+        nic += ",mac=52:54:00:12:34:56"
     args = [str(DIAG["QEMU"]), "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76", "-smp", str(cpus),
             "-m", "256", "-display", "none", "-monitor", "none", "-serial", "stdio", "-kernel", str(kernel),
             "-append", "ouros.startup=monitor", "-global", "virtio-mmio.force-legacy=false", "-device",
-            "virtio-rng-device", "-device", "virtio-net-device,netdev=lan" + (",mq=on" if mq else ""), "-netdev",
-            f"user,id=lan,restrict=off{forwards}", "-device", "qemu-xhci,id=xhci,p3=0", "-drive",
+            "virtio-rng-device", "-device", nic, "-netdev",
+            network, "-device", "qemu-xhci,id=xhci,p3=0", "-drive",
             f"file={disk},if=none,format=raw,id=media", "-device", "usb-storage,bus=xhci.0,drive=media"]
     return subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -137,7 +143,7 @@ def idle_connection(guest, port):
     return counters["boot_timer_interrupts"] * 1000 / counters["elapsed_ms"]
 
 
-def link_up(guest, mode, scale=False):
+def link_up(guest, mode, scale=False, address=None):
     guest.wait("Kernel monitor ready")
     time.sleep(0.3)
     guest.check("irqinit", "GICv2 initialization")
@@ -146,7 +152,10 @@ def link_up(guest, mode, scale=False):
     if scale:
         guest.check("tcpscale on", "TCP slots allocated=4 limit=1024")
     guest.check(f"qnet irq {mode}", "virtio-net completions by")
-    guest.check("qnet up", "virtio-net DHCP started.")
+    if address is None:
+        guest.check("qnet up", "virtio-net DHCP started.")
+    else:
+        guest.check(f"qnet static {address}", "virtio-net static /24 started.")
     for _ in range(60):
         line = guest.check("qnet", "virtio-net ")
         if "virtio-net ready" in line:
@@ -312,19 +321,123 @@ def client_smp(kernel, image, directory):
     return calls
 
 
-def scaled_connections(kernel, image, directory, wire=False):
+class EthernetScalePeer:
+    """A host-side TCP peer for a loss-free QEMU socket link."""
+
+    host_mac = bytes.fromhex("525400334455")
+    guest_mac = bytes.fromhex("525400123456")
+    host_ip = socket.inet_aton("192.0.2.1")
+    guest_ip = socket.inet_aton("192.0.2.2")
+    port = 7000
+
+    def __init__(self, connection, stream):
+        self.connection = connection
+        self.stream = stream
+        self.checksum = runpy.run_path(str(ROOT / "scripts/test-qemu-uplink.py"))["checksum"]
+
+    def send(self, source, seq, ack, flags, payload=b""):
+        tcp = bytearray(struct.pack("!HHIIBBHHH", source, self.port, seq, ack, 5 << 4, flags, 8192, 0, 0) + payload)
+        pseudo = self.host_ip + self.guest_ip + struct.pack("!BBH", 0, 6, len(tcp))
+        struct.pack_into("!H", tcp, 16, self.checksum(pseudo + tcp))
+        ip = bytearray(struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp), 0, 0x4000, 64, 6, 0,
+                                   self.host_ip, self.guest_ip))
+        struct.pack_into("!H", ip, 10, self.checksum(ip))
+        frame = (self.guest_mac + self.host_mac + b"\x08\x00" + bytes(ip) + bytes(tcp)).ljust(60, b"\0")
+        self.connection.sendall(struct.pack("!I", len(frame)) + frame)
+
+    def receive(self, target, flags, payload=b""):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            prefix = self.stream.read(4)
+            if len(prefix) != 4:
+                raise EOFError(f"QEMU socket closed while reading flow {target}")
+            size, = struct.unpack("!I", prefix)
+            if not 14 <= size <= 1514:
+                raise RuntimeError(f"Invalid QEMU frame length {size}")
+            frame = self.stream.read(size)
+            if len(frame) < 54 or frame[:14] != self.host_mac + self.guest_mac + b"\x08\x00":
+                continue
+            if frame[14] != 0x45 or frame[23] != 6 or frame[26:34] != self.guest_ip + self.host_ip:
+                continue
+            total, = struct.unpack_from("!H", frame, 16)
+            tcp = frame[34:14 + total]
+            if len(tcp) < 20:
+                continue
+            source, dest, seq, ack, offset, actual = struct.unpack_from("!HHIIBB", tcp)
+            body = tcp[(offset >> 4) * 4:]
+            if (source, dest) != (self.port, target) or actual != flags or body != payload:
+                continue
+            pseudo = self.guest_ip + self.host_ip + struct.pack("!BBH", 0, 6, len(tcp))
+            assert not self.checksum(frame[14:34]) and not self.checksum(pseudo + tcp), target
+            return seq, ack
+        raise TimeoutError(f"No TCP flags {flags:#x} with {payload!r} on flow {target}")
+
+    def open(self, source):
+        seq = source << 12
+        self.send(source, seq, 0, 0x02)
+        peer_seq, ack = self.receive(source, 0x12)
+        assert ack == seq + 1, source
+        self.send(source, seq + 1, (peer_seq + 1) & 0xffffffff, 0x10)
+        data_seq, ack = self.receive(source, 0x18, b"A")
+        assert ack == seq + 1 and data_seq == (peer_seq + 1) & 0xffffffff, source
+        peer_next = (data_seq + 1) & 0xffffffff
+        self.send(source, seq + 1, peer_next, 0x10)
+        return seq + 1, peer_next
+
+    def echo(self, source, state, payload):
+        seq, peer_seq = state
+        self.send(source, seq, peer_seq, 0x18, payload)
+        echoed, ack = self.receive(source, 0x18, payload)
+        assert ack == seq + len(payload) and echoed == peer_seq, source
+        self.send(source, ack, (peer_seq + len(payload)) & 0xffffffff, 0x10)
+
+
+def scale_ethernet(kernel, image, directory):
+    disk = Path(directory) / "wire.img"
+    shutil.copyfile(image, disk)
+    log = Transcript()
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.settimeout(30)
+        listener.listen(1)
+        with boot(kernel, disk, 4, [], wire_port=listener.getsockname()[1]) as process:
+            try:
+                connection, _ = listener.accept()
+                with connection, connection.makefile("rb") as stream:
+                    connection.settimeout(15)
+                    peer = EthernetScalePeer(connection, stream)
+                    guest = Console(process, log)
+                    link_up(guest, "on", scale=True, address="192.0.2.2")
+                    guest.check("appterm 120 /boot/TCPCHK.ELF scale-wire", "TCP scale: listening", 30)
+                    flows = [peer.open(24000 + i) for i in range(256)]
+                    guest.wait("TCP scale: 320 entries registered", 90)
+                    for i, state in enumerate(flows):
+                        peer.echo(24000 + i, state, bytes([i]))
+                    guest.wait("PASS: TCP scale 256 connections and 64 timers in one event set.", 30)
+                    guest.wait("App resources restored", 30)
+                    guest.check("tcpscale", "TCP slots allocated=256 limit=1024")
+                    guest.check("qnet down", "virtio-net stopped.")
+                    guest.check("tcpscale", "TCP slots allocated=4 limit=1024")
+            finally:
+                process.kill()
+                process.wait()
+                log.save("tcp-scale-wire.log")
+    print("PASS: 256 simultaneous host TCP streams over VirtIO and 64 timers with isolated echoes and released slots.",
+          flush=True)
+
+
+def scaled_connections(kernel, image, directory):
     disk = Path(directory) / "scale.img"
     shutil.copyfile(image, disk)
     port, log = free_port(), Transcript()
     connections = []
-    external = 256 if wire else 32
+    external = 32
     with boot(kernel, disk, 4, [port]) as process:
         guest = Console(process, log)
         try:
             link_up(guest, "on", scale=True)
             guest.check("tcpscale off", "TCP capacity change refused while link is online")
-            mode = "scale-wire" if wire else "scale"
-            guest.check(f"appterm 120 /boot/TCPCHK.ELF {mode}", "TCP scale: listening", 30)
+            guest.check("appterm 120 /boot/TCPCHK.ELF scale", "TCP scale: listening", 30)
             for i in range(external):
                 connection = socket.create_connection(("127.0.0.1", port), timeout=15)
                 connections.append(connection)
@@ -362,7 +475,7 @@ def main():
     parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.bin")
     parser.add_argument("--socket-smp", action="store_true", help="Compare four identical streams on one and four CPUs")
     parser.add_argument("--tcp-scale", action="store_true", help="Exercise the expanded TCP table and a 320-entry event set")
-    parser.add_argument("--tcp-scale-wire", action="store_true", help="Use 256 host-forwarded connections for the scale test")
+    parser.add_argument("--tcp-scale-wire", action="store_true", help="Use 256 host TCP streams over an Ethernet socket link")
     parser.add_argument("--require-scaling", action="store_true", help="Require the Task 587 scaling target of 2.5x")
     options = parser.parse_args()
     if options.require_scaling and not options.socket_smp:
@@ -371,7 +484,7 @@ def main():
     record = {}
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
         if options.tcp_scale or options.tcp_scale_wire:
-            scaled_connections(kernel, image, directory, wire=options.tcp_scale_wire)
+            (scale_ethernet if options.tcp_scale_wire else scaled_connections)(kernel, image, directory)
             return
         if options.socket_smp:
             for cpus in (1, 4):
