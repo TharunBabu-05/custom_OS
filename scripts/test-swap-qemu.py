@@ -31,6 +31,26 @@ def values(line):
     return {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", line)}
 
 
+def enable_area(guest, index, virtio_storage):
+    command = f"swapon /data/swap{index} {AREA_MIB}"
+    guest.send(command)
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        line = guest.wait("", max(0, deadline - time.monotonic()))
+        if line == "Disk swap enabled.":
+            return
+        if line.startswith("swapon "):
+            if virtio_storage:
+                guest.send("storageinfo")
+                guest.wait("VirtIO block queue submitted=")
+                # The report ends before the next monitor prompt. Read the
+                # request history so the failing opcode and result survive.
+                guest.send("swapinfo")
+                guest.wait("Swap RAM used=")
+            raise RuntimeError(f"{command!r} failed: {line}\n" + "\n".join(guest.recent))
+    raise RuntimeError(f"{command!r} did not complete:\n" + "\n".join(guest.recent))
+
+
 def boot(kernel, disk, virtio_storage=False):
     args = [str(DIAG["QEMU"]), "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76", "-smp", "1",
             "-m", "256", "-display", "none", "-monitor", "none", "-net", "none", "-serial", "stdio", "-kernel",
@@ -60,7 +80,7 @@ def run(kernel, image, mib, virtio_storage=False):
                 guest.check("datainit", "/data: OurFS v7", 180)
                 guest.check("datawrite on", "/data")
                 for i in range(AREAS):
-                    guest.check(f"swapon /data/swap{i} {AREA_MIB}", "Disk swap enabled.", 120)
+                    enable_area(guest, i, virtio_storage)
                 if virtio_storage:
                     queue_before = values(guest.check("storageinfo", "VirtIO block queue submitted="))
                 start = time.monotonic()
@@ -77,7 +97,7 @@ def run(kernel, image, mib, virtio_storage=False):
                 guest.check("swapoff", "Disk swap disabled.", 600)
                 after = values(guest.check("swapinfo", "Swap RAM used="))
                 # swapoff removed the files: the same names work again.
-                guest.check(f"swapon /data/swap0 {AREA_MIB}", "Disk swap enabled.", 120)
+                enable_area(guest, 0, virtio_storage)
                 guest.check("swapoff", "Disk swap disabled.", 120)
             finally:
                 process.kill()

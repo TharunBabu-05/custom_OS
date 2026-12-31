@@ -459,15 +459,27 @@ static void swap_on(const char *line, uintptr_t dtb)
               owner, "/", name, KFILE_READ | KFILE_WRITE | KFILE_CREATE | KFILE_EXCL | KFILE_DIRECT, &area->handle)
         : FS_NO_MEMORY;
     vfs_file_defaults(0, 0);
-    if (result == FS_OK && (kfile_truncate(owner, area->handle, size) != FS_OK || vfs_data_sync() != FS_OK)) {
-        (void)kfile_close(owner, area->handle);
-        (void)vfs_remove(name, false);
-        result = FS_IO;
+    const char *phase = got == meta ? "create" : "allocate metadata for";
+    if (result == FS_OK) {
+        phase = "reserve";
+        result = kfile_truncate(owner, area->handle, size);
+        if (result == FS_OK) {
+            phase = "sync";
+            result = vfs_data_sync();
+        }
+        if (result != FS_OK) {
+            (void)kfile_close(owner, area->handle);
+            (void)vfs_remove(name, false);
+        }
     }
     if (result != FS_OK) {
         for (unsigned i = 0; i < got; ++i) { (void)page_free((uintptr_t)area->meta[i]); }
         *area = (struct swap_area){0};
-        console_write("swapon could not create, reserve and sync the swap file.\n");
+        console_write("swapon could not ");
+        console_write(phase);
+        console_write(" the swap file: ");
+        console_write(ramfs_error(result));
+        console_write("\n");
         return;
     }
     area->slots = slots;
