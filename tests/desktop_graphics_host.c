@@ -125,6 +125,18 @@ static void widgets(void)
     assert(ui_scene_pointer(&scene, 61, 1, true) == 2);
     assert(ui_scene_pointer(&scene, 63, 63, true) == 2 && controls[2].selected == 80);
     assert(ui_scene_pointer(&scene, 0, 63, false) == 3);
+    assert(ui_scene_layout(&scene, (struct ui_rect){2, 3, 12, 35}, 2, true));
+    assert(controls[0].bounds.y == 3 && controls[0].bounds.h == 11);
+    assert(controls[1].bounds.y == 16 && controls[1].bounds.h == 10);
+    assert(controls[2].bounds.y == 28 && controls[2].bounds.h == 10);
+    assert(!ui_scene_layout(&scene, (struct ui_rect){0, 0, 1, 4}, 2, true));
+    scene.focus = 0;
+    assert(ui_scene_key(&scene, UI_END) && controls[0].selected == 2);
+    assert(ui_scene_key(&scene, UI_UP) && controls[0].selected == 1);
+    assert(ui_scene_activate(&scene, '\n') == 0);
+    assert(ui_scene_key(&scene, UI_BACKTAB) && scene.focus == 2);
+    controls[1].bounds.h = 0;
+    assert(ui_scene_key(&scene, UI_BACKTAB) && scene.focus == 0);
     uint16_t rgb[20][40] = {0};
     ui_text565(&rgb[0][0], 32, 20, 40, 1, 1, "Ill W", 0xffff, 16);
     ui_text565(&rgb[0][0], 32, 20, 40, 30, 18, "W", 0xffff, 32);

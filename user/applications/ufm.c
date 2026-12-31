@@ -207,11 +207,12 @@ static int gui_browser(struct pane *pane, bool check)
     if (!gui_open(&window, "Files")) { return 1; }
     bool ok = true, shown = false;
     struct ui_widget rows[] = {
-        {.bounds = {0, 16, GUI_WIDTH, 8}, .kind = UI_WIDGET_BUTTON},
-        {.bounds = {0, 24, GUI_WIDTH, 8}, .kind = UI_WIDGET_BUTTON},
+        {.kind = UI_WIDGET_BUTTON},
+        {.kind = UI_WIDGET_BUTTON},
     };
     struct ui_scene list;
     ui_scene_init(&list, rows, 2);
+    (void)ui_scene_layout(&list, (struct ui_rect){0, 16, GUI_WIDTH, 16}, 0, true);
     struct transfer transfer = {.input = -1, .output = -1};
     const char *status = "C copy M move R rename";
     int64_t viewer = 0;
@@ -234,7 +235,7 @@ static int gui_browser(struct pane *pane, bool check)
             struct uos_entry entry;
             unsigned index = pane->top + row;
             if (uos_readdir(pane->path, index, &entry) <= 0) { break; }
-            unsigned y = 16 + row * 8;
+            unsigned y = (unsigned)rows[row].bounds.y;
             if (index == pane->row) {
                 for (unsigned i = y * GUI_WIDTH; i < (y + 8) * GUI_WIDTH; ++i) { window.pixels[i] = 0x21ab; }
             }
@@ -284,6 +285,14 @@ static int gui_browser(struct pane *pane, bool check)
         }
         if (event.kind != CANVAS_KEY) { continue; }
         if (event.key == 'q' || event.key == CANVAS_CLOSE) { break; }
+        if (event.key == '\t') {
+            list.focus = pane->row - pane->top;
+            if (ui_scene_key(&list, event.key)) {
+                unsigned selected = pane->top + list.focus;
+                if (uos_readdir(pane->path, selected, &entry) > 0) { pane->row = selected; }
+            }
+            continue;
+        }
         if (event.key == 'C' || event.key == 'm' || event.key == 'r') {
             char source[256], target[256];
             if (uos_readdir(pane->path, pane->row, &entry) <= 0 || entry.type != UOS_FILE ||
@@ -340,7 +349,8 @@ static int gui_browser(struct pane *pane, bool check)
         }
         if (pane->row < pane->top) { pane->top = pane->row; }
         if (pane->row >= pane->top + 2) { pane->top = pane->row - 1; }
-        if (event.key == 'c' || event.key == CANVAS_COPY || event.key == '\n' || event.key == '\r' ||
+        list.focus = pane->row - pane->top;
+        if (event.key == 'c' || event.key == CANVAS_COPY || ui_scene_activate(&list, event.key) < list.count ||
             event.key == UOS_KEY_RIGHT || event.key == CANVAS_PASTE) {
             char target[256];
             if (event.key == CANVAS_PASTE) {

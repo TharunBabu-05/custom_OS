@@ -26,7 +26,7 @@ struct ui_textbox {
     char *text;
     size_t capacity, caret, view;
 };
-enum { UI_BACKSPACE = 8, UI_DELETE = 127, UI_LEFT = 256, UI_RIGHT, UI_HOME, UI_END };
+enum { UI_BACKSPACE = 8, UI_DELETE = 127, UI_LEFT = 256, UI_RIGHT, UI_HOME, UI_END, UI_UP, UI_DOWN, UI_BACKTAB };
 
 struct ui_rect ui_intersect(struct ui_rect, struct ui_rect);
 bool ui_contains(struct ui_rect, int, int);
@@ -60,11 +60,15 @@ struct ui_scene {
     unsigned count, focus, pressed;
     bool pointer_down;
 };
+/* Equal-sized boxes, with the remaining pixels assigned to the first boxes.
+ * Returns false for invalid geometry and leaves widget bounds intact. */
+bool ui_scene_layout(struct ui_scene *, struct ui_rect bounds, unsigned gap, bool vertical);
 void ui_scene_init(struct ui_scene *, struct ui_widget *, unsigned);
 void ui_scene_draw(const struct ui_scene *, const struct ui *);
 /* Return the activated widget index, or count if the event only changed focus/state. */
 unsigned ui_scene_pointer(struct ui_scene *, int x, int y, bool down);
 bool ui_scene_key(struct ui_scene *, int key);
+unsigned ui_scene_activate(const struct ui_scene *, int key);
 
 enum { UI_TERM_COLUMNS = 8, UI_TERM_ROWS = 4, UI_TERM_CELL_BYTES = 12 };
 struct ui_term_cell {

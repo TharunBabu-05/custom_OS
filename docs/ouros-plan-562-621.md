@@ -200,6 +200,15 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 36 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **600 (2026-12-31), partial.** The retained widget scene supports
+  equal-sized horizontal and vertical box layout, forward and reverse
+  focus traversal, keyboard menu selection and button activation. UFM
+  uses layout and keyboard focus for its file rows. Sanitized host tests
+  checked layout geometry, focus, menu navigation and activation. QEMU's
+  OurGUI test verified Tab changes the selected row in the file browser.
+  Settings and editor ports, nested layout and end-to-end Shift+Tab input
+  remain open.
+
 - **603 (2026-12-31), partial.** UBROWSE uses the shared HTTP/TLS connector
   for numeric IPv4 and IPv6 addresses and DNS-resolved hosts. HTTPS accepts
   the installed system trust bundle and refreshes UTC for each connection.

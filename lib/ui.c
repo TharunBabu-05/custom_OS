@@ -308,6 +308,34 @@ unsigned ui_scroll_to(struct ui_rect r, int y, unsigned total, unsigned visible)
 void ui_scene_init(struct ui_scene *scene, struct ui_widget *widgets, unsigned count)
 { *scene = (struct ui_scene){.widgets = widgets, .count = count, .focus = count, .pressed = count}; }
 
+bool ui_scene_layout(struct ui_scene *scene, struct ui_rect bounds, unsigned gap, bool vertical)
+{
+    if (!scene || !scene->count || !scene->widgets || bounds.w <= 0 || bounds.h <= 0 ||
+        (int64_t)bounds.x + bounds.w > INT_MAX || (int64_t)bounds.y + bounds.h > INT_MAX) {
+        return false;
+    }
+    unsigned length = (unsigned)(vertical ? bounds.h : bounds.w);
+    uint64_t spacing = (uint64_t)gap * (scene->count - 1);
+    if (spacing + scene->count > length) { return false; }
+    unsigned available = length - (unsigned)spacing;
+    unsigned step = available / scene->count, remainder = available % scene->count;
+    uint64_t offset = 0;
+    for (unsigned i = 0; i < scene->count; ++i) {
+        int extent = (int)(step + (i < remainder));
+        struct ui_rect row = bounds;
+        if (vertical) {
+            row.y += (int)offset;
+            row.h = extent;
+        } else {
+            row.x += (int)offset;
+            row.w = extent;
+        }
+        scene->widgets[i].bounds = row;
+        offset += (unsigned)extent + (uint64_t)gap;
+    }
+    return true;
+}
+
 void ui_scene_draw(const struct ui_scene *scene, const struct ui *ui)
 {
     for (unsigned i = 0; i < scene->count; ++i) {
@@ -355,13 +383,45 @@ unsigned ui_scene_pointer(struct ui_scene *scene, int x, int y, bool down)
 
 bool ui_scene_key(struct ui_scene *scene, int key)
 {
-    if (key == '\t' && scene->count) {
-        scene->focus = scene->focus + 1 >= scene->count ? 0 : scene->focus + 1;
-        return true;
+    if ((key == '\t' || key == UI_BACKTAB) && scene->count) {
+        unsigned focus = scene->focus;
+        for (unsigned i = 0; i < scene->count; ++i) {
+            if (key == UI_BACKTAB) {
+                focus = !focus || focus >= scene->count ? scene->count - 1 : focus - 1;
+            } else {
+                focus = focus >= scene->count - 1 ? 0 : focus + 1;
+            }
+            const struct ui_widget *w = &scene->widgets[focus];
+            if (w->bounds.w > 0 && w->bounds.h > 0) {
+                scene->focus = focus;
+                return true;
+            }
+        }
+        return false;
     }
     if (scene->focus >= scene->count) { return false; }
     struct ui_widget *w = &scene->widgets[scene->focus];
+    if ((w->kind == UI_WIDGET_MENU || w->kind == UI_WIDGET_DOCK) && w->count &&
+        (key == UI_UP || key == UI_DOWN || key == UI_HOME || key == UI_END)) {
+        unsigned at = w->selected < w->count ? w->selected : 0;
+        if (key == UI_HOME) { at = 0; }
+        if (key == UI_END) { at = w->count - 1; }
+        if (key == UI_UP && at) { --at; }
+        if (key == UI_DOWN && at < w->count - 1) { ++at; }
+        w->selected = at;
+        return true;
+    }
     return w->kind == UI_WIDGET_INPUT && w->input && ui_textbox_key(w->input, key);
+}
+
+unsigned ui_scene_activate(const struct ui_scene *scene, int key)
+{
+    if (scene->focus >= scene->count || (key != '\r' && key != '\n' && key != ' ')) { return scene->count; }
+    const struct ui_widget *w = &scene->widgets[scene->focus];
+    if (w->bounds.w <= 0 || w->bounds.h <= 0) { return scene->count; }
+    return w->kind == UI_WIDGET_BUTTON || ((w->kind == UI_WIDGET_MENU || w->kind == UI_WIDGET_DOCK) && w->count)
+        ? scene->focus
+        : scene->count;
 }
 
 static uint16_t blend565(uint16_t base, uint16_t ink, unsigned coverage)
