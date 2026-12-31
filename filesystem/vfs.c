@@ -56,6 +56,7 @@ struct vfs_mount_ref {
     char path[RAMFS_PATH_MAX];
     const struct vfs_virtual_ops *ops;
     unsigned type, refs;
+    bool created_directory;
 };
 static struct vfs_mount_ref *virtual_mounts;
 static struct vfs_mount_ref core_mounts[] = {
@@ -138,6 +139,13 @@ static enum fs_result register_mount(const char *path, unsigned type, const stru
     if (!slot) { return FS_NO_MEMORY; }
     if (mkdir) {
         enum fs_result result = ramfs_mkdir(0, path);
+        if (result == FS_EXISTS) {
+            struct fs_metadata info;
+            result = ramfs_metadata(path, &info);
+            if (result == FS_OK && (info.mode & FS_MODE_TYPE) != FS_MODE_DIR) { result = FS_NOT_DIR; }
+        } else if (result == FS_OK) {
+            slot->created_directory = true;
+        }
         if (result != FS_OK) {
             (void)kfree(slot);
             return result;
@@ -172,15 +180,17 @@ static const char *aux_path(unsigned type)
 }
 bool vfs_mounted_aux(unsigned type)
 {
-    const char *path = aux_path(type);
-    const struct vfs_mount_ref *mount = find_virtual_mount(path);
-    return mount && mount->type == type && same(mount->path, path);
+    if (!aux_path(type)) { return false; }
+    for (const struct vfs_mount_ref *mount = virtual_mounts; mount; mount = mount->next) {
+        if (mount->type == type) { return true; }
+    }
+    return false;
 }
 static bool auxiliary_mount_path(const char *path)
 {
-    const char *part = path ? path_suffix("/mnt", path) : NULL;
-    if (!part || !*part || !part[1]) { return false; }
-    size_t total = 4;
+    const char *part = path;
+    if (!part || *part != '/' || !part[1]) { return false; }
+    size_t total = 0;
     do {
         const char *name = ++part;
         while (*part && *part != '/') {
@@ -199,6 +209,13 @@ static bool auxiliary_mount_path(const char *path)
 enum fs_result vfs_mount_aux_at(const char *path, unsigned type, const struct vfs_virtual_ops *ops)
 {
     if (!aux_path(type) || !auxiliary_mount_path(path)) { return FS_BAD_ARGUMENT; }
+    /* Existing nested /mnt mounts use RAMFS backing directories. Other
+     * auxiliary mount targets must be local directories in the visible root. */
+    if (!path_suffix("/mnt", path) && !vfs_slice_ramfs(path, false)) { return FS_UNSUPPORTED; }
+    if (path_suffix("/dev", path) || path_suffix("/proc", path) || path_suffix("/exchange", path) ||
+        path_suffix("/removable", path)) {
+        return FS_BUSY;
+    }
     return register_mount(path, type, ops, true);
 }
 enum fs_result vfs_mount_aux(unsigned type, const struct vfs_virtual_ops *ops)
@@ -218,7 +235,7 @@ enum fs_result vfs_unmount_aux_at(const char *path)
             return FS_BUSY;
         }
     }
-    enum fs_result result = ramfs_remove(0, path, true);
+    enum fs_result result = mount->created_directory ? ramfs_remove(0, path, true) : FS_OK;
     if (result == FS_OK) {
         *link = mount->next;
         (void)kfree(mount);
@@ -227,8 +244,10 @@ enum fs_result vfs_unmount_aux_at(const char *path)
 }
 enum fs_result vfs_unmount_aux(unsigned type)
 {
-    if (!vfs_mounted_aux(type)) { return FS_NOT_FOUND; }
-    return vfs_unmount_aux_at(aux_path(type));
+    const char *path = aux_path(type);
+    const struct vfs_mount_ref *mount = find_virtual_mount(path);
+    if (!mount || mount->type != type || !same(mount->path, path)) { return FS_NOT_FOUND; }
+    return vfs_unmount_aux_at(path);
 }
 const struct vfs_virtual_ops *vfs_virtual(const char *path)
 {
@@ -634,7 +653,10 @@ static enum fs_result mount_v7(const struct block_device *device)
         r = ourfs_v7_reap_all(&volume, work);
         kfree(work);
     }
-    if (r == FS_OK) { v7 = volume; }
+    if (r == FS_OK) {
+        v7 = volume;
+        ++v7_revision;
+    }
     return r;
 }
 
@@ -682,9 +704,11 @@ enum fs_result vfs_data_v7_repair(const struct block_device *device, struct ourf
     if (vfs_data_v7()) {
         if (kfile_path_busy("/data", true)) { return FS_BUSY; }
         enum fs_result r = repair_v7(&v7, report);
+        ++v7_revision;
         if (r == FS_OK) {
             v7_failed = false;
-            ++v7_revision;
+        } else if (r == FS_IO || r == FS_CORRUPT) {
+            v7_failed = true;
         }
         return r;
     }
@@ -1792,6 +1816,15 @@ static struct name_cache_entry {
 } name_cache[NAME_CACHE_SLOTS];
 static bool name_cache_enabled = true;
 static uint64_t name_cache_hits, name_cache_misses;
+/* V7 lookup checks search permission on every ancestor. Cache the result
+ * only for the same effective UID/GID and filesystem revision. */
+static struct v7_name_cache_entry {
+    uint64_t revision;
+    unsigned uid, gid;
+    enum fs_result result;
+    struct fs_metadata metadata;
+    char path[RAMFS_PATH_MAX];
+} v7_name_cache[NAME_CACHE_SLOTS];
 
 static uint32_t name_hash(const char *path)
 {
@@ -1807,6 +1840,35 @@ static bool same_path(const char *a, const char *b)
         ++b;
     }
     return *a == *b;
+}
+
+static enum fs_result v7_cached_metadata(const char *path, struct fs_metadata *info)
+{
+    if (v7_failed) { return FS_IO; }
+    struct ourfs_v7_volume volume = v7_request();
+    uint32_t hash = name_hash(path);
+    struct v7_name_cache_entry *entry = &v7_name_cache[hash % NAME_CACHE_SLOTS];
+    uint64_t revision = v7_revision;
+    if (name_cache_enabled && entry->revision == revision && entry->uid == volume.uid && entry->gid == volume.gid &&
+        same_path(entry->path, path)) {
+        ++name_cache_hits;
+        if (entry->result == FS_OK) { *info = entry->metadata; }
+        return entry->result;
+    }
+    ++name_cache_misses;
+    enum fs_result r = ourfs_v7_metadata(&volume, path, info);
+    size_t length = 0;
+    while (length < sizeof(entry->path) && path[length]) { ++length; }
+    if (name_cache_enabled && (r == FS_OK || r == FS_NOT_FOUND) && length < sizeof(entry->path) &&
+        revision == v7_revision && !v7_failed) {
+        entry->revision = revision;
+        entry->uid = volume.uid;
+        entry->gid = volume.gid;
+        entry->result = r;
+        if (r == FS_OK) { entry->metadata = *info; }
+        memcpy(entry->path, path, length + 1);
+    }
+    return r;
 }
 
 static enum fs_result vfs_fat_lookup(struct fat32_volume *volume, const char *path, struct fat32_entry *entry)
@@ -1839,14 +1901,19 @@ static enum fs_result vfs_fat_lookup(struct fat32_volume *volume, const char *pa
 void vfs_name_cache_set(bool enabled)
 {
     name_cache_enabled = enabled;
-    for (unsigned i = 0; i < NAME_CACHE_SLOTS; ++i) { name_cache[i].volume = NULL; }
+    ramfs_name_cache_set(enabled);
+    for (unsigned i = 0; i < NAME_CACHE_SLOTS; ++i) {
+        name_cache[i].volume = NULL;
+        v7_name_cache[i].revision = 0;
+    }
 }
 
 void vfs_name_cache_stats(bool *enabled, uint64_t *hits, uint64_t *misses)
 {
     *enabled = name_cache_enabled;
-    *hits = name_cache_hits;
-    *misses = name_cache_misses;
+    ramfs_name_cache_stats(hits, misses);
+    *hits += name_cache_hits;
+    *misses += name_cache_misses;
 }
 
 static enum fs_result stat_path(const char *path, bool *directory)
@@ -1872,8 +1939,10 @@ static enum fs_result stat_path(const char *path, bool *directory)
     if (dp) {
         uint64_t size;
         if (vfs_data_v7()) {
-            struct ourfs_v7_volume volume = v7_request();
-            return v7_failed ? FS_IO : ourfs_v7_stat(&volume, dp, directory, &size);
+            struct fs_metadata info;
+            enum fs_result r = v7_cached_metadata(dp, &info);
+            if (r == FS_OK) { *directory = (info.mode & FS_MODE_TYPE) == FS_MODE_DIR; }
+            return r;
         }
         return extents.generation ? data_extents_stat(&extents, dp, directory, &size)
                                   : persist_stat(&data_volume, dp, directory);
@@ -1894,6 +1963,19 @@ static enum fs_result stat_path(const char *path, bool *directory)
     *directory = r == FS_OK;
     return r == FS_NOT_DIR ? FS_OK : r;
 }
+static bool canonical_absolute(const char *path)
+{
+    if (*path++ != '/') { return false; }
+    while (*path) {
+        const char *name = path;
+        while (*path && *path != '/') { ++path; }
+        size_t length = (size_t)(path - name);
+        if (!length || (name[0] == '.' && (length == 1 || (length == 2 && name[1] == '.')))) { return false; }
+        if (*path++ == 0) { return true; }
+    }
+    return false;
+}
+
 static enum fs_result resolve(
     const char *root, const char *cwd, const char *path, char *absolute, bool *directory, bool follow,
     bool allow_missing)
@@ -1903,6 +1985,20 @@ static enum fs_result resolve(
     while (input < RAMFS_PATH_MAX && path[input]) { ++input; }
     if (!input) { return FS_INVALID_PATH; }
     if (input == RAMFS_PATH_MAX) { return FS_PATH_TOO_LONG; }
+    /* A canonical absolute RAMFS path stays on one filesystem. Its cached
+     * full-path lookup already checked ancestor search permissions. Paths
+     * that need symlink expansion, normalization or a jailed root continue
+     * through the component resolver below. */
+    if (name_cache_enabled && !root && !root_overlay && canonical_absolute(path) && vfs_slice_ramfs(path, false)) {
+        struct fs_metadata info;
+        enum fs_result r = ramfs_metadata(path, &info);
+        if (r == FS_OK && (!follow || (info.mode & FS_MODE_TYPE) != FS_MODE_LINK)) {
+            memcpy(absolute, path, input + 1);
+            *directory = (info.mode & FS_MODE_TYPE) == FS_MODE_DIR;
+            return FS_OK;
+        }
+        if (r == FS_NOT_FOUND && !allow_missing) { return r; }
+    }
     size_t floor = 1;
     if (root) {
         floor = 0;
@@ -2018,7 +2114,7 @@ static enum fs_result resolve(
         }
         if (!parent && !is_dir && !fat && (follow || *p) && vfs_metadata(absolute, &mode) == FS_OK &&
             (mode.mode & FS_MODE_TYPE) == FS_MODE_LINK) {
-            if (++links > 32) { return FS_LOOP; }
+            if (++links > 40) { return FS_LOOP; }
             char target[RAMFS_PATH_MAX];
             size_t length;
             r = vfs_readlink(absolute, target, sizeof(target) - 1, &length);
@@ -2063,10 +2159,7 @@ enum fs_result vfs_metadata(const char *path, struct fs_metadata *info)
     if (union_path(path)) { return union_metadata(path, info); }
     if (vfs_on_extents(path)) { return data_extents_metadata(&extents, data_path(path), info); }
     const char *dp = data_path(path);
-    if (dp && (v7.features & OURFS_V7_OWNERS)) {
-        struct ourfs_v7_volume volume = v7_request();
-        return v7_failed ? FS_IO : ourfs_v7_metadata(&volume, dp, info);
-    }
+    if (dp && (v7.features & OURFS_V7_OWNERS)) { return v7_cached_metadata(dp, info); }
     if (!data_path(path) && !on_fat(path) && !vfs_virtual(path)) { return ramfs_metadata(path, info); }
     const struct vfs_virtual_ops *ops = vfs_virtual(path);
     if (ops) {
@@ -2864,10 +2957,20 @@ enum fs_result vfs_file_bytes(const char *path, uint64_t *bytes)
         return FS_OK;
     }
     if (vfs_data_v7() && data_path(path)) {
-        if (v7_failed) { return FS_IO; }
-        struct ourfs_v7_volume volume = v7_request();
-        enum fs_result result = ourfs_v7_stat(&volume, data_path(path), &directory, bytes);
-        return result == FS_OK && directory ? FS_IS_DIR : result;
+        struct fs_metadata info;
+        enum fs_result result = v7_cached_metadata(data_path(path), &info);
+        if (result != FS_OK) { return result; }
+        if ((info.mode & FS_MODE_TYPE) == FS_MODE_DIR) { return FS_IS_DIR; }
+        *bytes = info.bytes;
+        return FS_OK;
+    }
+    if (vfs_slice_ramfs(path, false)) {
+        struct fs_metadata info;
+        enum fs_result result = ramfs_metadata(path, &info);
+        if (result != FS_OK) { return result; }
+        if ((info.mode & FS_MODE_TYPE) == FS_MODE_DIR) { return FS_IS_DIR; }
+        *bytes = info.bytes;
+        return FS_OK;
     }
     enum fs_result r = stat_path(path, &directory);
     if (r != FS_OK) { return r; }

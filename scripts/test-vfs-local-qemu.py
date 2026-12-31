@@ -115,6 +115,17 @@ def run(kernel, image):
                 print(f"PASS: worker CPUs answered {reads['hits']} file reads from published pages with {misses} "
                       f"misses; READ ran on the calling CPU {local} times and was brokered {brokered} times "
                       f"(all slice calls: local={calls['local']} brokered={calls['brokered']}).", flush=True)
+                guest.check("appsmpshell", "OurOS EL0 shell", 20)
+                for mode, rounds in (("name-race", 256), ("v7-name-race", 24)):
+                    mark = len(log.lines)
+                    guest.check(f"run -t 120 /boot/FSCHK.ELF {mode}", "PASS: four-CPU name cache rename/unlink stress.", 125)
+                    guest.wait("child exit=0", 20)
+                    for cpu in range(4):
+                        assert f"PASS: name race CPU {cpu} rounds {rounds}" in log.lines[mark:], log.lines[mark:]
+                guest.send("exit")
+                guest.wait("App resources restored", 30)
+                guest.check("datacheck", "PASS: OurFS v7", 30)
+                print("PASS: four pinned CPUs completed RAMFS and V7 cache rename/unlink checks.", flush=True)
             finally:
                 process.kill()
                 process.wait()

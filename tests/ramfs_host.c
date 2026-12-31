@@ -397,6 +397,48 @@ static void links_and_pins(void)
     assert(ramfs_init(NULL) == FS_BAD_ARGUMENT && live == 0 && !heap_get_stats().objects);
     puts("PASS: ramfs groups, rename and publish, hard links, pinned reads past unlink, slice patches and symlinks.");
 }
+static void name_cache(void)
+{
+    int node;
+    uint64_t hits, misses, warm_hits, warm_misses;
+    assert(ramfs_init("name-cache") == FS_OK);
+    ramfs_name_cache_set(true);
+    assert(ramfs_mkdir(0, "/tmp/cache") == FS_OK);
+    assert(ramfs_lookup(0, "/tmp/cache/old", &node) == FS_NOT_FOUND);
+    ramfs_name_cache_stats(&hits, &misses);
+    assert(ramfs_lookup(0, "/tmp/cache/old", &node) == FS_NOT_FOUND);
+    ramfs_name_cache_stats(&warm_hits, &warm_misses);
+    assert(warm_hits > hits && warm_misses == misses);
+    assert(ramfs_write(0, "/tmp/cache/old", "x", 1) == FS_OK);
+    assert(ramfs_lookup(0, "/tmp/cache/old", &node) == FS_OK);
+    assert(ramfs_lookup(0, "/tmp/cache/new", &node) == FS_NOT_FOUND);
+    assert(ramfs_rename_file(0, "/tmp/cache/old", "/tmp/cache/new") == FS_OK);
+    assert(ramfs_lookup(0, "/tmp/cache/old", &node) == FS_NOT_FOUND);
+    assert(ramfs_lookup(0, "/tmp/cache/new", &node) == FS_OK);
+    assert(ramfs_chmod("/tmp/cache", 0700) == FS_OK);
+    fs_identity(1000, 1000);
+    assert(ramfs_lookup(0, "/tmp/cache/new", &node) == FS_ACCESS);
+    fs_identity(0, 0);
+    assert(ramfs_chown("/tmp/cache", 0, 2000) == FS_OK);
+    assert(ramfs_chmod("/tmp/cache", 0710) == FS_OK);
+    fs_identity(1000, 1000);
+    unsigned groups[] = {2000};
+    fs_identity_groups(groups, 1);
+    assert(ramfs_lookup(0, "/tmp/cache/new", &node) == FS_OK);
+    fs_identity_groups(NULL, 0);
+    assert(ramfs_lookup(0, "/tmp/cache/new", &node) == FS_ACCESS);
+    fs_identity(0, 0);
+    assert(ramfs_remove(0, "/tmp/cache/new", false) == FS_OK);
+    assert(ramfs_lookup(0, "/tmp/cache/new", &node) == FS_NOT_FOUND);
+    ramfs_name_cache_set(false);
+    ramfs_name_cache_stats(&hits, &misses);
+    assert(ramfs_lookup(0, "/tmp/cache", &node) == FS_OK);
+    ramfs_name_cache_stats(&warm_hits, &warm_misses);
+    assert(warm_hits == hits && warm_misses > misses);
+    ramfs_name_cache_set(true);
+    assert(ramfs_init(NULL) == FS_BAD_ARGUMENT && live == 0);
+    puts("PASS: RAMFS name cache hits, negative invalidation, rename, unlink, live traversal permissions and disable.");
+}
 int main(void)
 {
     storage = VirtualAlloc(NULL, 32 * PAGE_SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -409,6 +451,7 @@ int main(void)
     shared_files();
     permissions();
     links_and_pins();
+    name_cache();
     assert(live == 0 && heap_check() && !heap_get_stats().objects);
     VirtualFree(storage, 0, MEM_RELEASE);
     return 0;

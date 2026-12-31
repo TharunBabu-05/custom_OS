@@ -62,6 +62,8 @@ bool fs_mode_allows(const struct fs_metadata *, unsigned owner_bits);
 /* A single volatile root filesystem. Node IDs are internal, not open handles. */
 enum fs_result ramfs_init(const char *board);
 enum fs_result ramfs_lookup(int cwd, const char *path, int *node);
+void ramfs_name_cache_set(bool enabled);
+void ramfs_name_cache_stats(uint64_t *hits, uint64_t *misses);
 enum fs_result ramfs_pwd(int node, char *buffer, size_t capacity);
 enum fs_result ramfs_node_path(int node, char *buffer, size_t capacity);
 enum fs_result ramfs_list(int cwd, const char *path, ramfs_emit emit, void *context);

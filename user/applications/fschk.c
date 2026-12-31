@@ -699,6 +699,50 @@ static int descriptor_scale(void)
     return 0;
 }
 
+static int name_race_worker(unsigned cpu, bool persistent)
+{
+    char first[64], second[64];
+    const char *root = persistent ? "/data" : "/tmp";
+    snprintf(first, sizeof(first), "%s/name-race-%u-a", root, cpu);
+    snprintf(second, sizeof(second), "%s/name-race-%u-b", root, cpu);
+    if (uos_sched_control(UOS_SCHED_AFFINITY, 0, 1u << cpu)) { return 1; }
+    unsigned rounds = persistent ? 24 : 256;
+    for (unsigned i = 0; i < rounds; ++i) {
+        struct uos_entry entry;
+        if (uos_stat(first, &entry) >= 0 || uos_stat(second, &entry) >= 0 ||
+            uos_replace(first, "name-cache", 10) != 10 || uos_stat(first, &entry) || entry.bytes != 10 ||
+            uos_rename(first, second) || uos_stat(first, &entry) >= 0 || uos_stat(second, &entry) ||
+            entry.bytes != 10 || !read_prefix(second, "name-cache") || uos_remove(second, 0) ||
+            uos_stat(second, &entry) >= 0) {
+            printf("FAIL: name race CPU %u round %u\n", cpu, i);
+            return 2;
+        }
+        (void)uos_yield();
+    }
+    struct uos_cpu_schedule schedule;
+    if (uos_sched_control(UOS_SCHED_CPU_GET, 0, (uintptr_t)&schedule) || schedule.cpu != cpu) { return 3; }
+    printf("PASS: name race CPU %u rounds %u\n", cpu, rounds);
+    return 0;
+}
+
+static int name_race(bool persistent)
+{
+    int64_t children[3];
+    unsigned count = 0;
+    for (unsigned cpu = 1; cpu <= 3; ++cpu) {
+        int64_t child = uos_fork();
+        if (!child) { return name_race_worker(cpu, persistent); }
+        if (child < 0) { break; }
+        children[count++] = child;
+    }
+    int status = count == 3 ? name_race_worker(0, persistent) : 4;
+    for (unsigned i = 0; i < count; ++i) {
+        if (uos_wait(children[i])) { status = 5; }
+    }
+    if (!status) { uos_puts("PASS: four-CPU name cache rename/unlink stress.\n"); }
+    return status;
+}
+
 int app_main(void)
 {
     char mode[24];
@@ -738,6 +782,8 @@ int app_main(void)
     if (!strcmp(mode, "fb")) { return framebuffer(); }
     if (!strcmp(mode, "watch")) { return watch_case(); }
     if (!strcmp(mode, "fd-scale")) { return descriptor_scale(); }
+    if (!strcmp(mode, "name-race")) { return name_race(false); }
+    if (!strcmp(mode, "v7-name-race")) { return name_race(true); }
     if (!strcmp(mode, "lock")) { return lock_case(); }
     if (!strcmp(mode, "overlay")) { return overlay_case(); }
     if (!strcmp(mode, "reflink")) { return reflink_case(false); }

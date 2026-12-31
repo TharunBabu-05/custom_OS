@@ -200,6 +200,28 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 36 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **571 (2026-12-31), partial.** RAMFS caches positive and negative path
+  lookups for the complete caller identity, including supplementary groups.
+  OurFS v7 caches metadata and negative lookups for a matching volume
+  revision and effective UID/GID. Namespace mutations, permission changes,
+  remount and repair invalidate the appropriate entries. The VFS resolver
+  uses the cached RAMFS path for canonical absolute paths, and follows up
+  to 40 symbolic links. Auxiliary mounts can cover existing local RAMFS
+  directories, preserving their contents when unmounted; `isomountat`
+  exposes this for ISO9660. Host tests exercised stale positive and negative
+  entries, permission isolation, the 40/41-link boundary, busy mount
+  references, and repeated allocation and teardown. Four pinned QEMU
+  CPUs each completed 256 RAMFS and 24 V7 rename/unlink rounds, and the
+  V7 filesystem check passed afterward. The 10,000-lookup QEMU comparison
+  measured RAMFS positive/negative improvements of 9.3×/12.0× and V7
+  improvements of 199.4×/175.0× above the syscall floor, with both FAT32
+  cases also passing. ISO mounting outside `/mnt` passed the RAID fixture
+  test. The RAMFS and owned-file host suites passed with ASan/UBSan, and
+  all 12 parser targets passed 10,000 sanitized mutations each. Unified
+  vnode references for cwd/mmap, unrestricted filesystem
+  mount targets, and cache support for other filesystem backends remain
+  open.
+
 - **613 (2026-12-30), partial.** The RV64 supervisor vector now saves
   the shared architecture frame, including x0, sepc, sstatus, scause
   and stval. Its C trap handlers consume that frame directly, including

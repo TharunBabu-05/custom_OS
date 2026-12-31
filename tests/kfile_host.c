@@ -756,6 +756,16 @@ static void mount_references(void)
     assert(vfs_virtual("/mnt/iso/nested/file") == &iso_ops);
     assert(vfs_unmount_aux(VFS_ISO) == FS_OK && !vfs_virtual("/mnt/iso/dir/file"));
     assert(vfs_unmount_aux(VFS_FUSE) == FS_OK);
+    assert(vfs_mkdir("/tmp/media") == FS_OK);
+    assert(vfs_write("/tmp/media/retained", "original", 8) == FS_OK);
+    assert(vfs_mount_aux_at("/tmp/media", VFS_ISO, &iso_ops) == FS_OK);
+    assert(vfs_mounted_aux(VFS_ISO) && vfs_virtual("/tmp/media/other") == &iso_ops);
+    reference = vfs_mount_hold("/tmp/media/other");
+    assert(reference && vfs_unmount_aux_at("/tmp/media") == FS_BUSY);
+    vfs_mount_drop(reference);
+    assert(vfs_unmount_aux_at("/tmp/media") == FS_OK && !vfs_mounted_aux(VFS_ISO));
+    content("/tmp/media/retained", "original");
+    assert(vfs_remove("/tmp/media/retained", false) == FS_OK && vfs_remove("/tmp/media", true) == FS_OK);
     char path[32];
     struct vfs_mount_ref *many[32];
     for (unsigned round = 0; round < 3; ++round) {
@@ -773,6 +783,45 @@ static void mount_references(void)
     }
     puts("PASS: mount inventory, component boundaries, busy mount references and teardown.");
 }
+static void v7_name_cache(void)
+{
+    struct fs_metadata info;
+    uint64_t hits, misses, warm_hits, warm_misses;
+    bool enabled;
+    assert(vfs_data_enable_writes(false) == FS_OK);
+    vfs_name_cache_set(true);
+    assert(vfs_mkdir("/data/cache") == FS_OK);
+    assert(vfs_metadata("/data/cache/old", &info) == FS_NOT_FOUND);
+    vfs_name_cache_stats(&enabled, &hits, &misses);
+    assert(vfs_metadata("/data/cache/old", &info) == FS_NOT_FOUND);
+    vfs_name_cache_stats(&enabled, &warm_hits, &warm_misses);
+    assert(enabled && warm_hits == hits + 1 && warm_misses == misses);
+    assert(vfs_write("/data/cache/old", "hello", 5) == FS_OK);
+    assert(vfs_metadata("/data/cache/old", &info) == FS_OK && info.bytes == 5);
+    uint64_t before = reads;
+    assert(vfs_metadata("/data/cache/old", &info) == FS_OK && reads == before);
+    assert(vfs_write("/data/cache/old", "longer", 6) == FS_OK);
+    assert(vfs_metadata("/data/cache/old", &info) == FS_OK && info.bytes == 6);
+    assert(vfs_metadata("/data/cache/new", &info) == FS_NOT_FOUND);
+    assert(vfs_rename("/", "/data/cache/old", "/data/cache/new") == FS_OK);
+    assert(vfs_metadata("/data/cache/old", &info) == FS_NOT_FOUND);
+    assert(vfs_metadata("/data/cache/new", &info) == FS_OK && info.bytes == 6);
+    vfs_identity(1000, 1000);
+    assert(vfs_metadata("/data/cache/new", &info) == FS_OK);
+    vfs_identity(0, 0);
+    assert(vfs_chmod("/data/cache", 0700) == FS_OK);
+    assert(vfs_metadata("/data/cache/new", &info) == FS_OK);
+    vfs_identity(1000, 1000);
+    assert(vfs_metadata("/data/cache/new", &info) == FS_ACCESS);
+    vfs_identity(0, 0);
+    assert(vfs_remove("/data/cache/new", false) == FS_OK);
+    assert(vfs_metadata("/data/cache/new", &info) == FS_NOT_FOUND);
+    assert(vfs_remove("/data/cache", true) == FS_OK);
+    assert(vfs_data_v7_check() == FS_OK && !kfile_count() && heap_check());
+    puts(
+        "PASS: V7 positive/negative name cache, write size refresh, rename, unlink, credential and permission isolation.");
+}
+
 int main(int argc, char **argv)
 {
     static _Alignas(
@@ -789,9 +838,12 @@ int main(int argc, char **argv)
     assert(media && fread(media, 1, media_bytes, f) == media_bytes);
     fclose(f);
     const unsigned char *super = media + 260096 * 512;
+    bool is_v7 = !memcmp(super, "OUROSFV7", 8);
     unsigned bank =
         (unsigned)super[20] | (unsigned)super[21] << 8 | (unsigned)super[22] << 16 | (unsigned)super[23] << 24;
-    if (super[8] == 5) {
+    if (is_v7) {
+        data_min_sectors = (unsigned)(media_bytes / 512 - 260096);
+    } else if (super[8] == 5) {
         assert(bank == DATA_V5_BANK_SECTORS);
         data_min_sectors = DATA_V5_SECTORS;
     } else {
@@ -808,6 +860,11 @@ int main(int argc, char **argv)
     assert(
         heap_init() && ramfs_init("host-test") == FS_OK && vfs_mount_boot(&disk) == FS_OK &&
         vfs_mount_data(&disk) == FS_OK);
+    if (is_v7) {
+        v7_name_cache();
+        free(media);
+        return 0;
+    }
     mounted_capacity();
     cursors_and_modes();
     leases();
@@ -827,6 +884,23 @@ int main(int argc, char **argv)
     bool directory;
     assert(vfs_resolve("/", "/tmp/loop-a", canonical, &directory) == FS_LOOP);
     assert(vfs_remove("/tmp/loop-a", false) == FS_OK && vfs_remove("/tmp/loop-b", false) == FS_OK);
+    /* The last permitted link resolves; one more must fail with ELOOP. */
+    char link[32], target[32];
+    for (unsigned i = 0; i <= 40; ++i) {
+        snprintf(link, sizeof(link), "/tmp/link%u", i);
+        if (i) {
+            snprintf(target, sizeof(target), "/tmp/link%u", i - 1);
+        } else {
+            strcpy(target, "/tmp/base.txt");
+        }
+        assert(vfs_symlink("/", target, link) == FS_OK);
+    }
+    assert(vfs_resolve("/", "/tmp/link39", canonical, &directory) == FS_OK && !strcmp(canonical, "/tmp/base.txt"));
+    assert(vfs_resolve("/", "/tmp/link40", canonical, &directory) == FS_LOOP);
+    for (unsigned i = 0; i <= 40; ++i) {
+        snprintf(link, sizeof(link), "/tmp/link%u", i);
+        assert(vfs_remove(link, false) == FS_OK);
+    }
     scaled_watches();
     locking_and_watch();
     mount_references();

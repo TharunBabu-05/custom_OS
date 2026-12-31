@@ -13,6 +13,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Owned file handle test compilation failed' }
     & ./build/file-tests/test-files.exe $Image
     if ($LASTEXITCODE -ne 0) { throw 'Owned file handle tests failed' }
+    $v7Image = Join-Path $ProjectRoot "build/file-tests/names-$([Guid]::NewGuid().ToString('N')).img"
+    try {
+        python scripts/mkfs-v7.py $Image $v7Image
+        if ($LASTEXITCODE -ne 0) { throw 'V7 name cache fixture creation failed' }
+        & ./build/file-tests/test-files.exe $v7Image
+        if ($LASTEXITCODE -ne 0) { throw 'V7 name cache tests failed' }
+    } finally {
+        if (Test-Path -LiteralPath $v7Image) { Remove-Item -LiteralPath $v7Image }
+    }
     if ((Get-FileHash -LiteralPath $Image -Algorithm SHA256).Hash -ne $before) { throw 'Source image changed' }
     Write-Output 'PASS: source image SHA256 unchanged; tests write only their in-memory copy.'
 } finally { Pop-Location }

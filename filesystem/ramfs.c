@@ -21,6 +21,29 @@ static unsigned create_mask, current_uid, current_gid;
 /* Supplementary groups of the current identity (task 549). */
 static unsigned current_groups[FS_GROUPS_MAX], current_group_count;
 static uint64_t now, serial;
+/* A lookup's result is tied to the namespace and permission generation and
+ * to the complete caller identity. Inode metadata itself remains live. */
+static struct ramfs_name_entry {
+    uint64_t generation;
+    int cwd, node;
+    unsigned uid, gid, group_count, groups[FS_GROUPS_MAX];
+    enum fs_result result;
+    char path[RAMFS_PATH_MAX];
+} name_entries[64];
+static uint64_t name_generation = 1, name_hits, name_misses;
+static bool cache_names = true;
+
+void ramfs_name_cache_set(bool enabled)
+{
+    cache_names = enabled;
+    ++name_generation;
+}
+
+void ramfs_name_cache_stats(uint64_t *hits, uint64_t *misses)
+{
+    *hits = name_hits;
+    *misses = name_misses;
+}
 void ramfs_set_file_defaults(unsigned mask, uint64_t timestamp)
 {
     create_mask = mask & 0777;
@@ -88,6 +111,7 @@ static int free_node(void)
 }
 static void attach_node(int n, int parent, const char *name, unsigned inode)
 {
+    ++name_generation;
     nodes[n] = (struct node){.used = true, .parent = parent, .inode = inode};
     size_t i = 0;
     do {
@@ -125,6 +149,7 @@ static bool drop_node(int node)
         --inode->info.links;
     }
     nodes[node] = (struct node){0};
+    ++name_generation;
     return true;
 }
 static enum fs_result path_length(const char *path, size_t *length)
@@ -137,14 +162,8 @@ static enum fs_result path_length(const char *path, size_t *length)
     *length = n;
     return FS_OK;
 }
-enum fs_result ramfs_lookup(int cwd, const char *path, int *node)
+static enum fs_result lookup_uncached(int cwd, const char *path, int *node)
 {
-    if (!ready) { return FS_NOT_READY; }
-    if (!node || !valid_node(cwd) || !directory(cwd)) { return FS_BAD_ARGUMENT; }
-    size_t length;
-    enum fs_result result = path_length(path, &length);
-    if (result != FS_OK) { return result; }
-    (void)length;
     int current = *path == '/' ? 0 : cwd;
     const char *p = path;
     while (*p) {
@@ -170,6 +189,52 @@ enum fs_result ramfs_lookup(int cwd, const char *path, int *node)
     }
     *node = current;
     return FS_OK;
+}
+
+static bool same_identity(const struct ramfs_name_entry *entry)
+{
+    if (entry->uid != current_uid || entry->gid != current_gid || entry->group_count != current_group_count) {
+        return false;
+    }
+    for (unsigned i = 0; i < current_group_count; ++i) {
+        if (entry->groups[i] != current_groups[i]) { return false; }
+    }
+    return true;
+}
+
+enum fs_result ramfs_lookup(int cwd, const char *path, int *node)
+{
+    if (!ready) { return FS_NOT_READY; }
+    if (!node || !valid_node(cwd) || !directory(cwd)) { return FS_BAD_ARGUMENT; }
+    size_t length;
+    enum fs_result r = path_length(path, &length);
+    if (r != FS_OK) { return r; }
+    if (!cache_names) {
+        ++name_misses;
+        return lookup_uncached(cwd, path, node);
+    }
+    uint32_t hash = 2166136261u ^ (uint32_t)cwd;
+    for (size_t i = 0; i < length; ++i) { hash = (hash ^ (unsigned char)path[i]) * 16777619u; }
+    struct ramfs_name_entry *entry = &name_entries[hash % (sizeof(name_entries) / sizeof(name_entries[0]))];
+    if (entry->generation == name_generation && entry->cwd == cwd && same_identity(entry) && equal(path, entry->path)) {
+        ++name_hits;
+        if (entry->result == FS_OK) { *node = entry->node; }
+        return entry->result;
+    }
+    ++name_misses;
+    r = lookup_uncached(cwd, path, node);
+    if (r == FS_OK || r == FS_NOT_FOUND) {
+        entry->generation = name_generation;
+        entry->cwd = cwd;
+        entry->uid = current_uid;
+        entry->gid = current_gid;
+        entry->group_count = current_group_count;
+        for (unsigned i = 0; i < current_group_count; ++i) { entry->groups[i] = current_groups[i]; }
+        entry->result = r;
+        if (r == FS_OK) { entry->node = *node; }
+        for (size_t i = 0; i <= length; ++i) { entry->path[i] = path[i]; }
+    }
+    return r;
 }
 enum fs_result ramfs_node_path(int node, char *buffer, size_t capacity)
 {
@@ -483,6 +548,7 @@ static enum fs_result move_file(int cwd, const char *source, const char *target,
         if (!drop_node(existing)) { return FS_BAD_ARGUMENT; }
     }
     /* Reuse the source node and buffer, even when the node table is full. */
+    ++name_generation;
     nodes[node].parent = parent;
     size_t n = 0;
     do {
@@ -510,6 +576,7 @@ enum fs_result ramfs_chmod(const char *path, unsigned mode)
         struct fs_metadata *info = &inode_for(node)->info;
         if (current_uid && current_uid != info->uid) { return FS_ACCESS; }
         info->mode = (info->mode & (FS_MODE_TYPE | FS_MODE_STICKY)) | mode;
+        ++name_generation;
     }
     return r;
 }
@@ -522,6 +589,7 @@ enum fs_result ramfs_chown(const char *path, unsigned uid, unsigned gid)
         struct fs_metadata *info = &inode_for(node)->info;
         info->uid = uid;
         info->gid = gid;
+        ++name_generation;
     }
     return r;
 }
@@ -581,6 +649,7 @@ enum fs_result ramfs_readlink(const char *path, char *buffer, size_t capacity, s
 }
 static enum fs_result reset(void)
 {
+    ++name_generation;
     ready = false;
     bool good = true;
     for (int i = 0; i < RAMFS_NODES; ++i) {
@@ -618,6 +687,7 @@ enum fs_result ramfs_init(const char *board)
     r = ramfs_lookup(0, "/tmp", &tmp_node);
     if (r != FS_OK) { goto failed; }
     inode_for(tmp_node)->info.mode = FS_MODE_DIR | FS_MODE_STICKY | 0777;
+    ++name_generation;
     static const char readme[] =
         "Welcome to OurOS. This root filesystem lives in RAM.\n"
         "Commands: pwd, ls, cd, cat, mkdir, touch, write, rm, rmdir, fsinfo.\n"

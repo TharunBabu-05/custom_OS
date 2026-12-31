@@ -157,6 +157,12 @@ def raid(kernel, temp):
         g.check("isomount nvme0", "ISO mounted read-only")
         g.check("cat /mnt/iso/LINK", CONTENT.decode().strip())
         g.check("isounmount", "ISO unmounted.")
+        g.check("mkdir /tmp/disc", "> mkdir /tmp/disc")
+        g.check("write /tmp/disc/retained original", "> write /tmp/disc/retained original")
+        g.check("isomountat /tmp/disc nvme0", "ISO mounted read-only at /tmp/disc.")
+        g.check("cat /tmp/disc/LINK", CONTENT.decode().strip())
+        g.check("isounmount", "ISO unmounted.")
+        g.check("cat /tmp/disc/retained", "original")
     assert a.read_bytes() == b.read_bytes() == iso
     print("PASS: RAID-1 rebuild, automatic I/O failover, reverse rebuild and independent member readback.", flush=True)
 

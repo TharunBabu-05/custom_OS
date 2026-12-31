@@ -1230,7 +1230,7 @@ static void command(const char *line)
         console_write("md mirror|stripe|status|rebuild N|stop (QEMU NVMe)\n");
         console_write("hvtest | hvinfo | 9pmount TAG (QEMU)\n");
 #endif
-        console_write("isomount IMAGE|md0|nvme0 | isounmount\n");
+        console_write("isomount IMAGE|md0|nvme0 | isomountat TARGET IMAGE|md0|nvme0 | isounmount\n");
         console_write("mediamount IMAGE|nvme0 [PARTUUID] | mediaeject\n");
         console_write("rp1msiinfo [bus|window|vector] (Pi 5 MSI-X inventory and probes)\n");
         console_write("rp1dmatest [cached] (Pi 5 DMA scratch copy)\n");
