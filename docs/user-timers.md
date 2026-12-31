@@ -33,6 +33,8 @@ run on a worker CPU. `uos_sleep_us()` sets a scheduler deadline rounded up
 to the next counter tick and accepts up to 1,000,000 microseconds. A zero
 delay yields. Wakeup latency still depends on scheduling and interrupt load.
 `run /boot/TMRCHK.ELF clock` checks monotonicity, range and the sleep bound.
+`run /boot/TMRCHK.ELF capacity` checks all 64 shared timer slots in an otherwise
+idle guest. The default timer test can run in multiple processes concurrently.
 
 On the boot CPU, the scheduler also arms the physical timer for the
 earliest process deadline while foreground EL0 work is runnable. This

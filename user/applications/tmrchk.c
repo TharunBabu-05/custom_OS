@@ -100,7 +100,7 @@ static int lifecycle(uint64_t timer)
     return 1;
 }
 
-static int check(void)
+static int capacity(void)
 {
     uint64_t handles[UOS_TIMER_OWNER_MAX];
     for (unsigned i = 0; i < UOS_TIMER_OWNER_MAX; ++i) {
@@ -109,13 +109,21 @@ static int check(void)
         handles[i] = (uint64_t)h;
     }
     CHECK(uos_timer_open() == UOS_ENOSPC);
-    for (unsigned i = 1; i < UOS_TIMER_OWNER_MAX; ++i) { CHECK(!uos_timer_close(handles[i])); }
-    uint64_t timer = handles[0], count = 0;
+    for (unsigned i = 0; i < UOS_TIMER_OWNER_MAX; ++i) { CHECK(!uos_timer_close(handles[i])); }
+    uos_puts("PASS: timer capacity exhausted and all slots released.\n");
+    return 0;
+}
+
+static int check(void)
+{
+    int64_t opened = uos_timer_open(), closed = uos_timer_open();
+    CHECK(opened > 0 && closed > 0 && !uos_timer_close((uint64_t)closed));
+    uint64_t timer = (uint64_t)opened, count = 0;
     struct uos_timer_info info;
     CHECK(!uos_timer_info(timer, &info) && !info.deadline_ms && !info.pending);
     CHECK(uos_timer_read(timer, &count) == UOS_EAGAIN);
     CHECK(uos_timer_arm(timer, 0, 0) == UOS_ERROR && uos_timer_arm(timer, 1, UOS_TIMER_MAX_MS + 1) == UOS_ERROR);
-    CHECK(wait_timer(handles[1], 0, UOS_EVENT_HANGUP));
+    CHECK(wait_timer((uint64_t)closed, 0, UOS_EVENT_HANGUP));
     struct uos_event invalid = timer_event(timer);
     invalid.events = UOS_EVENT_WRITE;
     CHECK(uos_event_wait(&invalid, 1, 0) == UOS_ERROR);
@@ -247,6 +255,7 @@ int app_main(void)
     char mode[16], arg[24];
     if (argc == 1) { return check(); }
     if (argc >= 2 && uos_arg(1, mode, sizeof(mode)) > 0) {
+        if (argc == 2 && same(mode, "capacity")) { return capacity(); }
         if (argc == 2 && same(mode, "notify")) { return notify(); }
         if (argc == 2 && same(mode, "micro")) { return microsecond_timers(); }
         if (argc == 2 && same(mode, "active")) { return active_deadlines(); }
@@ -280,6 +289,6 @@ int app_main(void)
             }
         }
     }
-    uos_puts("Usage: tmrchk [clock | active | notify | micro | once <1..1000>]\n");
+    uos_puts("Usage: tmrchk [capacity | clock | active | notify | micro | once <1..1000>]\n");
     return 2;
 }
