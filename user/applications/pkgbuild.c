@@ -339,12 +339,19 @@ static bool inspect_release(const char *path)
         return false;
     }
     size_t total = (size_t)info.bytes;
-    unsigned char *buf = malloc(total);
-    if (!buf) { return false; }
+    size_t map_bytes = (total + 4095u) & ~(size_t)4095u;
+    int64_t address =
+        uos_mmap(NULL, map_bytes, UOS_READ | UOS_WRITE, UOS_MAP_PRIVATE | UOS_MAP_ANON | UOS_MAP_NOHUGE, 0, 0);
+    if (address < 0) {
+        uos_puts("pkgbuild: release buffer allocation failed\n");
+        return false;
+    }
+    unsigned char *buf = (void *)(uintptr_t)address;
     bool ok = false;
     size_t got = 0;
-    if (dev_read(path, buf, total, &got) && got == total && !memcmp(buf, PACKAGE_RELEASE_MAGIC, 8) && !buf[14] &&
-        !buf[15]) {
+    if (!dev_read(path, buf, total, &got) || got != total) {
+        uos_puts("pkgbuild: release read failed\n");
+    } else if (!memcmp(buf, PACKAGE_RELEASE_MAGIC, 8) && !buf[14] && !buf[15]) {
         uint32_t seq = package_u32_le(buf + 8);
         unsigned arch = buf[12], count = buf[13];
         const char *arch_name = package_arch_name(arch);
@@ -381,8 +388,7 @@ static bool inspect_release(const char *path)
             if (pos != signed_len) { ok = false; }
         }
     }
-    free(buf);
-    return ok;
+    return !uos_munmap(buf, map_bytes) && ok;
 }
 
 static bool inspect_package(const char *path)
@@ -580,11 +586,14 @@ build_release(const char *keypath, uint32_t seq, unsigned arch, const char *outp
         crypto_wipe(secret, sizeof(secret));
         return false;
     }
-    unsigned char *buf = malloc(PACKAGE_RELEASE_MAX_BYTES);
-    if (!buf) {
+    int64_t address = uos_mmap(
+        NULL, PACKAGE_RELEASE_MAX_BYTES, UOS_READ | UOS_WRITE, UOS_MAP_PRIVATE | UOS_MAP_ANON | UOS_MAP_NOHUGE, 0, 0);
+    if (address < 0) {
         crypto_wipe(secret, sizeof(secret));
+        uos_puts("pkgbuild: release buffer allocation failed\n");
         return false;
     }
+    unsigned char *buf = (void *)(uintptr_t)address;
     memset(buf, 0, PACKAGE_RELEASE_HEADER);
     memcpy(buf, PACKAGE_RELEASE_MAGIC, 8);
     package_put_u32_le(buf + 8, seq);
@@ -634,8 +643,7 @@ build_release(const char *keypath, uint32_t seq, unsigned arch, const char *outp
     crypto_wipe(secret, sizeof(secret));
     size_t total = used + PACKAGE_SIGNATURE_BYTES;
     if (ok) { ok = write_all(output, buf, total); }
-    free(buf);
-    if (!ok) { return false; }
+    if (uos_munmap(buf, PACKAGE_RELEASE_MAX_BYTES) || !ok) { return false; }
     unsigned char hash[32];
     digest(pub, 64, hash);
     print_digest("pkgtrust ", hash);

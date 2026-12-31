@@ -733,6 +733,14 @@ def acceptance_suite(archive, kernel, qemu):
             (member,) = package.namelist()
             with package.open(member) as source, disk.open("xb") as output:
                 shutil.copyfileobj(source, output)
+        ab = runpy.run_path(str(ROOT / "scripts/image-rpi5-ab.py"))
+        repository = runpy.run_path(str(ROOT / "scripts/build-repository.py"))
+        # Boot files use the large-file descriptor path needed by pkgbuild.
+        with disk.open("r+b") as media:
+            slot_a, _, exchange, _ = ab["image_partitions"](media, ab["BOOT_LAYOUT"])
+            source = ab["Fat"](media, *exchange[1:])
+            slot = ab["Fat"](media, *slot_a[1:])
+            slot.add_file(b"REL2    ORB", source.contents(b"REL2    ORB", repository["RELEASE_MAX_BYTES"]))
 
         def check(guest, slot, status):
             guest.boot(data_expected="/data: OurFS v7 read-only", enable_v7=False)
@@ -773,6 +781,8 @@ def acceptance_suite(archive, kernel, qemu):
             g.expect("exit", "App resources restored")
             g.expect("fileinfo", "Open files: 0/")
             g.expect("exchange on", "FAT32 file writes enabled")
+            g.monitor_app("appterm 30 /boot/PKGBUILD.ELF inspect /boot/REL2.ORB",
+                          r"pkgbuild: OUROSOS1 seq=2 arch=aarch64 files=2", timeout=30)
             pin = g.expect("cat /exchange/TRUST.TXT", r"^([a-f0-9]{64})\s*$").group(1)
             g.expect(f"pkgtrust {pin}", "Package signing key pinned.")
             cut_staging(g, 2, "A")
