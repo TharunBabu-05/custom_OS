@@ -122,10 +122,13 @@ frames. `desktop stats` reports the frame and pixel totals in monitor preview mo
 
 ### OurGUI workspaces and editor recovery
 
-Press **Ctrl+L** or click **Apps** to open the launcher. Use the arrow
-keys or Tab to highlight an app and Enter to open it. Ctrl+W cycles
-through windows, including minimized windows. **Save workspace** records
-the launched apps, their window geometry and stacking order. A missing
+Press **Ctrl+L** or click the app launcher to open it. Use the arrow keys or
+Tab to highlight an app and Enter to open it. The launcher shows the active
+workspace number. **Ctrl+G** cycles through four workspaces and **Ctrl+T**
+moves the focused window to the next one and follows it there. **Ctrl+W**
+cycles through windows in the active workspace, including minimized
+windows. **Save workspace** records the launched apps, their window
+geometry, stacking order and workspace assignments. A missing
 app raises a notice that Escape or a click dismisses while the other
 workspace apps continue opening.
 

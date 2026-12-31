@@ -8,6 +8,7 @@ enum {
     TASKBAR = 16,
     WORK_HEIGHT = CANVAS_HEIGHT - TASKBAR,
     LAUNCH_WIDTH = 40,
+    WORKSPACES = 4,
     TAB_WIDTH = (CANVAS_WIDTH - LAUNCH_WIDTH) / GUI_WINDOWS
 };
 struct window {
@@ -16,6 +17,7 @@ struct window {
     struct ui_rect rect;
     uint64_t order;
     int64_t activity;
+    unsigned desktop;
     bool live, minimized;
     int workspace_slot;
 };
@@ -24,6 +26,7 @@ struct workspace_entry {
     char command[256];
     int64_t pid;
     uint64_t order;
+    unsigned desktop;
     bool minimized, enrolled, transient;
 };
 static struct {
@@ -51,7 +54,7 @@ static struct {
     uint32_t pixels[CANVAS_WIDTH * CANVAS_HEIGHT];
     uint64_t sequence;
     int focus, drag, capture, x, y;
-    unsigned buttons, opened, closed, peak;
+    unsigned buttons, opened, closed, peak, workspace;
     bool resize, launcher, saving, open_file;
     unsigned launcher_row;
     char file[128];
@@ -108,11 +111,11 @@ static void refresh_launcher(void)
     if (desktop.launcher_row >= launch_rows()) { desktop.launcher_row = 0; }
 }
 
-static bool workspace_row(char *line)
+static bool workspace_row(char *line, bool has_desktop)
 {
     if (workspace.count == GUI_WINDOWS) { return false; }
-    unsigned value[5];
-    for (unsigned i = 0; i < 5; ++i) {
+    unsigned value[6] = {0};
+    for (unsigned i = 0; i < (has_desktop ? 6u : 5u); ++i) {
         char *space = strchr(line, ' ');
         if (!space) { return false; }
         *space = 0;
@@ -121,14 +124,15 @@ static bool workspace_row(char *line)
     }
     struct app_args args;
     if (value[2] < 48 || value[3] < 32 || value[0] + value[2] > CANVAS_WIDTH || value[1] + value[3] > WORK_HEIGHT ||
-        value[4] > 1 || *line != '/' || strlen(line) >= sizeof(workspace.entries[0].command) ||
-        !app_args_parse(line, &args)) {
+        value[4] > 1 || value[5] >= WORKSPACES || *line != '/' ||
+        strlen(line) >= sizeof(workspace.entries[0].command) || !app_args_parse(line, &args)) {
         return false;
     }
     struct workspace_entry *entry = &workspace.entries[workspace.count++];
     entry->order = ++desktop.sequence;
     entry->rect = (struct ui_rect){value[0], value[1], value[2], value[3]};
     entry->minimized = value[4] != 0;
+    entry->desktop = value[5];
     (void)strlcpy(entry->command, line, sizeof(entry->command));
     return true;
 }
@@ -153,7 +157,8 @@ static void workspace_load(void)
     if (ok) {
         data[info.bytes] = 0;
         char *line = data;
-        ok = strlen(data) == info.bytes && !strncmp(data, "OurGUI 1\n", 9);
+        bool has_desktop = !strncmp(data, "OurGUI 2\n", 9);
+        ok = strlen(data) == info.bytes && (has_desktop || !strncmp(data, "OurGUI 1\n", 9));
         line += 9;
         while (ok && *line) {
             char *end = strchr(line, '\n');
@@ -162,7 +167,7 @@ static void workspace_load(void)
                 break;
             }
             *end = 0;
-            ok = workspace_row(line);
+            ok = workspace_row(line, has_desktop);
             line = end + 1;
         }
     }
@@ -200,8 +205,9 @@ static void workspace_save(bool live_only)
         entry->rect = win->rect;
         entry->minimized = win->minimized;
         entry->order = win->order;
+        entry->desktop = win->desktop;
     }
-    char data[1536] = "OurGUI 1\n";
+    char data[1536] = "OurGUI 2\n";
     size_t used = 9;
     bool written[GUI_WINDOWS] = {0};
     for (unsigned i = 0; i < workspace.count; ++i) {
@@ -215,8 +221,8 @@ static void workspace_save(bool live_only)
         const struct workspace_entry *entry = &workspace.entries[first];
         if (entry->transient || ((live_only || entry->enrolled) && !live[first])) { continue; }
         int n = snprintf(
-            data + used, sizeof(data) - used, "%d %d %d %d %u %s\n", entry->rect.x, entry->rect.y, entry->rect.w,
-            entry->rect.h, entry->minimized, entry->command);
+            data + used, sizeof(data) - used, "%d %d %d %d %u %u %s\n", entry->rect.x, entry->rect.y, entry->rect.w,
+            entry->rect.h, entry->minimized, entry->desktop, entry->command);
         if (n < 0 || (size_t)n >= sizeof(data) - used) { return; }
         used += (size_t)n;
     }
@@ -250,6 +256,7 @@ static void launch_command(const char *command, const char *name, const char *fi
         .rect = {10 + (int)slot * 34, 10 + (int)slot * 24, 118, 74},
         .pid = pid,
         .order = ++desktop.sequence,
+        .desktop = desktop.workspace,
         .enrolled = true,
         .transient = file != NULL};
     (void)strlcpy(workspace.entries[slot].command, command, sizeof(workspace.entries[slot].command));
@@ -319,11 +326,12 @@ static unsigned count_windows(void)
     for (unsigned i = 0; i < GUI_WINDOWS; ++i) { count += desktop.windows[i].live; }
     return count;
 }
+static bool in_workspace(const struct window *win) { return win->live && win->desktop == desktop.workspace; }
 static int top(void)
 {
     int position = -1;
     for (unsigned i = 0; i < GUI_WINDOWS; ++i) {
-        if (desktop.windows[i].live && !desktop.windows[i].minimized &&
+        if (in_workspace(&desktop.windows[i]) && !desktop.windows[i].minimized &&
             (position < 0 || desktop.windows[i].order > desktop.windows[position].order)) {
             position = (int)i;
         }
@@ -341,12 +349,14 @@ static bool paint_region(int canvas, struct ui_rect damage)
 {
     struct ui_rect clip = ui_intersect(screen, damage);
     if (clip.w <= 0 || clip.h <= 0) { return true; }
+    char launcher_label[] = "1 App";
+    launcher_label[0] = (char)('1' + desktop.workspace);
     for (int y = clip.y; y < clip.y + clip.h; ++y) {
         for (int x = clip.x; x < clip.x + clip.w; ++x) {
             const struct window *front = NULL;
             for (unsigned i = 0; i < GUI_WINDOWS; ++i) {
                 const struct window *win = &desktop.windows[i];
-                if (win->live && !win->minimized && ui_contains(win->rect, x, y) &&
+                if (in_workspace(win) && !win->minimized && ui_contains(win->rect, x, y) &&
                     (!front || win->order > front->order)) {
                     front = win;
                 }
@@ -382,11 +392,12 @@ static bool paint_region(int canvas, struct ui_rect damage)
                 unsigned slot = (unsigned)x / TAB_WIDTH, column = (unsigned)x % TAB_WIDTH;
                 if (slot >= GUI_WINDOWS) { slot = GUI_WINDOWS - 1; }
                 const struct window *tab = &desktop.windows[slot];
-                pixel = tab->live && column < TAB_WIDTH - 2 ? (tab->minimized                        ? 0xff354557
-                                                                   : slot == (unsigned)desktop.focus ? 0xff28569a
-                                                                                                     : 0xff243044)
-                                                            : 0xff101923;
-                if (tab->live && column >= 3 && column < TAB_WIDTH - 3 && y >= WORK_HEIGHT + 4 &&
+                pixel = in_workspace(tab) && column < TAB_WIDTH - 2
+                    ? (tab->minimized                        ? 0xff354557
+                           : slot == (unsigned)desktop.focus ? 0xff28569a
+                                                             : 0xff243044)
+                    : 0xff101923;
+                if (in_workspace(tab) && column >= 3 && column < TAB_WIDTH - 3 && y >= WORK_HEIGHT + 4 &&
                     y < WORK_HEIGHT + 12) {
                     unsigned index = (column - 3) / 8, ch = (unsigned char)tab->title[index];
                     if (index < strlen(tab->title) && ch >= 32 && ch <= 126 &&
@@ -395,9 +406,9 @@ static bool paint_region(int canvas, struct ui_rect damage)
                     }
                 }
                 if (x >= CANVAS_WIDTH - LAUNCH_WIDTH) {
-                    pixel = glyph("Apps", x - (CANVAS_WIDTH - LAUNCH_WIDTH + 4), y - WORK_HEIGHT - 4) ? 0xffffffff
-                        : desktop.launcher                                                            ? 0xff28569a
-                                                                                                      : 0xff354557;
+                    pixel = glyph(launcher_label, x - (CANVAS_WIDTH - LAUNCH_WIDTH), y - WORK_HEIGHT - 4) ? 0xffffffff
+                        : desktop.launcher                                                                ? 0xff28569a
+                                                                                                          : 0xff354557;
                 }
             }
             if (desktop.launcher && ui_contains(menu, x, y)) {
@@ -498,6 +509,7 @@ static int open_window(const char *peer, const struct gui_message *request, int 
         .rect = {10 + (int)slot * 34, 10 + (int)slot * 24, 118, 74},
         .order = ++desktop.sequence,
         .activity = uos_time_ms(),
+        .desktop = desktop.workspace,
         .live = true,
         .workspace_slot = -1};
     for (unsigned i = 0; i < workspace.count; ++i) {
@@ -509,6 +521,7 @@ static int open_window(const char *peer, const struct gui_message *request, int 
             win->rect = entry->rect;
             win->minimized = entry->minimized;
             win->order = entry->order;
+            win->desktop = entry->desktop;
             break;
         }
     }
@@ -576,10 +589,10 @@ static bool receive(unsigned socket, int canvas)
                 struct ui_rect dirty = damage_rect(win, &request), covers[GUI_WINDOWS + 2];
                 unsigned count = 0;
                 desktop.pixels_requested += (unsigned)dirty.w * (unsigned)dirty.h;
-                if (!win->minimized) {
+                if (in_workspace(win) && !win->minimized) {
                     for (unsigned i = 0; i < GUI_WINDOWS; ++i) {
                         const struct window *front = &desktop.windows[i];
-                        if (front->live && !front->minimized && front->order > win->order) {
+                        if (in_workspace(front) && !front->minimized && front->order > win->order) {
                             covers[count++] = front->rect;
                         }
                     }
@@ -646,12 +659,25 @@ static bool input(unsigned socket, int canvas, struct canvas_input event)
             }
             return true;
         }
+        if (key == 7 || key == 20) { /* Ctrl+G switches; Ctrl+T takes the focused window along. */
+            unsigned next = (desktop.workspace + 1) % WORKSPACES;
+            if (key == 20 && desktop.focus >= 0) {
+                struct window *win = &desktop.windows[desktop.focus];
+                win->desktop = next;
+                win->order = ++desktop.sequence;
+                workspace_save(false);
+            }
+            desktop.workspace = next;
+            desktop.focus = top();
+            desktop.drag = desktop.capture = -1;
+            return render(canvas, screen);
+        }
         if (key == 23) {
             int previous = desktop.focus;
             for (unsigned i = 1; i <= GUI_WINDOWS; ++i) {
                 unsigned slot = (unsigned)(desktop.focus + i + GUI_WINDOWS) % GUI_WINDOWS;
                 struct window *win = &desktop.windows[slot];
-                if (!win->live) { continue; }
+                if (!in_workspace(win)) { continue; }
                 win->order = ++desktop.sequence;
                 win->minimized = false;
                 desktop.focus = (int)slot;
@@ -703,8 +729,8 @@ static bool input(unsigned socket, int canvas, struct canvas_input event)
             desktop.capture = -1;
             if (event.y >= WORK_HEIGHT && event.x >= 0 && event.x < CANVAS_WIDTH) {
                 unsigned slot = (unsigned)event.x / TAB_WIDTH;
-                struct window *win = &desktop.windows[slot];
-                if (win->live) {
+                if (slot < GUI_WINDOWS && in_workspace(&desktop.windows[slot])) {
+                    struct window *win = &desktop.windows[slot];
                     win->minimized = false;
                     win->order = ++desktop.sequence;
                     desktop.focus = (int)slot;
@@ -716,7 +742,7 @@ static bool input(unsigned socket, int canvas, struct canvas_input event)
             int slot = -1;
             for (unsigned i = 0; i < GUI_WINDOWS; ++i) {
                 struct window *win = &desktop.windows[i];
-                if (win->live && !win->minimized && ui_contains(win->rect, event.x, event.y) &&
+                if (in_workspace(win) && !win->minimized && ui_contains(win->rect, event.x, event.y) &&
                     (slot < 0 || win->order > desktop.windows[slot].order)) {
                     slot = (int)i;
                 }

@@ -209,6 +209,13 @@ what is still open.
   checks. Full C11, a 30-program test matrix and a whole-compiler bootstrap
   remain open.
 
+- **598 (2026-12-31), partial.** OurGUI has four workspaces with independent
+  window visibility, hit testing and keyboard focus. Ctrl+G switches and
+  Ctrl+T takes the focused window along. Layout files retain workspace
+  assignments and older layouts open on workspace one. QEMU checked
+  screenshot regions while switching, moving, resizing and closing
+  windows. The 30 FPS drag benchmark and physical HDMI capture remain open.
+
 - **599 (2026-12-31), partial.** The GUI terminal decodes UTF-8 across PTY
   reads, attaches combining marks to a base cell, reserves two columns for
   wide CJK and common emoji, and copies complete UTF-8 cells to the clipboard.

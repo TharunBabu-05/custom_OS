@@ -221,7 +221,7 @@
     },
     "QEMU desktop and audio": {
       "maturity": "works",
-      "source_sha256": "570c44efd76f7def271bb5121696319793dfe40185b9e99841ac50a979aa5009",
+      "source_sha256": "64ba92341d66fc996cebe1c4ae80e208f30370a1cf608bce000a8e697a22c987",
       "physical_captures": 0,
       "documentation_links": 2,
       "last_capture": null,
@@ -231,7 +231,7 @@
     },
     "Pi 5 HDMI desktop and audio": {
       "maturity": "unproven",
-      "source_sha256": "cc9abb2d67035d446d12fc931dc4c413a0ba8a273fcd40c0ebb1435e61ef9ec7",
+      "source_sha256": "50637f224912e05c193e886ccfbeb310b5dc0b033345bf5cf44a51b9962a3a15",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

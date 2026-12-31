@@ -381,6 +381,18 @@ def ourgui(guest):
                        lambda screen: pixel(screen, 920, 444) == bytes((40, 86, 154)) and
                            pixel(screen, 886, 420) == bytes((36, 48, 68)),
                        "Second EL0 window did not appear with exclusive title focus")
+    guest.pointer(965, 460, True)
+    guest.pointer(965, 460, False)
+    guest.chord("ctrl", "g")
+    guest.await_screen("ourgui-empty-workspace",
+                       lambda screen: pixel(screen, 920, 444) == pixel(screen, 886, 420) == bytes((20, 32, 44)),
+                       "Switching to an empty workspace left a window visible")
+    for _ in range(3):
+        guest.chord("ctrl", "g")
+    guest.await_screen("ourgui-original-workspace",
+                       lambda screen: pixel(screen, 920, 444) == bytes((40, 86, 154)) and
+                           pixel(screen, 886, 420) == bytes((36, 48, 68)),
+                       "Returning to a workspace did not restore its focus and windows")
     guest.pointer(899, 421, True)
     guest.pointer(954, 427)
     guest.pointer(954, 427, False)
@@ -393,6 +405,11 @@ def ourgui(guest):
     guest.await_screen("ourgui-window-resized",
                        lambda screen: region(screen,1070,447,1082,480)!=region(moved,1070,447,1082,480),
                        "The window did not expand when its resize corner was dragged")
+    guest.chord("ctrl", "t")
+    guest.await_screen("ourgui-moved-workspace-window",
+                       lambda screen: pixel(screen, 940, 425) == bytes((40, 86, 154)) and
+                           pixel(screen, 886, 420) == bytes((20, 32, 44)),
+                       "Moving the focused window to the next workspace did not isolate it")
     guest.keyboard(["q"])
     guest.await_screen("ourgui-window-closed",
                        lambda screen: pixel(screen, 940, 425) != bytes((40, 86, 154)),
