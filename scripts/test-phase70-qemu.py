@@ -41,7 +41,8 @@ def run_dual_desktop(kernel: Path) -> None:
             "-net", "none", "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=on", "-kernel",
             str(kernel.with_suffix(".bin")), "-append", "ouros.startup=monitor", "-global",
             "virtio-mmio.force-legacy=false", "-device", "virtio-gpu-device,id=gpu0,max_outputs=2",
-            "-device", "virtio-tablet-device", "-device", "virtio-keyboard-device"]
+            "-device", "virtio-tablet-device", "-device", "virtio-keyboard-device",
+            "-device", "virtio-multitouch-device"]
     evidence = Evidence(args, "gpu-span")
     with evidence.start(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
         guest, failure = None, None
@@ -118,18 +119,47 @@ def run_dual_desktop(kernel: Path) -> None:
                 guest.pointer(470, 45, False)
                 await_views("after", lambda views: pixel(views, 536, 40) == focused and pixel(views, 150, 40) != focused)
                 evidence.assertion("two distinct physical scanouts and focused terminal moved to head 1")
+
+                def touch_event(kind, slot, axis="x", value=0):
+                    tracking = -1 if kind in ("end", "cancel") else slot + 1
+                    return {"type": "mtt", "data": {"type": kind, "slot": slot, "tracking-id": tracking,
+                                                     "axis": axis, "value": value}}
+
+                def touch_frame(events):
+                    guest.rpc("input-send-event", events=events)
+                    time.sleep(0.15)
+
+                def position(slot, x, y):
+                    return [touch_event("data", slot, "x", x), touch_event("data", slot, "y", y)]
+
+                touch_frame([touch_event("begin", 0)] + position(0, 21000, 10000))
+                touch_frame([touch_event("end", 0)])
+                touch_frame([touch_event("begin", 0)] + position(0, 12000, 12000))
+                touch_frame([touch_event("begin", 1)] + position(1, 20000, 12000))
+                touch_frame([touch_event("update", 0)] + position(0, 12000, 15500) +
+                            [touch_event("update", 1)] + position(1, 20000, 15500))
+                touch_frame([touch_event("update", 0)] + position(0, 8000, 15500) +
+                            [touch_event("update", 1)] + position(1, 25000, 15500))
+                touch_frame([touch_event("end", 1), touch_event("end", 0)])
+                guest.send("desktop stats")
+                stats = guest.wait("Desktop frames=")
+                gestures = {key: int(value) for key, value in re.findall(r"(touch_\w+)=(\d+)", stats)}
+                assert gestures == {"touch_taps": 1, "touch_scrolls": 1, "touch_pinches": 1}, stats
+                evidence.assertion("VirtIO multitouch tap, two-finger scroll and pinch")
                 guest.send("desktop off")
                 guest.wait("desktop off")
+                guest.send("gpu display status")
+                assert "cursor_visible=no" in guest.wait("GPU display active frames=")
                 guest.send("gpu display off")
                 guest.wait("GPU display released")
                 start = len(guest.log)
                 guest.send("resinfo")
                 row = guest.wait("Resource claims:")
                 claims = guest.log[start:]
-                # Keyboard and tablet each keep MMIO and DMA claims after
+                # Keyboard, tablet and touch each keep MMIO and DMA claims after
                 # the GPU releases its transport and framebuffer.
-                assert row == "Resource claims: 8/16", row
-                assert sum("owner=virtio-input " in line for line in claims) == 4, claims
+                assert row == "Resource claims: 10/16", row
+                assert sum("owner=virtio-input " in line for line in claims) == 6, claims
                 assert not any("owner=desktop-gpu" in line for line in claims), claims
         except BaseException as error:
             failure = error
@@ -142,7 +172,7 @@ def run_dual_desktop(kernel: Path) -> None:
             evidence.finish(process, failure, killed)
             if guest:
                 guest.close()
-    print("PASS: two distinct VirtIO GPU scanout images and a pointer-driven window drag across heads.")
+    print("PASS: two VirtIO GPU scanouts, hardware cursor movement, window drag, and multitouch gestures.")
 
 
 def make_fat32_sd_image(path: Path) -> None:

@@ -38,7 +38,8 @@ struct input {
     int x, y, wheel;
     int32_t minimum[2], maximum[2];
     unsigned modifiers, owned, buttons;
-    bool caps, absolute, changed;
+    bool caps, absolute, changed, multitouch;
+    struct input_touch touch;
 };
 static struct input devices[DEVICES];
 static unsigned active, next;
@@ -64,6 +65,19 @@ static void offer(struct input *device, unsigned id)
     device->owned |= 1u << id;
     __asm__ volatile("dmb sy" ::: "memory");
     q->avail.index = at + 1;
+}
+static bool absolute_range(uintptr_t mmio, unsigned code, int32_t *minimum, int32_t *maximum)
+{
+    volatile uint8_t *config = (volatile uint8_t *)(mmio + 0x100);
+    config[0] = 0x12;
+    config[1] = (uint8_t)code;
+    __asm__ volatile("dmb sy" ::: "memory");
+    if (config[2] < 20) { return false; }
+    int32_t lo = (int32_t)read_reg(mmio, 0x108), hi = (int32_t)read_reg(mmio, 0x10c);
+    if (hi <= lo) { return false; }
+    *minimum = lo;
+    *maximum = hi;
+    return true;
 }
 static bool start(uintptr_t mmio, struct input *d)
 {
@@ -93,20 +107,12 @@ static bool start(uintptr_t mmio, struct input *d)
     memset(q, 0, sizeof(*q));
     q->avail.flags = 1;
     *d = (struct input){.mmio = mmio, .ring = q};
+    int32_t slot_min, slot_max;
+    d->multitouch = absolute_range(mmio, 47, &slot_min, &slot_max) && slot_min == 0 && slot_max >= 1;
     for (unsigned axis = 0; axis < 2; ++axis) {
-        volatile uint8_t *config = (volatile uint8_t *)(mmio + 0x100);
-        config[0] = 0x12;
-        config[1] = (uint8_t)axis;
-        __asm__ volatile("dmb sy" ::: "memory");
         d->minimum[axis] = 0;
         d->maximum[axis] = 32767;
-        if (config[2] >= 20) {
-            int32_t lo = (int32_t)read_reg(mmio, 0x108), hi = (int32_t)read_reg(mmio, 0x10c);
-            if (hi > lo) {
-                d->minimum[axis] = lo;
-                d->maximum[axis] = hi;
-            }
-        }
+        (void)absolute_range(mmio, d->multitouch ? 53 + axis : axis, &d->minimum[axis], &d->maximum[axis]);
     }
     for (unsigned i = 0; i < EVENTS; ++i) {
         q->desc[i].address = (uintptr_t)&q->events[i];
@@ -224,6 +230,36 @@ static int key(struct input *d, struct event event)
 
 static int handle(struct input *d, struct event e)
 {
+    if (d->multitouch) {
+        struct input_touch *touch = &d->touch;
+        if (!e.type && e.code == 3) { *touch = (struct input_touch){0}; } /* SYN_DROPPED */
+        if (!e.type && !e.code) {
+            uint64_t hz = timer_frequency(), now = timer_ticks();
+            struct input_gesture gesture = input_touch_frame(touch, (now / hz) * 1000 + (now % hz) * 1000 / hz);
+            if (gesture.pointer) { fb_desktop_gesture(&gesture); }
+        } else if (e.type == 3) {
+            if (e.code == 47) {
+                touch->selected = (unsigned)e.value;
+            } else if (touch->selected < INPUT_TOUCH_SLOTS) {
+                struct input_touch_contact *contact = &touch->slots[touch->selected];
+                if (e.code == 57) {
+                    if (e.value >= 0 && (!contact->active || contact->tracking != e.value)) {
+                        if (contact->active) { touch->tap_candidate = false; }
+                        *contact = (struct input_touch_contact){.active = true, .tracking = e.value};
+                    } else if (e.value < 0) {
+                        contact->active = false;
+                    }
+                } else if (e.code == 53) {
+                    contact->x = input_absolute(e.value, d->minimum[0], d->maximum[0]);
+                    contact->has_x = true;
+                } else if (e.code == 54) {
+                    contact->y = input_absolute(e.value, d->minimum[1], d->maximum[1]);
+                    contact->has_y = true;
+                }
+            }
+        }
+        return CONSOLE_NO_INPUT;
+    }
     if (e.type == 1) { return key(d, e); }
     if ((e.type == 2 || e.type == 3) && e.code <= 1) {
         bool absolute = e.type == 3;

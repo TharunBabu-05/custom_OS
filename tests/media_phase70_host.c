@@ -261,12 +261,47 @@ static void test_bcm2836_irq_and_mmu(void)
     puts("PASS: BCM2836 local IRQ controller and MMU_BCM283X identity device/RAM policy.");
 }
 
+static void test_touch(void)
+{
+    struct input_touch state = {0};
+    state.slots[0] = (struct input_touch_contact){.x = 1000, .y = 2000, .active = true, .has_x = true};
+    assert(!input_touch_frame(&state, 5).pointer);
+    state.slots[0].has_y = true;
+    struct input_gesture out = input_touch_frame(&state, 10);
+    assert(out.pointer && !out.tap && out.x == 1000);
+    state.slots[0].active = false;
+    assert(input_touch_frame(&state, 30).tap);
+    state.slots[0].active = true;
+    (void)input_touch_frame(&state, 50);
+    state.slots[0].x += 2000;
+    (void)input_touch_frame(&state, 60);
+    state.slots[0].active = false;
+    assert(!input_touch_frame(&state, 70).tap);
+    state.slots[0].active = true;
+    state.slots[1] = (struct input_touch_contact){.x = 5000, .y = 2000, .active = true, .has_x = true, .has_y = true};
+    (void)input_touch_frame(&state, 80);
+    state.slots[0].y += 2048;
+    state.slots[1].y += 2048;
+    out = input_touch_frame(&state, 100);
+    assert(out.wheel == -2 && !out.zoom && !out.tap);
+    state.slots[1].x += 8192;
+    assert(input_touch_frame(&state, 120).zoom == 1);
+    state.slots[1].x -= 8192;
+    assert(input_touch_frame(&state, 140).zoom == -1);
+    state.slots[1].active = false;
+    (void)input_touch_frame(&state, 160);
+    state.slots[0].active = false;
+    assert(!input_touch_frame(&state, 180).tap);
+    puts("PASS: touch tap, movement cancellation, two-finger scroll and bidirectional pinch.");
+}
+
 int main(int argc, char **argv)
 {
     assert(
         input_absolute(-100, -100, 100) == 0 && input_absolute(0, -100, 100) == 16383 &&
         input_absolute(200, -100, 100) == 32767 && input_absolute(0, INT32_MIN, INT32_MAX) == 16383);
     assert(input_relative(10, 20) == 30 && input_relative(32760, 20) == 32767 && input_relative(-32760, -20) == -32767);
+    test_touch();
     test_edid();
     test_uac1_and_pcm();
     test_video_conversion_and_gpu();

@@ -16,6 +16,7 @@
 #include "accounts.h"
 #include "crypto.h"
 #include "virtio_gpu.h"
+#include "input_axis.h"
 #include <string.h>
 
 enum {
@@ -43,6 +44,7 @@ static struct {
     unsigned order[WINDOWS], focus, buttons;
     int x, y, drag_x, drag_y, pending;
     uint64_t redraw_at, refresh_at, painted_pixels, frames;
+    uint64_t touch_taps, touch_scrolls, touch_pinches;
     uint64_t canvas_frame_at;
     unsigned canvas_latency[64], canvas_sample_count, canvas_sample_next;
     struct ui_tiles damage;
@@ -1385,6 +1387,25 @@ void fb_desktop_pointer(int x, int y, bool absolute, unsigned buttons, int wheel
     vfs_identity(previous.uid, previous.gid);
 }
 
+void fb_desktop_gesture(const struct input_gesture *gesture)
+{
+    if (!desktop.active || lock.active) { return; }
+    if (gesture->tap) {
+        ++desktop.touch_taps;
+        fb_desktop_pointer(gesture->x, gesture->y, true, 1, 0);
+    }
+    if (gesture->wheel) { ++desktop.touch_scrolls; }
+    if (gesture->zoom) {
+        ++desktop.touch_pinches;
+        bool large = gesture->zoom > 0;
+        if (large != desktop.large_text) {
+            desktop.large_text = large;
+            damage(screen());
+        }
+    }
+    fb_desktop_pointer(gesture->x, gesture->y, true, 0, gesture->wheel);
+}
+
 int fb_desktop_focus_key(void)
 {
     if (!desktop.active || lock.active) { return CONSOLE_NO_INPUT; }
@@ -1602,6 +1623,12 @@ bool fb_desktop_command(const char *line)
         console_u64(desktop.active ? desktop.canvas_sample_count : last_canvas_samples);
         console_write(" canvas_p95_ms=");
         console_u64(desktop.active ? canvas_p95() : last_canvas_p95);
+        console_write(" touch_taps=");
+        console_u64(desktop.touch_taps);
+        console_write(" touch_scrolls=");
+        console_u64(desktop.touch_scrolls);
+        console_write(" touch_pinches=");
+        console_u64(desktop.touch_pinches);
         console_write("\n");
         return true;
     }

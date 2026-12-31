@@ -221,8 +221,14 @@ what is still open.
   and release of GPU claims. The cursor now has a separate 64×64 resource
   on queue 1. QEMU checked UPDATE_CURSOR and MOVE_CURSOR completions,
   scanout-relative coordinates and hiding the cursor on the previous head
-  during a crossing. Multi-touch gestures, an explicit disconnect/reconnect
-  test and physical HDMI capture remain open.
+  during a crossing. A bounded protocol-B multitouch decoder keeps
+  separate contact positions and tracking IDs. The desktop consumes taps,
+  two-finger scrolling and pinch-to-scale gestures. Host tests exercised
+  split reports, drag cancellation, scroll and both pinch directions.
+  QEMU injected a tap, two-contact scroll and pinch through the VirtIO
+  multitouch device and verified all three gesture counters and cursor
+  teardown. A live display disconnect/reconnect test, user-space gesture
+  routing and physical HDMI capture remain open.
 
 - **586 (2026-12-31), partial.** The AArch64 `tcpscale` profile expands the
   four-slot TCP table on demand to a ceiling of 1,024 stable slots, retaining

@@ -4,6 +4,8 @@
 #include "desktop_canvas.h"
 
 void fb_desktop_pointer(int x, int y, bool absolute, unsigned buttons, int wheel);
+struct input_gesture;
+void fb_desktop_gesture(const struct input_gesture *);
 bool fb_desktop_key(int key);
 bool fb_desktop_backtab(void);
 int fb_desktop_cycle(bool reverse);
