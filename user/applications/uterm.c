@@ -1,34 +1,17 @@
 #include "gui_client.h"
 #include "native_dev.h"
 
-enum { COLUMNS = 8, ROWS = 4 };
-static char lines[ROWS][COLUMNS + 1];
-static unsigned row, column, escape;
+static struct ui_terminal terminal;
 
-static void record(unsigned char byte)
+static void draw(struct gui_client *gui)
 {
-    if (escape) {
-        escape = escape == 1 && byte == '[' ? 2 : escape == 2 && byte < 0x40 ? 2 : 0;
-        return;
+    memset(gui->pixels, 0, GUI_BYTES);
+    for (unsigned y = 0; y < UI_TERM_ROWS; ++y) {
+        const struct ui_term_cell *line = terminal.cells[(terminal.row + y + 1) % UI_TERM_ROWS];
+        for (unsigned x = 0; x < UI_TERM_COLUMNS; ++x) {
+            if (line[x].bytes) { gui_text_span(gui->pixels, x * 8, y * 8, line[x].text, line[x].bytes, 0xffff); }
+        }
     }
-    if (byte == 27) {
-        escape = 1;
-        return;
-    }
-    if (byte == '\r') {
-        column = 0;
-        return;
-    }
-    if (byte == '\b' || byte == 127) {
-        if (column) { lines[row][--column] = 0; }
-        return;
-    }
-    if (byte == '\n' || (byte >= 32 && byte <= 126 && column == COLUMNS)) {
-        row = (row + 1) % ROWS;
-        column = 0;
-        memset(lines[row], 0, sizeof(lines[row]));
-    }
-    if (byte >= 32 && byte <= 126) { lines[row][column++] = (char)byte; }
 }
 int app_main(void)
 {
@@ -58,11 +41,8 @@ int app_main(void)
                 break;
             }
             if (n > 0) {
-                for (int64_t i = 0; i < n; ++i) { record(bytes[i]); }
-                memset(gui.pixels, 0, GUI_BYTES);
-                for (unsigned i = 0; i < ROWS; ++i) {
-                    gui_text(gui.pixels, 0, i * 8, lines[(row + i + 1) % ROWS], 0xffff);
-                }
+                ui_terminal_feed(&terminal, bytes, (size_t)n);
+                draw(&gui);
                 if (!gui_present(&gui, (struct ui_rect){0, 0, GUI_WIDTH, GUI_HEIGHT})) {
                     ok = false;
                     break;
@@ -74,7 +54,7 @@ int app_main(void)
                 if (event.key == CANVAS_PASTE || event.key == CANVAS_COPY) {
                     char text[GUI_CLIPBOARD_BYTES] = {0};
                     bool copy = event.key == CANVAS_COPY;
-                    if (copy) { memcpy(text, lines[row], sizeof(lines[row])); }
+                    if (copy) { (void)ui_terminal_line(&terminal, terminal.row, text, sizeof(text)); }
                     if (gui_clipboard(&gui, text, copy) && !copy) {
                         (void)uos_nfd_write((unsigned)fds[0], text, strlen(text));
                     }

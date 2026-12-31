@@ -373,6 +373,128 @@ static uint16_t blend565(uint16_t base, uint16_t ink, unsigned coverage)
     return (uint16_t)(r << 11 | g << 5 | b);
 }
 
+static unsigned terminal_width(uint32_t code)
+{
+    return (code >= 0x1100 && code <= 0x115f) || code == 0x2329 || code == 0x232a ||
+            (code >= 0x2e80 && code <= 0xa4cf && code != 0x303f) || (code >= 0xac00 && code <= 0xd7a3) ||
+            (code >= 0xf900 && code <= 0xfaff) || (code >= 0xfe10 && code <= 0xfe19) ||
+            (code >= 0xfe30 && code <= 0xfe6f) || (code >= 0xff01 && code <= 0xff60) ||
+            (code >= 0xffe0 && code <= 0xffe6) || (code >= 0x1f300 && code <= 0x1faff) ||
+            (code >= 0x20000 && code <= 0x3fffd)
+        ? 2
+        : 1;
+}
+
+static void terminal_newline(struct ui_terminal *terminal)
+{
+    terminal->row = (terminal->row + 1) % UI_TERM_ROWS;
+    terminal->column = 0;
+    for (unsigned i = 0; i < UI_TERM_COLUMNS; ++i) { terminal->cells[terminal->row][i] = (struct ui_term_cell){0}; }
+}
+
+static unsigned terminal_start(const struct ui_term_cell *line, unsigned column)
+{ return column && line[column - 1].width == 2 ? column - 1 : column; }
+
+static void terminal_erase(struct ui_term_cell *line, unsigned column)
+{
+    unsigned i = terminal_start(line, column);
+    if (line[i].width == 2) { line[i + 1] = (struct ui_term_cell){0}; }
+    line[i] = (struct ui_term_cell){0};
+}
+
+static void terminal_scalar(struct ui_terminal *terminal, const unsigned char *bytes, unsigned n, uint32_t code)
+{
+    struct ui_term_cell *line = terminal->cells[terminal->row];
+    if (utf8_mark(code) && terminal->column) {
+        struct ui_term_cell *cell = &line[terminal_start(line, terminal->column - 1)];
+        if (cell->bytes) {
+            if (n <= sizeof(cell->text) - cell->bytes) {
+                for (unsigned i = 0; i < n; ++i) { cell->text[cell->bytes++] = bytes[i]; }
+            }
+            return;
+        }
+    }
+    unsigned width = terminal_width(code);
+    if (terminal->column + width > UI_TERM_COLUMNS) {
+        terminal_newline(terminal);
+        line = terminal->cells[terminal->row];
+    }
+    for (unsigned i = 0; i < width; ++i) { terminal_erase(line, terminal->column + i); }
+    struct ui_term_cell *cell = &line[terminal->column];
+    cell->bytes = n;
+    cell->width = width;
+    for (unsigned i = 0; i < n; ++i) { cell->text[i] = bytes[i]; }
+    terminal->column += width;
+}
+
+void ui_terminal_feed(struct ui_terminal *terminal, const unsigned char *bytes, size_t count)
+{
+    static const unsigned char replacement[] = {0xef, 0xbf, 0xbd};
+    for (size_t i = 0; i < count; ++i) {
+        unsigned char byte = bytes[i];
+        if (terminal->pending) {
+            bool continuation = (byte & 0xc0) == 0x80;
+            if (continuation) {
+                terminal->sequence[terminal->pending++] = byte;
+                if (terminal->pending < terminal->expected) { continue; }
+            }
+            uint32_t code;
+            if (continuation && utf8_decode(terminal->sequence, terminal->pending, &code)) {
+                if (code >= 0xa0) { terminal_scalar(terminal, terminal->sequence, terminal->pending, code); }
+            } else {
+                terminal_scalar(terminal, replacement, sizeof(replacement), 0xfffd);
+            }
+            terminal->pending = 0;
+            if (continuation) { continue; }
+        }
+        if (terminal->escape) {
+            terminal->escape = (terminal->escape == 1 && byte == '[') || (terminal->escape == 2 && byte < 0x40) ? 2 : 0;
+        } else if (byte == 27) {
+            terminal->escape = 1;
+        } else if (byte == '\r') {
+            terminal->column = 0;
+        } else if (byte == '\n') {
+            terminal_newline(terminal);
+        } else if (byte == '\b' || byte == 127) {
+            if (!terminal->column) { continue; }
+            struct ui_term_cell *line = terminal->cells[terminal->row];
+            terminal->column = terminal_start(line, terminal->column - 1);
+            terminal_erase(line, terminal->column);
+        } else if (byte >= 32 && byte <= 126) {
+            terminal_scalar(terminal, &byte, 1, byte);
+        } else if (byte >= 0xc2 && byte <= 0xf4) {
+            terminal->expected = byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+            terminal->pending = 1;
+            terminal->sequence[0] = byte;
+        } else if (byte >= 128) {
+            terminal_scalar(terminal, replacement, sizeof(replacement), 0xfffd);
+        }
+    }
+}
+
+size_t ui_terminal_line(const struct ui_terminal *terminal, unsigned row, char *buffer, size_t capacity)
+{
+    if (!capacity) { return 0; }
+    const struct ui_term_cell *line = terminal->cells[row % UI_TERM_ROWS];
+    unsigned end = UI_TERM_COLUMNS;
+    while (end && !line[end - 1].bytes) { --end; }
+    size_t written = 0;
+    for (unsigned i = 0; i < end;) {
+        const struct ui_term_cell *cell = &line[i];
+        if (!cell->bytes) {
+            if (written + 1 >= capacity) { break; }
+            buffer[written++] = ' ';
+            ++i;
+            continue;
+        }
+        if (cell->bytes >= capacity - written) { break; }
+        for (unsigned byte = 0; byte < cell->bytes; ++byte) { buffer[written++] = (char)cell->text[byte]; }
+        i += cell->width;
+    }
+    buffer[written] = 0;
+    return written;
+}
+
 static void accent(uint8_t glyph[8], uint32_t mark)
 {
     if (mark == 0x0308) {

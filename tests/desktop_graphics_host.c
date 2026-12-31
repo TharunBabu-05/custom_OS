@@ -199,12 +199,38 @@ static void text_and_occlusion(void)
     puts("PASS: UTF-8 validation, combining boundaries, font fallback, typed clipboard and occluded damage.");
 }
 
+static void terminal_text(void)
+{
+    struct ui_terminal terminal = {0};
+    const unsigned char text[] = "e\xcc\x81\xce\xbb\xd0\x96\xe4\xb8\xad\xf0\x9f\x99\x82";
+    for (size_t i = 0; i < sizeof(text) - 1; ++i) { ui_terminal_feed(&terminal, text + i, 1); }
+    assert(terminal.row == 0 && terminal.column == 7);
+    assert(terminal.cells[0][0].bytes == 3 && terminal.cells[0][3].width == 2 && terminal.cells[0][5].width == 2);
+    char copied[UI_TERM_COLUMNS * UI_TERM_CELL_BYTES + 1];
+    assert(ui_terminal_line(&terminal, 0, copied, sizeof(copied)) == sizeof(text) - 1);
+    assert(!strcmp(copied, (const char *)text));
+    assert(!ui_terminal_line(&terminal, 0, copied, 3) && !*copied);
+
+    const unsigned char backspace[] = "\b";
+    ui_terminal_feed(&terminal, backspace, sizeof(backspace) - 1);
+    assert(terminal.column == 5 && !terminal.cells[0][5].bytes);
+    const unsigned char wrap[] = "abc\xe4\xb8\xad";
+    ui_terminal_feed(&terminal, wrap, sizeof(wrap) - 1);
+    assert(terminal.row == 1 && terminal.column == 2 && terminal.cells[1][0].width == 2);
+    const unsigned char recovery[] = "\rX\x1b[31m\xe2Y";
+    ui_terminal_feed(&terminal, recovery, sizeof(recovery) - 1);
+    assert(ui_terminal_line(&terminal, 1, copied, sizeof(copied)) == 5);
+    assert(!strcmp(copied, "X\xef\xbf\xbdY"));
+    puts("PASS: terminal streaming UTF-8, combining cells, double-width wrap, backspace and clipboard.");
+}
+
 int main(void)
 {
     graphics();
     vectors();
     widgets();
     text_and_occlusion();
+    terminal_text();
     boundary_geometry();
     puts("PASS: depth order, perspective texture interpolation, shading, clipped vector coverage and widgets.");
 }

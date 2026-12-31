@@ -209,6 +209,14 @@ what is still open.
   checks. Full C11, a 30-program test matrix and a whole-compiler bootstrap
   remain open.
 
+- **599 (2026-12-31), partial.** The GUI terminal decodes UTF-8 across PTY
+  reads, attaches combining marks to a base cell, reserves two columns for
+  wide CJK and common emoji, and copies complete UTF-8 cells to the clipboard.
+  Sanitized host tests covered split sequences, replacement handling, width,
+  wrapping and backspace. QEMU built and opened the new terminal alongside
+  the file manager. Outline fonts and screenshot coverage for all five
+  scripts remain open.
+
 - **569 (2026-12-31), partial.** OurFS v7 file mappings can take ownership
   of a clean page-cache frame. Alias references, private copy-on-write,
   EOF zeroing and shared dirty writeback still follow the VM's mapping

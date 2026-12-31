@@ -65,6 +65,20 @@ void ui_scene_draw(const struct ui_scene *, const struct ui *);
 /* Return the activated widget index, or count if the event only changed focus/state. */
 unsigned ui_scene_pointer(struct ui_scene *, int x, int y, bool down);
 bool ui_scene_key(struct ui_scene *, int key);
+
+enum { UI_TERM_COLUMNS = 8, UI_TERM_ROWS = 4, UI_TERM_CELL_BYTES = 12 };
+struct ui_term_cell {
+    unsigned char text[UI_TERM_CELL_BYTES];
+    uint8_t bytes, width;
+};
+struct ui_terminal {
+    struct ui_term_cell cells[UI_TERM_ROWS][UI_TERM_COLUMNS];
+    unsigned row, column, escape, pending, expected;
+    unsigned char sequence[4];
+};
+void ui_terminal_feed(struct ui_terminal *, const unsigned char *, size_t);
+size_t ui_terminal_line(const struct ui_terminal *, unsigned row, char *, size_t);
+
 void ui_utf8_glyph(const unsigned char *, size_t, uint8_t glyph[8]);
 void ui_text565(
     uint16_t *, unsigned width, unsigned height, unsigned stride, unsigned x, unsigned y, const char *, uint16_t,
