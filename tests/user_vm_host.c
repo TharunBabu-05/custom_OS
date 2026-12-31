@@ -707,16 +707,38 @@ static void immutable_image_pages(void)
     unsigned references;
     assert(user_vm_lookup(&execute, address, &code) && user_vm_lookup(&mapping, address, &data));
     assert(code.physical == data.physical && user_vm_image_shared(&references) == 1 && references == 2);
+    struct app_segment alias = segment;
+    alias.vaddr += PAGE_SIZE;
+    assert(user_vm_load_segment(&mapping, child_root, &alias, file, true));
+    allocation_budget = 0;
+    assert(user_vm_fault(&mapping, child_root, 2, alias.vaddr, false, 1) == USER_VM_FAULT_OK);
+    assert(user_vm_lookup(&mapping, alias.vaddr, &data) && code.physical == data.physical);
+    allocation_budget = -1;
+    /* The file and the shorter segment agree on their prefix. The shorter
+     * segment must still have a zero tail before it can share a page. */
+    const unsigned char shorter[] = {'x', 'y'};
+    alias.vaddr += PAGE_SIZE;
+    alias.filesz = 1;
+    assert(user_vm_load_segment(&mapping, child_root, &alias, shorter, true));
+    alias.vaddr += PAGE_SIZE;
+    alias.filesz = 2;
+    assert(user_vm_load_segment(&mapping, child_root, &alias, shorter, true));
+    assert(user_vm_fault(&mapping, child_root, 2, alias.vaddr, false, 1) == USER_VM_FAULT_OK);
+    assert(user_vm_fault(&mapping, child_root, 2, alias.vaddr - PAGE_SIZE, false, 1) == USER_VM_FAULT_OK);
+    struct user_translation full, tail;
+    assert(user_vm_lookup(&mapping, alias.vaddr, &full));
+    assert(user_vm_lookup(&mapping, alias.vaddr - PAGE_SIZE, &tail) && full.physical != tail.physical);
+    assert(((const unsigned char *)(uintptr_t)tail.physical)[1] == 0);
     assert(user_vm_fault(&mapping, child_root, 2, address, true, 0) == USER_VM_FAULT_OK);
     assert(user_vm_lookup(&mapping, address, &data) && data.physical != code.physical);
     *(unsigned char *)(uintptr_t)data.physical ^= 0xff;
     assert(*(unsigned char *)(uintptr_t)code.physical == file[0]);
-    assert(!user_vm_unmap(&mapping, child_root, 2, address, PAGE_SIZE));
+    assert(!user_vm_unmap(&mapping, child_root, 2, address, 4 * PAGE_SIZE));
     assert(user_vm_destroy(&execute, false) && user_vm_destroy(&mapping, false));
     assert(!live && !objects && !pins);
     root[ROOT_INDEX] = 0;
     immutable_file = false;
-    puts("PASS: executable and immutable file mapping share one resident page with private-write isolation.");
+    puts("PASS: ELF faults reuse cache frames without allocation, preserve zero tails and isolate private writes.");
 }
 
 /* Task 539: 10,000 mappings with randomized placement through the AVL

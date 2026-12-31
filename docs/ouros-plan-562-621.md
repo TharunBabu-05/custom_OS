@@ -208,9 +208,11 @@ what is still open.
   and retained their data across restart. Four USB and two queued VirtIO
   abrupt stops during mapped updates and concurrent writes passed recovery
   and offline `fsck-v7`.
-  Eight QEMU instances still shared executable pages through the existing
-  ELF cache. Direct file-cache backing for authenticated ELF segments
-  remains open.
+  Demand-paged ELF segments now look up authenticated bytes and the zero
+  tail in the executable cache before allocating a frame. Host tests proved
+  reuse when frame allocation is unavailable. QEMU passed the PIE and dynamic
+  loader suites and the eight-instance ELF sharing test. Direct backing
+  of ELF segments from the storage page cache remains open.
 
 - **572 (2026-12-31), partial.** `ouros.root=v7` selects a checked OurFS v7
   root with explicit mountpoints. `/etc`, `/home`, `/sys` and `/var` are

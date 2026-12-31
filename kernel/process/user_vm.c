@@ -555,6 +555,51 @@ static struct vm_page *new_page(enum user_vm_fault_result *result)
     return page;
 }
 
+static struct vm_page *find_image_page(const unsigned char *data, size_t bytes)
+{
+    for (struct vm_page *page = image_pages; page; page = page->next) {
+        const unsigned char *resident = (const void *)(uintptr_t)page->physical;
+        size_t matched = 0;
+        while (matched < bytes && resident[matched] == data[matched]) { ++matched; }
+        if (matched != bytes) { continue; }
+        size_t tail = bytes;
+        while (tail < PAGE_SIZE && !resident[tail]) { ++tail; }
+        if (tail == PAGE_SIZE) {
+            ++page->refs;
+            return page;
+        }
+    }
+    return NULL;
+}
+
+static void cache_image_page(struct vm_page *page)
+{
+    page->image = true;
+    page->next = image_pages;
+    image_pages = page;
+}
+
+static struct vm_page *read_image_page(const struct user_vma *area, uint64_t address, enum user_vm_fault_result *result)
+{
+    const struct elf_backing *image = area->image;
+    uint64_t offset = area->offset + (address & ~(PAGE_SIZE - 1)) - area->first;
+    size_t bytes = offset < image->bytes ? image->bytes - offset : 0;
+    if (bytes > PAGE_SIZE) { bytes = PAGE_SIZE; }
+    const unsigned char *data = bytes ? image->data + offset : NULL;
+    bool share = image->share && !(area->protection & UOS_WRITE);
+    if (share) {
+        /* Match the authenticated image bytes and the zero tail before
+         * allocating a frame for this fault. */
+        struct vm_page *cached = find_image_page(data, bytes);
+        if (cached) { return cached; }
+    }
+    struct vm_page *page = new_page(result);
+    if (!page) { return NULL; }
+    if (bytes) { memcpy((void *)(uintptr_t)page->physical, data, bytes); }
+    if (share) { cache_image_page(page); }
+    return page;
+}
+
 static size_t file_bytes(const struct mapped_file *file, uint64_t offset)
 {
     uint32_t length = current_file_bytes(file);
@@ -578,6 +623,7 @@ static struct vm_page *shm_page(const struct user_vma *area, uint64_t address, e
 static struct vm_page *read_page(const struct user_vma *area, uint64_t address, enum user_vm_fault_result *result)
 {
     if (area->shm) { return shm_page(area, address, result); }
+    if (area->image) { return read_image_page(area, address, result); }
     if (!area->file) { return new_page(result); }
     struct mapped_file *file = area->file;
     uint64_t offset = area->offset + address - area->first;
@@ -805,14 +851,6 @@ enum user_vm_fault_result user_vm_fault_accounted(
     if (!leaf && !(leaf = fresh = new_leaf(index, &result))) { goto fail; }
     struct vm_page *page = old ? old : read_page(area, address, &result);
     if (!page) { goto fail; }
-    uint64_t start = address & ~(PAGE_SIZE - 1);
-    uint64_t offset = area->offset + start - area->first;
-    if (!old && area->image && offset < area->image->bytes) {
-        size_t bytes = area->image->bytes - offset;
-        if (bytes > PAGE_SIZE) { bytes = PAGE_SIZE; }
-        memcpy((void *)(uintptr_t)page->physical, area->image->data + offset, bytes);
-    }
-    if (!old && area->image && area->image->share && !(area->protection & UOS_WRITE)) { page = share_image_page(page); }
     if (!old && (area->protection & VM_EXEC)) { mmu_clean_user_code(page->physical); }
     bool from_swap = page->swap != 0;
     if (from_swap) {
@@ -1033,25 +1071,14 @@ bool user_vm_restore_disk(struct user_vm_space *vm, uint16_t asid)
     return true;
 }
 
-static bool same_image_page(uint64_t a, uint64_t b)
-{
-    const uint64_t *left = (const void *)(uintptr_t)a, *right = (const void *)(uintptr_t)b;
-    for (unsigned i = 0; i < PAGE_SIZE / sizeof(*left); ++i) {
-        if (left[i] != right[i]) { return false; }
-    }
-    return true;
-}
 static struct vm_page *share_image_page(struct vm_page *page)
 {
-    for (struct vm_page *candidate = image_pages; candidate; candidate = candidate->next) {
-        if (!same_image_page(page->physical, candidate->physical)) { continue; }
-        ++candidate->refs;
+    struct vm_page *candidate = find_image_page((const void *)(uintptr_t)page->physical, PAGE_SIZE);
+    if (candidate) {
         (void)put_page(page);
         return candidate;
     }
-    page->image = true;
-    page->next = image_pages;
-    image_pages = page;
+    cache_image_page(page);
     return page;
 }
 unsigned user_vm_image_shared(unsigned *references)
