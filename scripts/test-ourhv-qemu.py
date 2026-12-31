@@ -105,8 +105,9 @@ def inventory(image, kernel, emulator, logs):
         bad_manifest = work / "BADMAN.BIN"
         bad_ready = work / "BADRDY.BIN"
         kernel_digest = hashlib.sha256((ROOT / "build/ourhv/HVGUEST.BIN").read_bytes()).digest()
+        # Five vCPUs exceed the supported guest topology.
         bad_manifest.write_bytes(struct.pack("<8s8sIIII128s128s128s32s32s32sI", b"OUROVMX1", b"OUROVM1",
-            1, 3, 8192, 2, b"/boot/HVGUEST.BIN", b"/boot/BASE.IMG", b"/data/ourhv/primary.ov",
+            1, 5, 8192, 2, b"/boot/HVGUEST.BIN", b"/boot/BASE.IMG", b"/data/ourhv/primary.ov",
             bytes.fromhex(digest), kernel_digest, bytes(32), 0))
         bad_ready.write_bytes(hashlib.sha256(bad_manifest.read_bytes()).digest())
         boot, disk = work / "boot.img", work / "inventory.img"
