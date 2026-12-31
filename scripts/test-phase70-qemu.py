@@ -79,26 +79,26 @@ def run_dual_desktop(kernel: Path) -> None:
                     offset = (y * 400 + x % 400) * 3
                     return views[x // 400][offset:offset + 3]
 
+                def await_views(name, ready):
+                    deadline = time.monotonic() + 5
+                    while True:
+                        views = capture(name)
+                        if ready(views):
+                            return views
+                        assert time.monotonic() < deadline, f"two-head desktop did not render {name}"
+                        time.sleep(0.1)
+
                 focused = bytes.fromhex("26548a")
-                time.sleep(0.5)
-                before = capture("before")
-                assert before[0] != before[1] and pixel(before, 150, 40) == focused
+                await_views("before", lambda views: views[0] != views[1] and pixel(views, 150, 40) == focused)
                 # Shrink the focused terminal so it fits entirely on one head.
                 guest.pointer(713, 215, True)
                 guest.pointer(310, 215)
                 guest.pointer(310, 215, False)
-                resized = capture("resized")
-                assert pixel(resized, 150, 40) == focused and pixel(resized, 536, 40) != focused
+                await_views("resized", lambda views: pixel(views, 150, 40) == focused and pixel(views, 536, 40) != focused)
                 guest.pointer(80, 45, True)
                 guest.pointer(470, 45)
                 guest.pointer(470, 45, False)
-                deadline = time.monotonic() + 5
-                while True:
-                    after = capture("after")
-                    if pixel(after, 536, 40) == focused and pixel(after, 150, 40) != focused:
-                        break
-                    assert time.monotonic() < deadline, "focused terminal did not reach second scanout"
-                    time.sleep(0.1)
+                await_views("after", lambda views: pixel(views, 536, 40) == focused and pixel(views, 150, 40) != focused)
                 evidence.assertion("two distinct physical scanouts and focused terminal moved to head 1")
                 guest.send("desktop off")
                 guest.wait("desktop off")
