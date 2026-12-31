@@ -190,6 +190,7 @@ static int key(struct input *d, struct event event)
     if (code == 15 && (d->modifiers & 48) && fb_desktop_active()) {
         return event.value == 1 ? fb_desktop_cycle((d->modifiers & 3) != 0) : CONSOLE_NO_INPUT;
     }
+    if (code == 15 && (d->modifiers & 3) && !(d->modifiers & 60) && fb_desktop_backtab()) { return CONSOLE_NO_INPUT; }
     if (fb_desktop_active() && (d->modifiers & 12) && (d->modifiers & 3)) {
         if (code == 46) { return DESKTOP_COPY; }
         if (code == 47) { return DESKTOP_PASTE; }

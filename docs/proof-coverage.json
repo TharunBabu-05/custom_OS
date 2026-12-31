@@ -100,7 +100,7 @@
     },
     "USB keyboard shell input": {
       "maturity": "works",
-      "source_sha256": "2a465cb2d0c2fbb098a6aa5b092b7a6c45f677486e973712839738f3985db8ad",
+      "source_sha256": "825bee467c7174babfaa0e266e087f2d252573d28520df3287bea12e59a07060",
       "physical_captures": 1,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -221,7 +221,7 @@
     },
     "QEMU desktop and audio": {
       "maturity": "works",
-      "source_sha256": "f6205851db380529b88421e64891aa108df3acc757bcecc485d53859512f940b",
+      "source_sha256": "68346e6c727ed3baca8349ba78d9ccc75f6204b8cf0299cec2eb68bee4fcee78",
       "physical_captures": 0,
       "documentation_links": 2,
       "last_capture": null,
@@ -231,7 +231,7 @@
     },
     "Pi 5 HDMI desktop and audio": {
       "maturity": "unproven",
-      "source_sha256": "66958e2d1cb54682faff3fb1f3cbed48d62a6d305c69659409785dc096625a38",
+      "source_sha256": "1eef6af7f65b8ec13833f769c916b12df39f151562a1dc9f8ae71212715fcbdf",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

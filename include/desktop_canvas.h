@@ -9,7 +9,7 @@ enum { UOS_IOCTL_CANVAS_REGION = 36 };
 struct canvas_region {
     uint32_t x, y, width, height;
 };
-enum { CANVAS_COPY = 256, CANVAS_PASTE, CANVAS_CLOSE };
+enum { CANVAS_COPY = 256, CANVAS_PASTE, CANVAS_CLOSE, CANVAS_BACKTAB };
 /* Clipboard content identifiers. A file reference grants no file access. */
 enum { CLIP_TEXT_UTF8 = 1, CLIP_FILE_PATH = 2 };
 struct canvas_input {

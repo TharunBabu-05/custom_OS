@@ -5,6 +5,7 @@
 
 void fb_desktop_pointer(int x, int y, bool absolute, unsigned buttons, int wheel);
 bool fb_desktop_key(int key);
+bool fb_desktop_backtab(void);
 int fb_desktop_cycle(bool reverse);
 enum { DESKTOP_COPY = CANVAS_COPY, DESKTOP_PASTE = CANVAS_PASTE };
 enum { DESKTOP_LOCK = 272, DESKTOP_FILES, DESKTOP_CONTROL, DESKTOP_SCALE };

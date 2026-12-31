@@ -269,9 +269,9 @@ what is still open.
   focus traversal, keyboard menu selection and button activation. UFM
   uses layout and keyboard focus for its file rows. Sanitized host tests
   checked layout geometry, focus, menu navigation and activation. QEMU's
-  OurGUI test verified Tab changes the selected row in the file browser.
-  Settings and editor ports, nested layout and end-to-end Shift+Tab input
-  remain open.
+  OurGUI test verified Tab selects the next file row and Shift+Tab returns
+  to the previous row through the VirtIO keyboard and canvas input path.
+  Settings and editor ports and nested layout remain open.
 
 - **603 (2026-12-31), partial.** UBROWSE uses the shared HTTP/TLS connector
   for numeric IPv4 and IPv6 addresses and DNS-resolved hosts. HTTPS accepts

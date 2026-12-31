@@ -285,9 +285,9 @@ static int gui_browser(struct pane *pane, bool check)
         }
         if (event.kind != CANVAS_KEY) { continue; }
         if (event.key == 'q' || event.key == CANVAS_CLOSE) { break; }
-        if (event.key == '\t') {
+        if (event.key == '\t' || event.key == CANVAS_BACKTAB) {
             list.focus = pane->row - pane->top;
-            if (ui_scene_key(&list, event.key)) {
+            if (ui_scene_key(&list, event.key == CANVAS_BACKTAB ? UI_BACKTAB : '\t')) {
                 unsigned selected = pane->top + list.focus;
                 if (uos_readdir(pane->path, selected, &entry) > 0) { pane->row = selected; }
             }

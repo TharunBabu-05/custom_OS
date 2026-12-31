@@ -398,6 +398,10 @@ def ourgui(guest):
     guest.await_screen("ourgui-file-tab-focus",
                        lambda screen: region(screen,887,455,984,489)!=region(focused,887,455,984,489),
                        "Tab did not select the next file-browser row")
+    guest.chord("shift", "tab")
+    guest.await_screen("ourgui-file-backtab-focus",
+                       lambda screen: region(screen,887,455,984,489)==region(focused,887,455,984,489),
+                       "Shift+Tab did not return to the previous file-browser row")
     guest.keyboard(["left"])
     guest.await_screen("ourgui-parent-directory",
                        lambda screen: region(screen,887,429,984,444)!=region(files,887,429,984,444),

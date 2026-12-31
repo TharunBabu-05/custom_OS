@@ -1152,6 +1152,13 @@ static void canvas_event(struct canvas_input event)
     canvas.events[index] = event;
     canvas.queued_at[index] = timer_ticks();
 }
+bool fb_desktop_backtab(void)
+{
+    if (!desktop.active || lock.active || !canvas.open || !canvas.input || !canvas.focus) { return false; }
+    canvas_event((struct canvas_input){.kind = CANVAS_KEY, .key = CANVAS_BACKTAB});
+    return true;
+}
+
 static bool desktop_key(int key)
 {
     if (lock.active) {
