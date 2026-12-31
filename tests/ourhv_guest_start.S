@@ -11,8 +11,14 @@ _start:
 
 .global guest_secondary_start
 guest_secondary_start:
+    mrs x2,mpidr_el1
+    and x2,x2,#0xff
     mov x1,#0x10000
     add x1,x1,#7,lsl #12
+    cmp x2,#1
+    b.eq 3f
+    add x1,x1,x2,lsl #12
+3:
     mov sp,x1
     adr x1,guest_vectors
     msr vbar_el1,x1

@@ -813,11 +813,11 @@ void hv_devices_poll(struct hv_vm *vm)
     }
     unsigned slot = smp_current_slot();
     uint64_t mask = (1ULL << HV_IRQ_BLOCK) | (1ULL << HV_IRQ_CONSOLE) | (1ULL << HV_IRQ_NET) | (1ULL << HV_IRQ_RNG);
-    bool locked = smp_lock_acquire(&vm->lock, slot, timer_ticks(), timer_frequency() / 20 + 1);
-    vm->gic.pending = (vm->gic.pending & ~mask) | (vm->dev[VIRTIO_BLOCK].interrupt ? 1ULL << HV_IRQ_BLOCK : 0) |
+    if (!smp_lock_acquire(&vm->lock, slot, timer_ticks(), timer_frequency() / 20 + 1)) { return; }
+    vm->gic[0].pending = (vm->gic[0].pending & ~mask) | (vm->dev[VIRTIO_BLOCK].interrupt ? 1ULL << HV_IRQ_BLOCK : 0) |
         (vm->dev[VIRTIO_TERMINAL].interrupt ? 1ULL << HV_IRQ_CONSOLE : 0) |
         (vm->network.device.interrupt ? 1ULL << HV_IRQ_NET : 0) | (vm->rng.interrupt ? 1ULL << HV_IRQ_RNG : 0);
-    if (locked) { smp_lock_release(&vm->lock, slot); }
+    smp_lock_release(&vm->lock, slot);
 }
 
 void hv_nat_activate_vm(unsigned vm_index, bool active) { hv_nat_set_vm_active(nat_state(), vm_index, active); }

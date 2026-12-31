@@ -197,8 +197,17 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 36 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 37 of 60. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **610 (2026-12-31), done.** OurHV can run a four-vCPU AArch64 guest with
+  separate affinity, register, timer, GIC and FP/SIMD state for each vCPU.
+  QEMU verified that three secondary host workers ran alongside the boot
+  CPU, a nested OurOS kernel mounted its own disk, and its interactive
+  console could bring all guest CPUs online and stop them. A second test
+  exercised VirtIO block, console and NAT, saved a version 6 checkpoint,
+  rebooted the host and restored four vCPUs with working guest SGIs, disk
+  contents and networking. The standard two-vCPU suite passed as well.
 
 - **602 (2026-12-31), partial.** The VirtIO GPU negotiates EDID support,
   validates the declared EDID blocks and reports every configured output

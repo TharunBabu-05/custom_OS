@@ -88,7 +88,9 @@ static void mmio(struct writer *w, const char *name, uint32_t base, unsigned irq
 size_t hv_build_fdt(
     void *buffer, size_t capacity, uint64_t memory, uint64_t bytes, bool shell, unsigned cpus, unsigned devices)
 {
-    if (!buffer || capacity < FDT_STRUCT || !bytes || bytes - 1 > UINT64_MAX - memory) { return 0; }
+    if (!buffer || capacity < FDT_STRUCT || !bytes || bytes - 1 > UINT64_MAX - memory || !cpus || cpus > HV_MAX_VCPUS) {
+        return 0;
+    }
     struct writer w = {buffer, FDT_STRUCT, capacity, false};
     node(&w, "");
     text(&w, "compatible", "ouros,ourhv-virt");
@@ -121,7 +123,9 @@ size_t hv_build_fdt(
     cells(&w, "#address-cells", (const uint32_t[]){1}, 1);
     cells(&w, "#size-cells", (const uint32_t[]){0}, 1);
     for (unsigned i = 0; i < cpus; ++i) {
-        node(&w, i ? "cpu@1" : "cpu@0");
+        char name[] = "cpu@0";
+        name[4] += (char)i;
+        node(&w, name);
         text(&w, "device_type", "cpu");
         text(&w, "compatible", "arm,armv8");
         cells(&w, "reg", &i, 1);
@@ -142,7 +146,7 @@ size_t hv_build_fdt(
     cell(&w, FDT_END_NODE);
     node(&w, "timer");
     text(&w, "compatible", "arm,armv8-timer");
-    cells(&w, "interrupts", (const uint32_t[]){1, HV_IRQ_TIMER - 16, 0x304}, 3);
+    cells(&w, "interrupts", (const uint32_t[]){1, HV_IRQ_TIMER - 16, (((1u << cpus) - 1) << 8) | 4}, 3);
     text(&w, "interrupt-names", "virt");
     cell(&w, FDT_END_NODE);
     if (devices & HV_DEVICE_BLOCK) { mmio(&w, "virtio_mmio@a000000", HV_BLK, HV_IRQ_BLOCK); }

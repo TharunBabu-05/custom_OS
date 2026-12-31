@@ -19,6 +19,7 @@ static bool available;
 static struct hv_vm guests[HV_VMS];
 static uint64_t serial;
 static uint64_t total_smp_rounds, total_concurrent_pairs, total_worker_slices, last_worker_mask;
+static unsigned peak_guest_lanes;
 extern int
 ourhv_enter(struct hv_context *, uint64_t deadline, bool interrupt, uint64_t root, unsigned cpu, struct fp_state *);
 
@@ -89,6 +90,8 @@ bool ourhv_command(const char *line)
         console_u64(group_pages);
         console_write(" group_devices=");
         console_u64(group_devices);
+        console_write(" peak_guest_lanes=");
+        console_u64(peak_guest_lanes);
         console_write(available ? " EL2 ready\n" : " EL2 unavailable\n");
         return true;
     }
@@ -190,14 +193,15 @@ static struct hv_vm *create(uint64_t owner)
         vm->owner = owner;
         vm->page_limit = HV_PAGES;
         vm->cpu_limit = 2;
+        vm->online_cpus = 1;
         vm->device_limit = 3;
         if (!hv_memory_init(&vm->mem) || !hv_console_open(vm)) {
             destroy(vm);
             return NULL;
         }
-        vm->regs.sctlr = 0x30d00800;
-        vm->regs.pstate = 0x3c5;
-        vm->gic.enabled = 0xffff;
+        vm->regs[0].sctlr = 0x30d00800;
+        vm->regs[0].pstate = 0x3c5;
+        vm->gic[0].enabled = 0xffff;
         vm->clock_base = timer_ticks();
         return vm;
     }
@@ -235,7 +239,7 @@ static bool valid_entry(struct hv_vm *vm, uint64_t pc)
     return !(pc & 3) && hv_page_at(&vm->mem, pc, &rights) && (rights & HV_RAM_EXEC);
 }
 
-static struct hv_gic *cpu_gic(struct hv_vm *vm, unsigned cpu) { return cpu ? &vm->secondary_gic : &vm->gic; }
+static struct hv_gic *cpu_gic(struct hv_vm *vm, unsigned cpu) { return &vm->gic[cpu]; }
 
 static bool psci(struct hv_vm *vm, struct hv_context *r, unsigned cpu)
 {
@@ -244,7 +248,7 @@ static bool psci(struct hv_vm *vm, struct hv_context *r, unsigned cpu)
         case 0x84000000: result = 0x00010000; break;
         case 0x84000002:
             if (cpu) {
-                vm->secondary_online = false;
+                vm->online_cpus &= ~(1u << cpu);
             } else {
                 result = -3;
             }
@@ -255,7 +259,8 @@ static bool psci(struct hv_vm *vm, struct hv_context *r, unsigned cpu)
                 result = -2;
                 break;
             }
-            if (!r->x[1] || vm->secondary_online) {
+            unsigned target = (unsigned)r->x[1];
+            if (vm->online_cpus & (1u << target)) {
                 result = -4;
                 break;
             }
@@ -264,16 +269,18 @@ static bool psci(struct hv_vm *vm, struct hv_context *r, unsigned cpu)
                 result = -9;
                 break;
             }
-            vm->secondary_regs = (struct hv_context){.pc = entry, .pstate = 0x3c5, .sctlr = 0x30d00800};
-            memset(&vm->fp[1], 0, sizeof(vm->fp[1]));
-            vm->fp_used[1] = false;
-            vm->secondary_regs.x[0] = r->x[0] == 0x84000003 ? (uint32_t)r->x[3] : r->x[3];
-            vm->secondary_gic = (struct hv_gic){.enabled = 0xffff};
-            memset(vm->sgi_sources[1], 0, sizeof(vm->sgi_sources[1]));
-            vm->secondary_online = true;
+            vm->regs[target] = (struct hv_context){.pc = entry, .pstate = 0x3c5, .sctlr = 0x30d00800};
+            memset(&vm->fp[target], 0, sizeof(vm->fp[target]));
+            vm->fp_used[target] = false;
+            vm->regs[target].x[0] = r->x[0] == 0x84000003 ? (uint32_t)r->x[3] : r->x[3];
+            vm->gic[target] = (struct hv_gic){.enabled = 0xffff};
+            memset(vm->sgi_sources[target], 0, sizeof(vm->sgi_sources[target]));
+            vm->online_cpus |= 1u << target;
             break;
         case 0x84000004:
-        case 0xc4000004: result = r->x[1] >= vm->cpu_limit || r->x[2] ? -2 : r->x[1] && !vm->secondary_online; break;
+        case 0xc4000004:
+            result = r->x[1] >= vm->cpu_limit || r->x[2] ? -2 : !(vm->online_cpus & (1u << r->x[1]));
+            break;
         case 0x84000008: vm->halted = true; break;
         case 0x8400000a:
             switch (r->x[1]) {
@@ -303,7 +310,7 @@ static void guest_sgi_pending(struct hv_vm *vm, unsigned cpu, uint64_t ipa, bool
     uint32_t state = 0;
     for (unsigned i = 0; i < 4; ++i) {
         unsigned id = (unsigned)(ipa & 12u) + i;
-        uint8_t *sources = &vm->sgi_sources[cpu][id], bits = (*value >> (8 * i)) & 3u;
+        uint8_t *sources = &vm->sgi_sources[cpu][id], bits = (*value >> (8 * i)) & ((1u << vm->cpu_limit) - 1);
         if (write && bits) {
             *sources = set ? *sources | bits : *sources & ~bits;
             g->pending = *sources ? g->pending | (1ULL << id) : g->pending & ~(1ULL << id);
@@ -323,11 +330,11 @@ guest_gic_inner(struct hv_vm *vm, unsigned cpu, uint64_t ipa, bool write, uint32
     }
     if (ipa == HV_GICD + 0xf00 && write) {
         unsigned filter = (*value >> 24) & 3, targets = (*value >> 16) & 255, id = *value & 15;
-        if (filter == 1) { targets = 3u ^ (1u << cpu); }
+        if (filter == 1) { targets = vm->online_cpus & ~(1u << cpu); }
         if (filter == 2) { targets = 1u << cpu; }
         if (filter == 3) { targets = 0; }
-        for (unsigned peer = 0; peer < 2; ++peer) {
-            if (!(targets & (1u << peer)) || (peer && !vm->secondary_online)) { continue; }
+        for (unsigned peer = 0; peer < vm->cpu_limit; ++peer) {
+            if (!(targets & vm->online_cpus & (1u << peer))) { continue; }
             vm->sgi_sources[peer][id] |= 1u << cpu;
             cpu_gic(vm, peer)->pending |= 1ULL << id;
             if (sgi_targets) { *sgi_targets |= 1u << peer; }
@@ -335,7 +342,7 @@ guest_gic_inner(struct hv_vm *vm, unsigned cpu, uint64_t ipa, bool write, uint32
         return true;
     }
     if (ipa == HV_GICD + 4 && !write) {
-        *value = 1 | (1u << 5);
+        *value = 1 | ((vm->cpu_limit - 1) << 5);
         return true;
     }
     if (ipa >= HV_GICD + 0x800 && ipa < HV_GICD + 0x820 && !write) {
@@ -343,7 +350,7 @@ guest_gic_inner(struct hv_vm *vm, unsigned cpu, uint64_t ipa, bool write, uint32
         return true;
     }
     if (!hv_gic_mmio(g, ipa, write, value)) { return false; }
-    if (ipa == HV_GICD && write) { __atomic_store_n(&vm->gic.distributor, g->distributor, __ATOMIC_RELEASE); }
+    if (ipa == HV_GICD && write) { __atomic_store_n(&vm->gic[0].distributor, g->distributor, __ATOMIC_RELEASE); }
     if (ipa == HV_GICC + 12 && *value < 16) {
         unsigned id = *value;
         uint8_t *sources = &vm->sgi_sources[cpu][id];
@@ -451,12 +458,20 @@ emulate(struct hv_vm *vm, struct hv_context *r, unsigned cpu, unsigned peer_work
     }
     if (ec == 0x16) {
         unsigned call = r->esr & 65535u;
-        bool was_online = vm->secondary_online;
-        if (!call && psci(vm, r, cpu)) {
-            if (!was_online && vm->secondary_online && secondary_started) { *secondary_started = true; }
-            if (!vm->halted) { return 0; }
-            record(vm, r, HV_EXIT_HALT, 0, 0);
-            return HV_EXIT_HALT;
+        if (!call) {
+            if (!smp_lock_acquire(&vm->lock, SMP_LOCK_BOOT, timer_ticks(), timer_frequency() / 20 + 1)) {
+                r->pc -= 4; /* HVC saves the address of the following instruction. */
+                return HV_EXIT_BUDGET;
+            }
+            unsigned previous = vm->online_cpus;
+            bool handled = psci(vm, r, cpu);
+            if ((vm->online_cpus & ~previous) && secondary_started) { *secondary_started = true; }
+            smp_lock_release(&vm->lock, SMP_LOCK_BOOT);
+            if (handled) {
+                if (!vm->halted) { return 0; }
+                record(vm, r, HV_EXIT_HALT, 0, 0);
+                return HV_EXIT_HALT;
+            }
         }
         unsigned reason = call == 0x82 ? HV_EXIT_HALT : HV_EXIT_HVC;
         if (reason == HV_EXIT_HALT) { vm->halted = true; }
@@ -491,14 +506,14 @@ emulate(struct hv_vm *vm, struct hv_context *r, unsigned cpu, unsigned peer_work
         uint32_t sgi_targets = 0;
         if (write && (dfsc >= 13 && dfsc <= 15) && hv_write_fault(&vm->mem, ipa)) { return 0; }
         if (dfsc >= 4 && dfsc <= 7 && !(r->esr & (1u << 24)) && writeback_mmio(vm, r, cpu, ipa, write, &sgi_targets)) {
-            if ((sgi_targets & 2u) && peer_worker_mask) { smp_hv_kick(peer_worker_mask); }
+            if (sgi_targets && peer_worker_mask) { smp_hv_kick(peer_worker_mask); }
             return 0;
         }
         int gic_status = try_gic_mmio(vm, r, cpu, ipa, &sgi_targets);
         if (gic_status > 0) {
             uint32_t value = (uint32_t)((r->esr >> 16) & 31u) < 31 ? (uint32_t)r->x[(r->esr >> 16) & 31u] : 0;
             record(vm, r, HV_EXIT_MMIO, ipa, value);
-            if ((sgi_targets & 2u) && peer_worker_mask) { smp_hv_kick(peer_worker_mask); }
+            if (sgi_targets && peer_worker_mask) { smp_hv_kick(peer_worker_mask); }
             return 0;
         }
         unsigned access = (r->esr >> 22) & 3u;
@@ -557,7 +572,11 @@ static bool worker_emulate(struct hv_lane_job *job)
     }
     if (ec == 0x24 || ec == 0x25) {
         uint64_t ipa = (r->sctlr & 1) ? ((r->hpfar & UINT64_C(0xfffffffff0)) << 8) | (r->far & 4095) : r->far;
-        if (try_gic_mmio(vm, r, job->cpu, ipa, NULL) > 0) { return true; }
+        uint32_t targets = 0;
+        if (try_gic_mmio(vm, r, job->cpu, ipa, &targets) > 0) {
+            if ((targets & ~(1u << job->cpu)) && job->peer_worker_mask) { smp_hv_kick(job->peer_worker_mask); }
+            return true;
+        }
     }
     job->pending_emulate = true;
     return false;
@@ -599,7 +618,7 @@ static void lane_loop(struct hv_lane_job *job)
         if (!job->worker_only && job->peer_worker_mask && deadline - now > kick_window) {
             deadline = now + kick_window;
         }
-        gic->distributor = __atomic_load_n(&vm->gic.distributor, __ATOMIC_ACQUIRE);
+        gic->distributor = __atomic_load_n(&vm->gic[0].distributor, __ATOMIC_ACQUIRE);
         bool irq_pending = hv_gic_irq(gic) < 64;
         smp_lock_release(&vm->lock, slot);
         regs->cnt_offset = vm->clock_base;
@@ -624,7 +643,7 @@ static void lane_loop(struct hv_lane_job *job)
             unsigned mask = 0;
             if (smp_hv_workers(&mask) > 0) { break; }
         }
-        if (cpu && !vm->secondary_online && !job->reason) { job->reason = HV_EXIT_WAIT; }
+        if (!(vm->online_cpus & (1u << cpu)) && !job->reason) { job->reason = HV_EXIT_WAIT; }
     }
     if (!job->worker_only && job->peer_worker_mask &&
         (vm->halted || job->reason == HV_EXIT_FAULT || job->reason == HV_EXIT_HVC || job->reason == HV_EXIT_HALT)) {
@@ -659,9 +678,70 @@ static unsigned finish_worker_job(struct hv_lane_job *job)
     return job->reason;
 }
 
+static unsigned next_online_cpu(struct hv_vm *vm)
+{
+    for (unsigned i = 0; i < vm->cpu_limit; ++i) {
+        unsigned cpu = vm->next_cpu;
+        vm->next_cpu = (cpu + 1) % vm->cpu_limit;
+        if (vm->online_cpus & (1u << cpu)) { return cpu; }
+    }
+    return 0; /* The boot CPU is always online. */
+}
+
+static unsigned parallel_round(struct hv_vm *vm, uint64_t end, unsigned workers)
+{
+    struct hv_lane_job boot_job = {.vm = vm, .regs = &vm->regs[0], .end = end};
+    struct hv_lane_job jobs[HV_MAX_VCPUS - 1];
+    smp_hv_fn lanes[HV_MAX_VCPUS - 1];
+    void *contexts[HV_MAX_VCPUS - 1];
+    unsigned count = 0, mask = 0, pending = vm->online_cpus & ~1u;
+    for (unsigned attempt = 0; workers && pending && attempt < vm->cpu_limit; ++attempt) {
+        unsigned cpu = next_online_cpu(vm);
+        if (!(pending & (1u << cpu))) { continue; }
+        pending &= ~(1u << cpu);
+        unsigned worker = workers & (0u - workers);
+        mask |= worker;
+        workers &= ~worker;
+        jobs[count] =
+            (struct hv_lane_job){.vm = vm, .regs = &vm->regs[cpu], .end = end, .cpu = cpu, .worker_only = true};
+        lanes[count] = worker_lane_run;
+        contexts[count] = &jobs[count];
+        ++count;
+    }
+    boot_job.peer_worker_mask = mask;
+    for (unsigned i = 0; i < count; ++i) { jobs[i].peer_worker_mask = mask; }
+    __atomic_store_n(&vm->stop_workers, false, __ATOMIC_RELEASE);
+    hv_devices_poll(vm);
+    smp_hv_round(lanes, contexts, mask, boot_lane_run, &boot_job);
+    ++vm->smp_rounds;
+    vm->concurrent_pairs += count;
+    vm->worker_slices += count;
+    ++total_smp_rounds;
+    total_concurrent_pairs += count;
+    total_worker_slices += count;
+    last_worker_mask = mask;
+    if (count + 1 > peak_guest_lanes) { peak_guest_lanes = count + 1; }
+
+    unsigned worker_reason = 0, worker_progress = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned reason = finish_worker_job(&jobs[i]);
+        worker_progress |= jobs[i].pending_emulate;
+        if (reason == HV_EXIT_FAULT || reason == HV_EXIT_HALT || reason == HV_EXIT_HVC) { worker_reason = reason; }
+    }
+    if (boot_job.faulted) {
+        vm->halted = true;
+        record(vm, boot_job.regs, HV_EXIT_FAULT, 0, 0);
+        return HV_EXIT_FAULT;
+    }
+    if (worker_reason) { return worker_reason; }
+    if (boot_job.reason == HV_EXIT_WAIT) { return hv_gic_irq(&vm->gic[0]) < 64 ? 0 : HV_EXIT_WAIT; }
+    if (boot_job.reason) { return boot_job.reason; }
+    return !worker_progress && (int64_t)(timer_ticks() - end) >= 0 ? HV_EXIT_BUDGET : 0;
+}
+
 static unsigned run(struct hv_vm *vm, unsigned usec)
 {
-    if (vm->halted || (!vm->started && !valid_entry(vm, vm->regs.pc))) { return 0; }
+    if (vm->halted || (!vm->started && !valid_entry(vm, vm->regs[0].pc))) { return 0; }
     uint64_t budget = (timer_frequency() * usec + 999999) / 1000000;
     uint64_t end = timer_ticks() + budget;
     vm->running = vm->started = true;
@@ -673,46 +753,11 @@ static unsigned run(struct hv_vm *vm, unsigned usec)
             break;
         }
         unsigned worker_mask = 0;
-        unsigned workers = vm->secondary_online && !vm->group_weight ? smp_hv_workers(&worker_mask) : 0;
-        if (vm->secondary_online && workers) {
-            unsigned slot_mask = 1u << __builtin_ctz(worker_mask);
-            __atomic_store_n(&vm->stop_workers, false, __ATOMIC_RELEASE);
-            struct hv_lane_job boot_job = {
-                .vm = vm, .regs = &vm->regs, .end = end, .cpu = 0, .peer_worker_mask = slot_mask};
-            struct hv_lane_job worker_job = {
-                .vm = vm, .regs = &vm->secondary_regs, .end = end, .cpu = 1, .worker_only = true};
-            const smp_hv_fn lanes[1] = {worker_lane_run};
-            void *const contexts[1] = {&worker_job};
-            hv_devices_poll(vm);
-            smp_hv_round(lanes, contexts, slot_mask, boot_lane_run, &boot_job);
-            ++vm->smp_rounds;
-            ++vm->concurrent_pairs;
-            ++vm->worker_slices;
-            ++total_smp_rounds;
-            ++total_concurrent_pairs;
-            ++total_worker_slices;
-            last_worker_mask = slot_mask;
-            unsigned wreason = finish_worker_job(&worker_job);
-            if (boot_job.faulted) {
-                vm->halted = true;
-                record(vm, &vm->regs, HV_EXIT_FAULT, 0, 0);
-                reason = HV_EXIT_FAULT;
-            } else if (wreason == HV_EXIT_FAULT || wreason == HV_EXIT_HALT || wreason == HV_EXIT_HVC) {
-                reason = wreason;
-            } else if (boot_job.reason == HV_EXIT_WAIT) {
-                reason = hv_gic_irq(&vm->gic) < 64 ? 0 : HV_EXIT_WAIT;
-            } else if (boot_job.reason) {
-                reason = boot_job.reason;
-            } else if (wreason && !worker_job.pending_emulate) {
-                reason = wreason;
-            }
-            if (!worker_job.pending_emulate && reason == 0 && (int64_t)(timer_ticks() - end) >= 0) {
-                reason = HV_EXIT_BUDGET;
-            }
+        if (vm->online_cpus != 1 && !vm->group_weight && smp_hv_workers(&worker_mask)) {
+            reason = parallel_round(vm, end, worker_mask);
         } else {
-            unsigned cpu = vm->secondary_online ? vm->next_cpu : 0;
-            vm->next_cpu = vm->secondary_online ? cpu ^ 1 : 0;
-            struct hv_lane_job job = {.vm = vm, .regs = cpu ? &vm->secondary_regs : &vm->regs, .end = end, .cpu = cpu};
+            unsigned cpu = next_online_cpu(vm);
+            struct hv_lane_job job = {.vm = vm, .regs = &vm->regs[cpu], .end = end, .cpu = cpu};
             boot_lane_run(&job);
             if (job.faulted) {
                 vm->halted = true;
@@ -720,7 +765,7 @@ static unsigned run(struct hv_vm *vm, unsigned usec)
                 reason = HV_EXIT_FAULT;
             } else if (job.reason) {
                 reason = job.reason;
-            } else if (!vm->secondary_online || !smp_hv_workers(&worker_mask)) {
+            } else if (vm->online_cpus == 1 || !smp_hv_workers(&worker_mask)) {
                 reason = HV_EXIT_BUDGET;
             }
         }
@@ -729,7 +774,7 @@ static unsigned run(struct hv_vm *vm, unsigned usec)
     return reason ? reason : HV_EXIT_BUDGET;
 }
 
-#define SNAPSHOT_VERSION 5u
+#define SNAPSHOT_VERSION 6u
 struct snapshot {
     uint8_t tag[8], digest[32], disk_digest[32];
     uint64_t version, clock, slot_count, dirty, flags;
@@ -756,6 +801,18 @@ struct snapshot_inventory {
     struct uos_hv_inventory data;
     char overlay[RAMFS_PATH_MAX];
 };
+/* Versions 1–5 retain their original layout. The four-vCPU profile
+ * appends state for vCPUs 2 and 3 before the dirty page records. */
+struct snapshot_extra_cpu {
+    struct hv_context regs;
+    struct hv_gic gic;
+    unsigned char fp[sizeof(struct fp_state)];
+    uint8_t sources[16];
+};
+struct snapshot_extended_cpus {
+    uint32_t online, fp_mask;
+    struct snapshot_extra_cpu extra[HV_MAX_VCPUS - 2];
+};
 
 static unsigned device_mask(const struct hv_vm *vm)
 {
@@ -778,6 +835,7 @@ static size_t snapshot_extra(uint64_t version)
         case 3: return sizeof(struct snapshot_cpus) + sizeof(struct snapshot_runtime);
         case 4: return snapshot_extra(3) + sizeof(struct snapshot_inventory);
         case 5: return snapshot_extra(4) + sizeof(struct hv_virtio);
+        case 6: return snapshot_extra(5) + sizeof(struct snapshot_extended_cpus);
         default: return 0;
     }
 }
@@ -795,7 +853,7 @@ static void hash_snapshot(const void *bytes, size_t length, unsigned char out[32
 static enum fs_result save(struct hv_vm *vm, const char *path)
 {
     if (!hv_devices_valid(vm)) { return FS_CORRUPT; }
-    unsigned version = vm->rng_enabled || vm->device_limit > 3 ? SNAPSHOT_VERSION : 4;
+    unsigned version = vm->cpu_limit > 2 ? SNAPSHOT_VERSION : vm->rng_enabled || vm->device_limit > 3 ? 5 : 4;
     if (hv_same(path, vm->disk_path) || hv_same(path, vm->overlay_path)) { return FS_INVALID_PATH; }
     unsigned dirty = 0;
     for (unsigned i = 0; i < vm->mem.used; ++i) { dirty += vm->mem.pages[i].dirty; }
@@ -810,16 +868,16 @@ static enum fs_result save(struct hv_vm *vm, const char *path)
     header->slot_count = vm->mem.slot_count;
     header->dirty = dirty;
     header->flags = vm->started | (vm->halted << 1);
-    header->regs = vm->regs;
-    header->gic = vm->gic;
+    header->regs = vm->regs[0];
+    header->gic = vm->gic[0];
     memcpy(header->devices, vm->dev, sizeof(vm->dev));
     memcpy(header->disk, vm->disk_path, sizeof(header->disk));
     memcpy(header->slots, vm->mem.slots, sizeof(header->slots));
     struct snapshot_cpus *cpus = (void *)(header + 1);
     memset(cpus, 0, sizeof(*cpus));
-    cpus->secondary = vm->secondary_regs;
-    cpus->gic = vm->secondary_gic;
-    cpus->online = vm->secondary_online;
+    cpus->secondary = vm->regs[1];
+    cpus->gic = vm->gic[1];
+    cpus->online = (vm->online_cpus >> 1) & 1u;
     cpus->next = vm->next_cpu;
     memcpy(cpus->sources, vm->sgi_sources, sizeof(cpus->sources));
     {
@@ -849,6 +907,21 @@ static enum fs_result save(struct hv_vm *vm, const char *path)
         {0},     {0}};
     memcpy(inventory->overlay, vm->overlay_path, sizeof(inventory->overlay));
     if (version >= 5) { memcpy((unsigned char *)(header + 1) + snapshot_extra(4), &vm->rng, sizeof(vm->rng)); }
+    if (version >= 6) {
+        struct snapshot_extended_cpus *extended = (void *)((unsigned char *)(header + 1) + snapshot_extra(5));
+        memset(extended, 0, sizeof(*extended));
+        extended->online = vm->online_cpus;
+        for (unsigned cpu = 2; cpu < vm->cpu_limit; ++cpu) {
+            struct snapshot_extra_cpu *extra = &extended->extra[cpu - 2];
+            extra->regs = vm->regs[cpu];
+            extra->gic = vm->gic[cpu];
+            memcpy(extra->sources, vm->sgi_sources[cpu], sizeof(extra->sources));
+            if (vm->fp_used[cpu]) {
+                extended->fp_mask |= 1u << cpu;
+                memcpy(extra->fp, &vm->fp[cpu], sizeof(extra->fp));
+            }
+        }
+    }
     if ((!vm->overlay || hv_disk_flush(vm)) && hv_disk_digest(vm, false, header->disk_digest) &&
         hv_disk_digest(vm, true, inventory->data.base_sha256)) {
         memcpy(inventory->data.disk_sha256, header->disk_digest, 32);
@@ -899,10 +972,37 @@ static bool restore_pages(struct hv_vm *vm, const struct snapshot *header)
     return true;
 }
 
+static bool snapshot_regs_valid(const struct hv_context *regs)
+{ return valid_pstate(regs->pstate) && !(regs->cntv_ctl & ~7ULL) && !(regs->sctlr & (1ULL << 25)); }
+
+static bool restore_extended_cpus(struct hv_vm *vm, const struct snapshot *header)
+{
+    const struct snapshot_extended_cpus *extended =
+        (const void *)((const unsigned char *)(header + 1) + snapshot_extra(5));
+    unsigned mask = (1u << vm->cpu_limit) - 1;
+    if ((extended->online & 3u) != vm->online_cpus || (extended->online & ~mask) ||
+        (extended->fp_mask & ~(mask & ~3u))) {
+        return false;
+    }
+    for (unsigned cpu = 2; cpu < vm->cpu_limit; ++cpu) {
+        const struct snapshot_extra_cpu *extra = &extended->extra[cpu - 2];
+        if ((extended->online & (1u << cpu)) && !snapshot_regs_valid(&extra->regs)) { return false; }
+        for (unsigned id = 0; id < 16; ++id) {
+            if (extra->sources[id] & ~mask) { return false; }
+        }
+        vm->regs[cpu] = extra->regs;
+        vm->gic[cpu] = extra->gic;
+        memcpy(vm->sgi_sources[cpu], extra->sources, sizeof(extra->sources));
+        vm->fp_used[cpu] = (extended->fp_mask & (1u << cpu)) != 0;
+        if (vm->fp_used[cpu]) { memcpy(&vm->fp[cpu], extra->fp, sizeof(extra->fp)); }
+    }
+    vm->online_cpus = extended->online;
+    return true;
+}
+
 static bool restore_state(struct hv_vm *vm, const struct snapshot *header, const char *bundle)
 {
-    if (!valid_pstate(header->regs.pstate) || header->flags > 3 || (header->regs.cntv_ctl & ~7ULL) ||
-        (header->regs.sctlr & (1ULL << 25)) || !terminated(header->disk, sizeof(header->disk))) {
+    if (!snapshot_regs_valid(&header->regs) || header->flags > 3 || !terminated(header->disk, sizeof(header->disk))) {
         return false;
     }
     const struct snapshot_inventory *inventory = NULL;
@@ -910,7 +1010,8 @@ static bool restore_state(struct hv_vm *vm, const struct snapshot *header, const
         inventory = (const void *)((const unsigned char *)(header + 1) + snapshot_extra(3));
         const struct uos_hv_inventory *info = &inventory->data;
         if (info->version != header->version || !info->page_limit || info->page_limit > HV_PAGES ||
-            info->pages > info->page_limit || !info->vcpus || info->vcpus > 2 || !info->device_limit ||
+            info->pages > info->page_limit || !info->vcpus || info->vcpus > (header->version >= 6 ? HV_MAX_VCPUS : 2) ||
+            (header->version >= 6 && info->vcpus <= 2) || !info->device_limit ||
             info->device_limit > (header->version >= 5 ? 4u : 3u) ||
             !terminated(inventory->overlay, sizeof(inventory->overlay))) {
             return false;
@@ -960,33 +1061,33 @@ static bool restore_state(struct hv_vm *vm, const struct snapshot *header, const
         memcpy(&vm->rng, (const unsigned char *)(header + 1) + snapshot_extra(4), sizeof(vm->rng));
     }
     if (!restore_pages(vm, header)) { return false; }
-    vm->regs = header->regs;
+    vm->regs[0] = header->regs;
     vm->clock_base = timer_ticks() - header->clock;
-    vm->gic = header->gic;
+    vm->gic[0] = header->gic;
     memcpy(vm->dev, header->devices, sizeof(vm->dev));
     vm->started = (header->flags & 1) != 0;
     vm->halted = (header->flags & 2) != 0;
     if (header->version >= 2) {
         const struct snapshot_cpus *cpus = (const void *)(header + 1);
-        if (cpus->online >= vm->cpu_limit || cpus->next >= vm->cpu_limit ||
-            (cpus->online &&
-             (!valid_pstate(cpus->secondary.pstate) || (cpus->secondary.cntv_ctl & ~7ULL) ||
-              (cpus->secondary.sctlr & (1ULL << 25))))) {
+        if (cpus->online > 1 || cpus->online >= vm->cpu_limit || cpus->next >= vm->cpu_limit ||
+            (cpus->online && !snapshot_regs_valid(&cpus->secondary))) {
             return false;
         }
         for (unsigned cpu = 0; cpu < 2; ++cpu) {
             for (unsigned id = 0; id < 16; ++id) {
-                if (cpus->sources[cpu][id] & ~3u) { return false; }
+                unsigned mask = header->version >= 6 ? (1u << vm->cpu_limit) - 1 : 3u;
+                if (cpus->sources[cpu][id] & ~mask) { return false; }
             }
         }
-        vm->secondary_regs = cpus->secondary;
-        vm->secondary_gic = cpus->gic;
-        vm->secondary_online = cpus->online != 0;
+        vm->regs[1] = cpus->secondary;
+        vm->gic[1] = cpus->gic;
+        vm->online_cpus = 1u | ((unsigned)cpus->online << 1);
         vm->next_cpu = (unsigned)cpus->next;
         memcpy(vm->sgi_sources, cpus->sources, sizeof(vm->sgi_sources));
         if (header->version >= 3) {
             const struct snapshot_runtime *runtime = (const void *)(cpus + 1);
-            if (runtime->network > 2 || (runtime->fp_mask & ~((1u << vm->cpu_limit) - 1))) { return false; }
+            unsigned legacy_cpus = vm->cpu_limit < 2 ? vm->cpu_limit : 2;
+            if (runtime->network > 2 || (runtime->fp_mask & ~((1u << legacy_cpus) - 1))) { return false; }
             for (unsigned cpu = 0; cpu < 2; ++cpu) {
                 if (!(runtime->fp_mask & (1u << cpu))) { continue; }
                 vm->fp_used[cpu] = true;
@@ -1008,6 +1109,7 @@ static bool restore_state(struct hv_vm *vm, const struct snapshot *header, const
             }
         }
     }
+    if (header->version >= 6 && !restore_extended_cpus(vm, header)) { return false; }
     return hv_devices_valid(vm) &&
         (1u + vm->rng_enabled + vm->network.enabled + (vm->disk_bytes != 0)) <= vm->device_limit &&
         (!inventory || (vm->mem.used == inventory->data.pages && device_mask(vm) == inventory->data.devices));
@@ -1144,7 +1246,7 @@ static enum fs_result command(uint64_t owner, struct uos_hv_call *io)
         return FS_OK;
     }
     if (io->op == HV_CREATE) {
-        if (io->a > HV_PAGES || io->b > 2 || io->c > 4) { return FS_BAD_ARGUMENT; }
+        if (io->a > HV_PAGES || io->b > HV_MAX_VCPUS || io->c > 4) { return FS_BAD_ARGUMENT; }
         struct hv_vm *vm = create(owner);
         if (!vm) { return FS_NO_MEMORY; }
         if (io->a) { vm->page_limit = (unsigned)io->a; }
@@ -1162,7 +1264,7 @@ static enum fs_result command(uint64_t owner, struct uos_hv_call *io)
         for (unsigned i = 0; i < HV_VMS; ++i) {
             struct hv_vm *vm = &guests[i];
             if (!vm->token || vm->owner != owner || !vm->group_weight || vm->running || vm->halted ||
-                (!vm->started && !valid_entry(vm, vm->regs.pc))) {
+                (!vm->started && !valid_entry(vm, vm->regs[0].pc))) {
                 continue;
             }
             batch[count++] = vm;
@@ -1190,7 +1292,7 @@ static enum fs_result command(uint64_t owner, struct uos_hv_call *io)
         for (unsigned i = 0; i < HV_VMS; ++i) {
             struct hv_vm *vm = &guests[i];
             if (vm->token && vm->owner == owner && !vm->group_weight && !vm->running && !vm->halted &&
-                (vm->started || valid_entry(vm, vm->regs.pc))) {
+                (vm->started || valid_entry(vm, vm->regs[0].pc))) {
                 batch[count++] = vm;
             }
         }
@@ -1206,17 +1308,12 @@ static enum fs_result command(uint64_t owner, struct uos_hv_call *io)
             unsigned used_mask = 0, slot = 0;
             for (unsigned i = 0; i < parallel; ++i) {
                 struct hv_vm *vm = batch[i];
-                unsigned cpu = vm->secondary_online ? vm->next_cpu : 0;
-                vm->next_cpu = vm->secondary_online ? cpu ^ 1 : 0;
+                unsigned cpu = next_online_cpu(vm);
                 vm->running = vm->started = true;
                 __atomic_store_n(&vm->stop_workers, false, __ATOMIC_RELEASE);
                 hv_devices_poll(vm);
                 jobs[i] = (struct hv_lane_job){
-                    .vm = vm,
-                    .regs = cpu ? &vm->secondary_regs : &vm->regs,
-                    .end = end,
-                    .cpu = cpu,
-                    .worker_only = i > 0};
+                    .vm = vm, .regs = &vm->regs[cpu], .end = end, .cpu = cpu, .worker_only = i > 0};
                 if (i > 0) {
                     while (!(worker_mask & (1u << slot))) { ++slot; }
                     used_mask |= 1u << slot;
@@ -1349,14 +1446,15 @@ static enum fs_result command(uint64_t owner, struct uos_hv_call *io)
                 ? FS_OK
                 : FS_BAD_ARGUMENT;
         case HV_GET_REGS:
-            memcpy(&io->data.regs, io->a == 1 ? &vm->secondary_regs : &vm->regs, sizeof(io->data.regs));
+            if (io->a >= vm->cpu_limit) { return FS_BAD_ARGUMENT; }
+            memcpy(&io->data.regs, &vm->regs[io->a], sizeof(io->data.regs));
             return FS_OK;
         case HV_SET_REGS:
             if (!valid_pstate(io->data.regs.pstate) || (io->data.regs.pc & 3) ||
                 (!vm->started && !valid_entry(vm, io->data.regs.pc))) {
                 return FS_BAD_ARGUMENT;
             }
-            memcpy(&vm->regs, &io->data.regs, sizeof(io->data.regs));
+            memcpy(&vm->regs[0], &io->data.regs, sizeof(io->data.regs));
             return FS_OK;
         case HV_RUN:
             if (vm->group_weight) { return FS_ACCESS; }

@@ -57,13 +57,11 @@ struct hv_network {
 };
 struct hv_vm {
     uint64_t token, owner, clock_base, disk, disk_bytes, pty[2], lost, network_peer;
-    struct hv_context regs;
-    struct hv_context secondary_regs;
-    struct fp_state fp[2];
-    bool fp_used[2];
+    struct hv_context regs[HV_MAX_VCPUS];
+    struct fp_state fp[HV_MAX_VCPUS];
+    bool fp_used[HV_MAX_VCPUS];
     struct hv_memory mem;
-    struct hv_gic gic;
-    struct hv_gic secondary_gic;
+    struct hv_gic gic[HV_MAX_VCPUS];
     struct hv_virtio dev[2];
     struct hv_network network;
     struct hv_virtio rng;
@@ -76,11 +74,11 @@ struct hv_vm {
     bool uart_pending;
     struct smp_lock lock;
     volatile bool stop_workers;
-    bool running, started, halted, secondary_online, disk_read_only;
-    unsigned next_cpu, page_limit, cpu_limit, device_limit, overlay_capacity, group_weight;
+    bool running, started, halted, disk_read_only;
+    unsigned online_cpus, next_cpu, page_limit, cpu_limit, device_limit, overlay_capacity, group_weight;
     uint64_t group_usec;
     uint64_t smp_rounds, concurrent_pairs, worker_slices;
-    uint8_t sgi_sources[2][16];
+    uint8_t sgi_sources[HV_MAX_VCPUS][16];
     char disk_path[RAMFS_PATH_MAX];
     char overlay_path[RAMFS_PATH_MAX];
     struct hv_overlay *overlay;

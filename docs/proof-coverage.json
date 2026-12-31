@@ -297,7 +297,7 @@
     },
     "OurHV, isolation and virtual devices": {
       "maturity": "partial",
-      "source_sha256": "e85b056db4fc9d30db62fad283219133acb041184f565fd122ab094c707e83c4",
+      "source_sha256": "7329f6547ec7ffd933a123181b38b1fb8691618a573d4a5e4947a15d533df753",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

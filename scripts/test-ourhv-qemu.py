@@ -208,9 +208,11 @@ def inventory(image, kernel, emulator, logs):
     print("PASS: OurHV inventory, admission limits, charge release, stopped migration, corrupt/incompatible rejection, and restart.")
 
 
-def stop(guest, expect_smp=False):
+def stop(guest, expect_smp=False, expected_lanes=None):
     guest.check("exit", "App resources restored")
     info = guest.check("hvinfo", "OurHV v2 VMs=0 pages=0")
+    if expected_lanes is not None:
+        assert f"peak_guest_lanes={expected_lanes} " in info, info
     if expect_smp:
         if not re.search(r"pairs=[1-9]\d*", info) or not re.search(r"worker_slices=[1-9]\d*", info):
             raise RuntimeError(f"Expected active secondary core slices in hvinfo: {info}")
@@ -278,6 +280,54 @@ def tcp_echo_nat():
             raise errors[0]
         if seen != [b"ourhv-nat-tcp"]:
             raise RuntimeError(f"Unexpected NAT TCP payload: {seen!r}")
+
+
+def four_vcpus(image, kernel, emulator):
+    OUT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=OUT, prefix="ourhv-four-") as directory:
+        work = Path(directory)
+        base, disk = work / "four.img", work / "four.qcow2"
+        format_copy = runpy.run_path(str(ROOT / "scripts/mkfs-v7.py"))["format_copy"]
+        format_copy(image, base, 32, path_cow=True)
+        with qemu["guest_machine"](emulator, kernel, base, disk, cpus=4, mount_expected="/data: OurFS v7") as (guest, _):
+            guest.check("smpstart", "Secondary CPUs online=3")
+            guest.check("smpirq on", "Secondary SGI routes ready.")
+            guest.check("datawrite on", "OurFS v7 writable")
+            qemu["network"](guest)
+            guest.check("appshell", "OurOS EL0 shell")
+            guest.check("datagen > /data/four.img", "child exit=0")
+            guest.check("ourvm --nat --cpus 4 boot /boot/HVGUEST.BIN /data/four.img /data/four.cp",
+                        "OurOS guest shell")
+            guest.check("inc", "sector=01")
+            guest.check("hold4", "PASS: four vCPUs online with distinct affinities.")
+            guest.check("save", "ourvm: checkpoint committed")
+            guest.wait("PASS: guest FP/SIMD checkpoint state.")
+            guest.wait("guest resumed")
+            guest.check("release4", "PASS: all secondary vCPUs handled SGIs and stopped.")
+            guest.check("quit", "child exit=0")
+            stop(guest, expect_smp=True, expected_lanes=4)
+        with qemu["guest_machine"](emulator, kernel, base, disk, cpus=4, reuse=True,
+                                   mount_expected="/data: OurFS v7") as (guest, _):
+            guest.check("smpstart", "Secondary CPUs online=3")
+            guest.check("smpirq on", "Secondary SGI routes ready.")
+            guest.check("datawrite on", "OurFS v7 writable")
+            qemu["network"](guest)
+            guest.check("appshell", "OurOS EL0 shell")
+            row = guest.check("ourvm inspect /data/four.cp", "checkpoint v6")
+            assert "vcpus=4" in row, row
+            guest.wait("child exit=0")
+            guest.check("ourvm load /data/four.cp", "PASS: guest FP/SIMD checkpoint state.")
+            guest.wait("guest resumed")
+            guest.check("release4", "PASS: all secondary vCPUs handled SGIs and stopped.")
+            guest.check("hold4", "PASS: four vCPUs online with distinct affinities.")
+            with udp_echo() as udp_port, tcp_echo_nat() as tcp_port:
+                guest.check(f"nat 10.0.2.2 {udp_port} {tcp_port}", "PASS: guest NAT DHCP, ICMP, UDP and TCP.", 45)
+            guest.check("release4", "PASS: all secondary vCPUs handled SGIs and stopped.")
+            guest.check("read", "sector=01")
+            guest.check("irq", "virtual timer IRQ delivered")
+            guest.check("quit", "child exit=0")
+            stop(guest, expect_smp=True, expected_lanes=4)
+    print("PASS: four OurHV vCPUs retained affinity, SGIs, VirtIO disk and NAT across checkpoint and host reboot.")
 
 
 def run(image, kernel, emulator, stock=None):
@@ -393,7 +443,7 @@ def nested_run(image, kernel, emulator, nested_kernel):
         outer = directory / "outer.img"
         create_disk(outer,v5,[apps/"SHELL.ELF",apps/"OURVM.ELF",guest_elf,nested_disk],
                     label=b"OUROSHV    ",boot_sectors=165888)
-        with qemu["guest_machine"](emulator,kernel,outer,directory/"outer.qcow2",cpus=2) as (guest,_):
+        with qemu["guest_machine"](emulator,kernel,outer,directory/"outer.qcow2",cpus=4) as (guest,_):
             guest.check("appshell","OurOS EL0 shell")
             guest.send("run -t 240 /boot/OURVM.ELF kernelcheck /boot/KERNEL.ELF /boot/NESTED.IMG")
             proof = "PASS: OurHV nested EL0 ran HELLO.ELF and read its own /data."
@@ -407,18 +457,25 @@ def nested_run(image, kernel, emulator, nested_kernel):
             if not guest.wait("child exit=",10).endswith("child exit=0"):
                 raise RuntimeError("\n".join(guest.recent))
             print(proof)
-            guest.send("run -t 240 /boot/OURVM.ELF kernel /boot/KERNEL.ELF /boot/NESTED.IMG")
+            guest.check("exit", "App resources restored")
+            guest.check("smpstart", "Secondary CPUs online=3")
+            guest.check("smpirq on", "Secondary SGI routes ready.")
+            guest.check("appshell", "OurOS EL0 shell")
+            guest.send("run -t 240 /boot/OURVM.ELF --cpus=4 kernel /boot/KERNEL.ELF /boot/NESTED.IMG")
             guest.wait("OurOS EL0 shell.",240)
             guest.send("echo nested-pty-ok")
             guest.wait("echo nested-pty-ok",30)
             if guest.wait("nested-pty-ok",30).strip()!="nested-pty-ok":
                 raise RuntimeError("\n".join(guest.recent))
+            guest.check("exit", "App resources restored")
+            guest.check("smpstart", "Secondary CPUs online=3", 45)
+            guest.check("smpstop", "Secondary CPU stacks released.", 45)
             guest.process.stdin.write(b"\x18")
             guest.process.stdin.flush()
             if not guest.wait("child exit=0",30).endswith("child exit=0"):
                 raise RuntimeError("\n".join(guest.recent))
-            print("PASS: interactive nested EL0 shell on the PTY.")
-            stop(guest)
+            print("PASS: interactive nested EL0 shell and four guest CPUs discovered through PSCI.")
+            stop(guest, expect_smp=True, expected_lanes=4)
 
 
 def managed(image, kernel, emulator, nested_kernel, logs):
@@ -582,9 +639,12 @@ if __name__ == "__main__":
     parser.add_argument("--operations-logs", type=Path, help="Run resource, checkpoint and overlay checks on a v7 image")
     parser.add_argument("--managed-logs", type=Path)
     parser.add_argument("--inventory-logs", type=Path)
+    parser.add_argument("--four-vcpu", action="store_true")
     args = parser.parse_args()
     inputs = (args.image.resolve(strict=True), args.kernel.resolve(strict=True), args.qemu.resolve(strict=True))
-    if args.inventory_logs:
+    if args.four_vcpu:
+        four_vcpus(*inputs)
+    elif args.inventory_logs:
         inventory(*inputs,args.inventory_logs.resolve())
     elif args.managed_logs:
         if not args.nested_kernel:

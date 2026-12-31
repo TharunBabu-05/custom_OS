@@ -192,7 +192,7 @@ the kernel soak fails if the monitor raises any alert.
 ### Managed profiles and portable checkpoints
 
 Place a profile on a mounted volume and name it on the command line.
-Hardware version 1 uses a nested AArch64 kernel, one or two vCPUs,
+Hardware version 1 uses a nested AArch64 kernel, one to four vCPUs,
 8,192 to 16,384 RAM pages, and an immutable FAT boot-volume base.
 The network mode is `off` or `nat`. NAT includes a VirtIO entropy device
 backed by the host RNG.
@@ -213,7 +213,9 @@ Overlays store up to 8,192 changed sectors in a sorted sparse index.
 Memory grows with the number of changed sectors. Flush publishes a
 complete replacement, and a reopen validates the overlay and immutable
 base hashes. The loader accepts legacy overlays and checkpoint versions
-1?4. Version 5 includes the entropy device state when present.
+1 through 6. Version 5 includes the entropy device state when present.
+A guest configured for three or four vCPUs writes version 6, which also
+preserves each extra CPU's registers, pending SGIs, timer and FP/SIMD state.
 
 `ourvm export /data/bundle CHECKPOINT BASE OVERLAY` copies the three files
 to a new directory, validates them against the checkpoint, and writes
@@ -224,15 +226,16 @@ disk checkpoints require an overlay. Re-establish network connectivity
 after moving a VM so the destination NAT can learn its addresses.
 Existing external connections need to reconnect.
 
-On QEMU `virt` with `virtualization=on`, OurHV keeps up to four guests with two
-virtual CPUs each. When secondary host cores are online in EL2 (`smpstart` and
-`smpirq on`), OurHV dispatches both vCPUs of a guest or multiple runnable
+On QEMU `virt` with `virtualization=on`, OurHV keeps up to four guests with up to
+four virtual CPUs each. The default guest has two vCPUs. Use `ourvm --cpus=4`
+before `boot` or `kernel` to configure four. When secondary host cores are online
+in EL2 (`smpstart` and `smpirq on`), OurHV dispatches guest vCPUs or multiple runnable
 guests concurrently onto secondary host cores (`HV_RUN` and `HV_ROUND`), while
 keeping host device I/O, VFS/file operations, and guest state updates synchronized
 on the boot CPU; when secondary EL2 workers are offline, guest vCPUs fall back
-to taking turns on the boot CPU. The secondary starts
+to taking turns on the boot CPU. Each secondary starts
 through PSCI `CPU_ON` over HVC and has its own MPIDR, register context, timer,
-and banked GIC CPU interface. The two vCPUs share stage-2 tables and can send
+and banked GIC CPU interface. The vCPUs share stage-2 tables and can send
 targeted GICv2 software interrupts. VirtIO device interrupts target vCPU 0.
 An EL2 timer bounds each vCPU slice and can return control at a known guest
 virtual timer deadline. The guest can shut down the VM through PSCI
@@ -258,7 +261,7 @@ waiting for an SGI, and `release` sends it. `ourvm load` restores a saved
 guest. Version 4 checkpoints record the guest's RAM and vCPU limits, attached
 devices, disk size, and SHA-256 digests of the read-only base and the visible
 disk. `ourvm inspect /data/guest.cp` verifies these fields and the device queues
-before any guest code runs. Restore also accepts versions 1–3.
+before any guest code runs. Two-vCPU guests write version 4 or 5.
 Checkpoints hold core registers, the virtual clock and banked interrupt state, device
 queue state, memory-slot metadata, and modified pages. Version 3 also saves
 live FPCR, FPSR and Q0–Q31 on each vCPU that used FP/SIMD, along with the
@@ -267,7 +270,7 @@ PTY. The backing disk must still match its saved digest. Checkpoint size is
 subject to the `/data` file-size limit.
 
 `ourvm --limits PAGES VCPUS DEVICES boot GUEST.BIN` sets the maximum mapped
-4 KiB pages, vCPU count (one or two), and the maximum number of attached
+4 KiB pages, vCPU count (one to four), and the maximum number of attached
 devices. The built-in console counts toward the device limit. Disk attachment
 and network enablement use the remaining slots.
 

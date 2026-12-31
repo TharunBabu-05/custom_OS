@@ -94,7 +94,7 @@ static bool launch(uint64_t vm, const char *image, unsigned mode)
     struct uos_file_info info;
     bool ok = uos_fstat(file, &info) == 0 && info.bytes && info.bytes <= DATA &&
         !simple(HV_MAP, vm, 0, (info.bytes + 4095) / 4096, HV_RAM_READ | HV_RAM_EXEC) &&
-        !simple(HV_MAP, vm, DATA, 8, HV_RAM_READ | HV_RAM_WRITE);
+        !simple(HV_MAP, vm, DATA, 8 + (cpu_limit > 2 ? cpu_limit - 2 : 0), HV_RAM_READ | HV_RAM_WRITE);
     unsigned char buffer[UOS_HV_TRANSFER];
     for (size_t at = 0; ok && at < info.bytes;) {
         size_t left = info.bytes - at;
@@ -680,10 +680,10 @@ struct guest_profile {
 
 static bool profile_valid(const struct guest_profile *p)
 {
-    return p->version == HV_HARDWARE_VERSION && p->cpus && p->cpus <= 2 && p->pages >= 8192 && p->pages <= 16384 &&
-        p->mode <= PROFILE_FLAT && memchr(p->kernel, 0, sizeof(p->kernel)) && memchr(p->base, 0, sizeof(p->base)) &&
-        memchr(p->overlay, 0, sizeof(p->overlay)) && profile_path(p->kernel, "/boot/") &&
-        profile_path(p->base, "/boot/") && profile_path(p->overlay, "/data/");
+    return p->version == HV_HARDWARE_VERSION && p->cpus && p->cpus <= HV_MAX_VCPUS && p->pages >= 8192 &&
+        p->pages <= 16384 && p->mode <= PROFILE_FLAT && memchr(p->kernel, 0, sizeof(p->kernel)) &&
+        memchr(p->base, 0, sizeof(p->base)) && memchr(p->overlay, 0, sizeof(p->overlay)) &&
+        profile_path(p->kernel, "/boot/") && profile_path(p->base, "/boot/") && profile_path(p->overlay, "/data/");
 }
 
 static bool read_profile(const char *path, struct guest_profile *profile)
@@ -705,7 +705,7 @@ static bool read_profile(const char *path, struct guest_profile *profile)
                *base = args.bytes + args.offset[6], *overlay = args.bytes + args.offset[7];
     *profile = (struct guest_profile){0};
     if (!app_args_uint(args.bytes + args.offset[1], UINT32_MAX, &profile->version) ||
-        !app_args_uint(args.bytes + args.offset[2], 2, &profile->cpus) ||
+        !app_args_uint(args.bytes + args.offset[2], HV_MAX_VCPUS, &profile->cpus) ||
         !app_args_uint(args.bytes + args.offset[3], 16384, &profile->pages) ||
         strlen(kernel) >= sizeof(profile->kernel) || strlen(base) >= sizeof(profile->base) ||
         strlen(overlay) >= sizeof(profile->overlay)) {
@@ -1342,11 +1342,21 @@ int app_main(void)
         nat = true;
         ++argi;
     }
+    if (argc > argi && uos_arg(argi, mode, sizeof(mode)) > 0 &&
+        (!strcmp(mode, "--cpus") || !strncmp(mode, "--cpus=", 7))) {
+        bool separate = mode[6] == 0;
+        if ((separate && (argc < argi + 3 || uos_arg(argi + 1, mode, sizeof(mode)) <= 0)) ||
+            !app_args_uint(separate ? mode : mode + 7, HV_MAX_VCPUS, &cpu_limit) || !cpu_limit) {
+            goto usage;
+        }
+        argi += separate ? 2 : 1;
+        limited = true;
+    }
     if (argc > argi && uos_arg(argi, mode, sizeof(mode)) > 0 && !strcmp(mode, "--limits")) {
-        if (argc < argi + 5 || uos_arg(argi + 1, mode, sizeof(mode)) <= 0 || !app_args_uint(mode, 16384, &page_limit) ||
-            !page_limit || uos_arg(argi + 2, mode, sizeof(mode)) <= 0 || !app_args_uint(mode, 2, &cpu_limit) ||
-            !cpu_limit || uos_arg(argi + 3, mode, sizeof(mode)) <= 0 || !app_args_uint(mode, 3, &device_limit) ||
-            !device_limit) {
+        if (limited || argc < argi + 5 || uos_arg(argi + 1, mode, sizeof(mode)) <= 0 ||
+            !app_args_uint(mode, 16384, &page_limit) || !page_limit || uos_arg(argi + 2, mode, sizeof(mode)) <= 0 ||
+            !app_args_uint(mode, HV_MAX_VCPUS, &cpu_limit) || !cpu_limit ||
+            uos_arg(argi + 3, mode, sizeof(mode)) <= 0 || !app_args_uint(mode, 3, &device_limit) || !device_limit) {
             goto usage;
         }
         argi += 4;
@@ -1491,6 +1501,7 @@ usage:
     uos_puts(
         "Usage: ourvm [--nat] check | smpcheck | linkcheck | natpeercheck | netcheck [/data/CP] | natcheck IP UDP TCP | kernelcheck KERNEL.ELF [DISK] | kernel KERNEL.ELF [DISK] | boot GUEST.BIN [/data/DISK [/data/CP]] | load /data/CP\n");
     uos_puts("       ourvm inspect CHECKPOINT | boot-overlay GUEST.BIN BASE OVERLAY [CHECKPOINT]\n");
+    uos_puts("       ourvm [--nat] --cpus COUNT boot GUEST.BIN [DISK [CHECKPOINT]]\n");
     uos_puts("       ourvm profile /PATH [CHECKPOINT] | portable /data/DIRECTORY | groupcheck\n");
     uos_puts("       ourvm group FIRST WEIGHT SECOND WEIGHT\n");
     uos_puts("       ourvm export DESTINATION CHECKPOINT BASE OVERLAY\n");

@@ -35,6 +35,7 @@ static volatile unsigned timer_seen;
 static volatile unsigned network_seen;
 static volatile unsigned secondary_ready, sgi_seen;
 static volatile uint64_t smp_turn, smp_count;
+static unsigned four_ready[HV_MAX_VCPUS], four_sgi[HV_MAX_VCPUS];
 static uint16_t nat_rx_seen;
 
 /* Place NAT frame buffers in DATA at 0x12000..0x15fff so non-NAT checkpoints
@@ -146,6 +147,12 @@ void guest_irq(void)
         ++timer_seen;
     }
     if (id == 7) { ++sgi_seen; }
+    if (id == 11) {
+        uint64_t affinity;
+        __asm__ volatile("mrs %0,mpidr_el1" : "=r"(affinity));
+        unsigned cpu = affinity & 255;
+        if (cpu > 0 && cpu < HV_MAX_VCPUS) { __atomic_store_n(&four_sgi[cpu], 1, __ATOMIC_RELEASE); }
+    }
     if (id == HV_IRQ_NET) {
         write_reg(HV_NET, 0x64, read_reg(HV_NET, 0x60));
         ++network_seen;
@@ -167,6 +174,16 @@ void guest_secondary(uint64_t context)
 {
     uint64_t mpidr;
     __asm__ volatile("mrs %0,mpidr_el1" : "=r"(mpidr));
+    unsigned cpu = mpidr & 255;
+    if (cpu > 0 && cpu < HV_MAX_VCPUS && context == 0x4f555200 + cpu) {
+        write_reg(HV_GICC, 4, 0xff);
+        write_reg(HV_GICC, 0, 1);
+        __asm__ volatile("msr daifclr,#2" ::: "memory");
+        __atomic_store_n(&four_ready[cpu], 1, __ATOMIC_RELEASE);
+        while (!__atomic_load_n(&four_sgi[cpu], __ATOMIC_ACQUIRE)) { wait(); }
+        (void)psci(0x84000002, 0, 0, 0);
+        for (;;) { wait(); }
+    }
     if (context == 0x534d5031ULL) {
         if ((mpidr & 255) == 1) { __atomic_store_n(&secondary_ready, 1, __ATOMIC_RELEASE); }
         for (unsigned i = 0; i < 500; ++i) {
@@ -220,6 +237,37 @@ static void release_secondary(void)
     text(
         secondary_ready == 1 && sgi_seen == 1 ? "PASS: guest CPU_ON, distinct affinity, and targeted SGI.\n"
                                               : "FAIL: guest secondary state\n");
+}
+static GV_SMALL void four_cpus(bool release)
+{
+    if (release) {
+        bool delivered = true;
+        write_reg(HV_GICD, 0xf00, (1u << 24) | 11);
+        for (unsigned cpu = 1; cpu < HV_MAX_VCPUS; ++cpu) {
+            while (psci(0x84000004, cpu, 0, 0) == 0) { wait(); }
+            delivered &= __atomic_load_n(&four_sgi[cpu], __ATOMIC_ACQUIRE) != 0;
+        }
+        text(delivered ? "PASS: all secondary vCPUs handled SGIs and stopped.\n" : "FAIL: four-vCPU SGI delivery.\n");
+        return;
+    }
+    write_reg(HV_GICD, 0, 1);
+    uint64_t entry = (uintptr_t)guest_secondary_start;
+    if (((read_reg(HV_GICD, 4) >> 5) & 7) != HV_MAX_VCPUS - 1 || psci(0xc4000003, HV_MAX_VCPUS, entry, 0) != -2) {
+        text("FAIL: four-vCPU topology.\n");
+        return;
+    }
+    for (unsigned cpu = 1; cpu < HV_MAX_VCPUS; ++cpu) {
+        __atomic_store_n(&four_ready[cpu], 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&four_sgi[cpu], 0, __ATOMIC_RELAXED);
+        if (psci(0xc4000003, cpu, entry, 0x4f555200 + cpu) || psci(0xc4000003, cpu, entry, 0) != -4) {
+            text("FAIL: four-vCPU CPU_ON.\n");
+            return;
+        }
+    }
+    for (unsigned cpu = 1; cpu < HV_MAX_VCPUS; ++cpu) {
+        while (!__atomic_load_n(&four_ready[cpu], __ATOMIC_ACQUIRE)) { wait(); }
+    }
+    text("PASS: four vCPUs online with distinct affinities.\n");
 }
 static void timer(void)
 {
@@ -805,6 +853,10 @@ static bool instruction(const char *line, bool disk)
     }
     if (same(line, "release")) {
         release_secondary();
+        return true;
+    }
+    if (same(line, "hold4") || same(line, "release4")) {
+        four_cpus(line[0] == 'r');
         return true;
     }
     if (same(line, "save")) {

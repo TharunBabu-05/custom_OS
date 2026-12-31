@@ -36,7 +36,7 @@ enum uos_hv_operation {
     HV_RNG_ENABLE,
     HV_EXPORT_BOOT_BASE
 };
-enum { HV_HARDWARE_VERSION = 1, HV_GROUP_MAX_WEIGHT = 16 };
+enum { HV_HARDWARE_VERSION = 1, HV_GROUP_MAX_WEIGHT = 16, HV_MAX_VCPUS = 4 };
 enum { HV_DEVICE_CONSOLE = 1, HV_DEVICE_BLOCK = 2, HV_DEVICE_NETWORK = 4, HV_DEVICE_ENTROPY = 8 };
 struct uos_hv_inventory {
     uint64_t version, pages, page_limit, vcpus, device_limit, devices, disk_bytes;
