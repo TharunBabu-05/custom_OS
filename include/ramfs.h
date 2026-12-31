@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 enum { RAMFS_NODES = 64, RAMFS_NAME_MAX = 31, RAMFS_PATH_MAX = 256, RAMFS_FILE_MAX = 4096 };
+enum { TMPFS_FILE_MAX = 1024 * 1024 };
 enum fs_result {
     FS_OK,
     FS_NOT_FOUND,
@@ -61,6 +62,7 @@ void fs_get_identity(unsigned *uid, unsigned *gid);
 bool fs_mode_allows(const struct fs_metadata *, unsigned owner_bits);
 /* A single volatile root filesystem. Node IDs are internal, not open handles. */
 enum fs_result ramfs_init(const char *board);
+enum fs_result ramfs_enable_tmpfs(void);
 enum fs_result ramfs_lookup(int cwd, const char *path, int *node);
 void ramfs_name_cache_set(bool enabled);
 void ramfs_name_cache_stats(uint64_t *hits, uint64_t *misses);
@@ -71,6 +73,7 @@ enum fs_result ramfs_chdir(int cwd, const char *path, int *directory);
 enum fs_result ramfs_read(int cwd, const char *path, const char **data, size_t *length);
 bool ramfs_slice_patch(
     const char *path, uint32_t size, uint32_t offset, const void *data, size_t length, uint64_t timestamp);
+enum fs_result ramfs_patch(const char *path, uint32_t size, uint32_t offset, const void *data, size_t length);
 enum fs_result ramfs_mkdir(int cwd, const char *path);
 enum fs_result ramfs_mkdir_at(int cwd, const char *path, unsigned mask, uint64_t timestamp);
 struct inode;

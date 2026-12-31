@@ -25,7 +25,7 @@
     },
     "Automatic trial health gate": {
       "maturity": "works",
-      "source_sha256": "f18cad8a87a3cd0d4dac36169463c23df9d71a2f94c71abb6c91f59cd7afd9c6",
+      "source_sha256": "c93d4e55a4a28313fdac148645c9e4e3ab2aab2b2bfbdf8f16106d6acbca10c7",
       "physical_captures": 1,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-automatic-trial-health-2026-12-12.txt",
@@ -133,7 +133,7 @@
     },
     "Local filesystems and package management": {
       "maturity": "works",
-      "source_sha256": "939da84dda47e217501c42a993496b536a34a92c7cbaabe61978bbdc6e1a8ad4",
+      "source_sha256": "a7329572ebe3305dd88689c642c72b7aceb7e3a468cb5500d25bbb1f5367129c",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-storage-migration-power-cut-2026-11-27.txt",
@@ -144,7 +144,7 @@
     },
     "OurFS v7": {
       "maturity": "partial",
-      "source_sha256": "51a119c8806693eb8cc1ac243d6cea70f841aa61c277a62a4f87317dd2e8fe66",
+      "source_sha256": "ca735cda38d98cb08f34d7e7067f60adb4be6325517f11a5e1bb6a4422e89026",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",

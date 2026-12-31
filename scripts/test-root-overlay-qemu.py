@@ -1,4 +1,4 @@
-"""Exercise the opt-in persistent root profile through reboots."""
+"""Exercise both opt-in persistent root profiles through reboots."""
 import argparse
 from pathlib import Path
 import runpy
@@ -32,6 +32,45 @@ def trim(source, qemu, kernel, logs, work):
         guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
         guest.poweroff()
     print("PASS: scheduled VirtIO discard preserved live data.")
+
+
+def direct_root(source, qemu, kernel, logs, work):
+    disk = Path(work) / "direct-root.img"
+    first, _ = format_v7(source, disk, 32, path_cow=True, large_index=True)
+    options = dict(append="ouros.startup=monitor ouros.root=v7", virtio_storage=True)
+    with Guest(qemu, kernel, disk, 0, logs / "v7-first.log", **options) as guest:
+        guest.wait("Root mounted: OurFS v7 at /.", 60)
+        guest.expect("cat /proc/mounts", r"^data / ouros rw,version=7,")
+        guest.wait(r"^tmpfs /tmp tmpfs rw,version=0,max_file_bytes=1048576,")
+        guest.expect("cat /etc/hostname", r"^ouros$")
+        guest.send("write /var/log/persist.txt durable-root")
+        guest.expect("cat /var/log/persist.txt", r"^durable-root$")
+        guest.expect("irqinit", "GICv2 initialization: ok")
+        guest.expect("timerstart", "Periodic physical timer started")
+        guest.expect("appshell", "OurOS EL0 shell")
+        guest.expect("ls /", r"^d tmp/$")
+        guest.app("cat /boot/SHELL.ELF > /tmp/large.elf")
+        guest.expect("cmp /boot/SHELL.ELF /tmp/large.elf && echo tmpfs-verified", r"^tmpfs-verified$")
+        guest.send("exit")
+        guest.wait("App resources restored")
+        guest.expect("datacheck", "PASS: OurFS v7 inode reachability")
+        guest.poweroff()
+    with Guest(qemu, kernel, disk, 0, logs / "v7-second.log", **options) as guest:
+        guest.wait("Root mounted: OurFS v7 at /.", 60)
+        guest.expect("cat /var/log/persist.txt", r"^durable-root$")
+        guest.expect("stat /tmp/large.elf", "fs: path not found")
+        guest.poweroff()
+    with disk.open("r+b") as stream:
+        stream.seek(first * 512)
+        stream.write(bytes(512))
+    with Guest(qemu, kernel, disk, 0, logs / "v7-fallback.log", **options) as guest:
+        guest.wait(r"root: OurFS v7 check failed \(.+\); using RAM root", 60)
+        guest.expect("cat /proc/mounts", r"^ramfs / ramfs rw,")
+        guest.expect("cat /etc/hostname", r"^ouros$")
+        guest.expect("stat /var/log/persist.txt", "fs: path not found")
+        guest.poweroff()
+    print("PASS: direct V7 root, multi-page volatile files, reboot persistence and corrupt-superblock fallback.",
+          flush=True)
 
 
 def run(source):
@@ -80,6 +119,7 @@ def run(source):
             guest.expect("cat /data/root/etc/persist.txt", r"^configuration$")
             guest.poweroff()
         trim(source, qemu, kernel, logs, work)
+        direct_root(source, qemu, kernel, logs, work)
     print("PASS: persistent root, volatile /tmp, and corrupt-marker fallback.")
 
 

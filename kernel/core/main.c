@@ -1623,12 +1623,22 @@ void kernel_main(uintptr_t dtb, unsigned long boot_el)
         console_write("the section is not mapped in pages.\n");
     }
 #endif
-    if (healthy && !rescue && !boot_requested(dtb, "ouros.startup=", "resc") &&
-        boot_requested(dtb, "ouros.root=", "data-overlay")) {
-        bool mounted = storage_mount_boot() && storage_mount_data() && vfs_root_overlay_enable() == FS_OK;
-        console_write(
-            mounted ? "Root overlay active: OurFS v7 over RAMFS.\n"
-                    : "Root overlay unavailable. Using volatile RAMFS.\n");
+    if (healthy && !rescue && !boot_requested(dtb, "ouros.startup=", "resc")) {
+        if (boot_requested(dtb, "ouros.root=", "v7")) {
+            enum fs_result result = storage_mount_boot() && storage_mount_data() ? vfs_root_v7_enable() : FS_NOT_READY;
+            if (result == FS_OK) {
+                console_write("Root mounted: OurFS v7 at /.\n");
+            } else {
+                console_write("root: OurFS v7 check failed (");
+                console_write(ramfs_error(result));
+                console_write("); using RAM root\n");
+            }
+        } else if (boot_requested(dtb, "ouros.root=", "data-overlay")) {
+            bool mounted = storage_mount_boot() && storage_mount_data() && vfs_root_overlay_enable() == FS_OK;
+            console_write(
+                mounted ? "Root overlay active: OurFS v7 over RAMFS.\n"
+                        : "Root overlay unavailable. Using volatile RAMFS.\n");
+        }
     }
     if (healthy && !rescue && boot_requested(dtb, "ouros.startup=", "server")) {
         startup_server();

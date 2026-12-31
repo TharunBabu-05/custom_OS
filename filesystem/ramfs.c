@@ -3,6 +3,7 @@
 #include "ramfs.h"
 #include "memory.h"
 #include "heap.h"
+#include <string.h>
 struct node {
     bool used;
     int parent;
@@ -17,6 +18,7 @@ struct inode {
 static struct node nodes[RAMFS_NODES];
 static struct inode inodes[RAMFS_NODES];
 static bool ready;
+static int tmpfs_root = -1;
 static unsigned create_mask, current_uid, current_gid;
 /* Supplementary groups of the current identity (task 549). */
 static unsigned current_groups[FS_GROUPS_MAX], current_group_count;
@@ -404,12 +406,64 @@ bool ramfs_slice_patch(
     }
     return true;
 }
+
+static bool in_tmpfs(int node)
+{
+    if (tmpfs_root < 0) { return false; }
+    for (; node; node = nodes[node].parent) {
+        if (node == tmpfs_root) { return true; }
+    }
+    return false;
+}
+
+enum fs_result ramfs_enable_tmpfs(void) { return ramfs_chdir(0, "/tmp", &tmpfs_root); }
+
+enum fs_result ramfs_patch(const char *path, uint32_t size, uint32_t offset, const void *data, size_t length)
+{
+    if (offset > size || length > size - offset || (length && !data)) { return FS_BAD_ARGUMENT; }
+    int node;
+    enum fs_result r = ramfs_lookup(0, path, &node);
+    if (r != FS_OK) { return r; }
+    if (!in_tmpfs(node)) { return FS_UNSUPPORTED; }
+    if (size > TMPFS_FILE_MAX) { return FS_FILE_TOO_LARGE; }
+    struct inode *inode = inode_for(node);
+    if (directory(node)) { return FS_IS_DIR; }
+    if ((inode->info.mode & FS_MODE_TYPE) != FS_MODE_FILE || !fs_mode_allows(&inode->info, 0200)) { return FS_ACCESS; }
+    char *old = inode->data;
+    char *destination = size ? old : NULL;
+    size_t capacity = old ? heap_usable_size(old) : 0;
+    if (size > capacity) {
+        destination = kvmalloc(size);
+        if (!destination) { return FS_NO_MEMORY; }
+        capacity = heap_usable_size(destination);
+        if (old) { memcpy(destination, old, (size_t)inode->info.bytes); }
+    }
+    if (destination) {
+        if (length) { memmove(destination + offset, data, length); }
+        if (offset > inode->info.bytes) {
+            memset(destination + inode->info.bytes, 0, offset - (size_t)inode->info.bytes);
+        }
+        size_t end = offset + length;
+        if (end < inode->info.bytes) { end = (size_t)inode->info.bytes; }
+        if (end < size) { memset(destination + end, 0, size - end); }
+        memset(destination + size, 0, capacity - size);
+    }
+    if (old != destination && !kfree(old)) {
+        (void)kfree(destination);
+        return FS_BAD_ARGUMENT;
+    }
+    inode->data = destination;
+    inode->info.bytes = size;
+    inode->info.modified = now;
+    return FS_OK;
+}
+
 enum fs_result
 ramfs_write_at(int cwd, const char *path, const char *data, size_t length, unsigned mask, uint64_t timestamp)
 {
     if (!ready) { return FS_NOT_READY; }
     if ((!data && length) || !valid_node(cwd) || !directory(cwd)) { return FS_BAD_ARGUMENT; }
-    if (length > RAMFS_FILE_MAX) { return FS_FILE_TOO_LARGE; }
+    if (length > TMPFS_FILE_MAX) { return FS_FILE_TOO_LARGE; }
     int node;
     enum fs_result r = ramfs_lookup(cwd, path, &node);
     int parent = 0;
@@ -426,6 +480,7 @@ ramfs_write_at(int cwd, const char *path, const char *data, size_t length, unsig
     } else if (directory(node)) {
         return FS_IS_DIR;
     }
+    if (length > RAMFS_FILE_MAX && !in_tmpfs(create ? parent : node)) { return FS_FILE_TOO_LARGE; }
     struct inode *inode = create ? NULL : inode_for(node);
     if (inode && ((inode->info.mode & FS_MODE_TYPE) != FS_MODE_FILE || !fs_mode_allows(&inode->info, 0200))) {
         return FS_ACCESS;
@@ -434,7 +489,7 @@ ramfs_write_at(int cwd, const char *path, const char *data, size_t length, unsig
     size_t capacity = old ? heap_usable_size(old) : 0;
     if (old && !capacity) { return FS_BAD_ARGUMENT; }
     if (length) {
-        destination = length <= capacity ? old : kmalloc(length);
+        destination = length <= capacity ? old : length > RAMFS_FILE_MAX ? kvmalloc(length) : kmalloc(length);
         if (!destination) { return FS_NO_MEMORY; }
         /* Copy before releasing old storage: callers may be overwriting a
          * file with a slice of its own current contents. Allocation failure
@@ -508,7 +563,8 @@ struct ramfs_stats ramfs_get_stats(void)
         if (!inodes[i].info.links && !inodes[i].pins) { continue; }
         if (inodes[i].data) {
             ++s.buffers;
-            s.capacity_bytes += heap_usable_size(inodes[i].data);
+            size_t capacity = heap_usable_size(inodes[i].data);
+            s.capacity_bytes += capacity;
             bool first = true;
             uintptr_t base = (uintptr_t)inodes[i].data & ~(uintptr_t)(PAGE_SIZE - 1);
             for (int j = 0; j < i; ++j) {
@@ -517,7 +573,7 @@ struct ramfs_stats ramfs_get_stats(void)
                     break;
                 }
             }
-            if (first) { ++s.pages; }
+            if (first) { s.pages += capacity > PAGE_SIZE ? (unsigned)((capacity + PAGE_SIZE - 1) / PAGE_SIZE) : 1; }
         }
         s.bytes += (size_t)inodes[i].info.bytes;
     }
@@ -649,6 +705,7 @@ enum fs_result ramfs_readlink(const char *path, char *buffer, size_t capacity, s
 }
 static enum fs_result reset(void)
 {
+    tmpfs_root = -1;
     ++name_generation;
     ready = false;
     bool good = true;

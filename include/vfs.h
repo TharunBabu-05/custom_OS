@@ -137,6 +137,7 @@ enum fs_result vfs_read(const char *absolute, uint32_t offset, void *buffer, siz
 bool vfs_read_only(const char *absolute);
 enum fs_result vfs_prepare_write(const char *cwd, const char *path, char *absolute);
 enum fs_result vfs_root_overlay_enable(void);
+enum fs_result vfs_root_v7_enable(void);
 enum fs_result vfs_mount_data(const struct block_device *device);
 enum fs_result vfs_data_enable_writes(bool deferred);
 bool vfs_removable_mounted(void);

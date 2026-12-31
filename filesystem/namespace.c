@@ -267,7 +267,7 @@ static void mount_line(void *context, const char *path, unsigned type, unsigned 
     struct vfs_volume_info info = {0};
     const char *source, *name;
     switch (type) {
-        case VFS_RAM: source = name = "ramfs"; break;
+        case VFS_RAM: source = name = same(path, "/tmp") ? "tmpfs" : "ramfs"; break;
         case VFS_FAT:
             source = path + 1;
             name = "vfat";

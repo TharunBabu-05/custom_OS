@@ -439,6 +439,28 @@ static void name_cache(void)
     assert(ramfs_init(NULL) == FS_BAD_ARGUMENT && live == 0);
     puts("PASS: RAMFS name cache hits, negative invalidation, rename, unlink, live traversal permissions and disable.");
 }
+static void tmpfs_patch(void)
+{
+    const char *path = "/tmp/temporary";
+    const char *data;
+    size_t bytes;
+    assert(ramfs_init("tmpfs") == FS_OK);
+    assert(ramfs_write(0, path, "abc", 3) == FS_OK);
+    assert(ramfs_patch(path, 6, 5, "x", 1) == FS_UNSUPPORTED);
+    assert(ramfs_enable_tmpfs() == FS_OK);
+    assert(ramfs_patch(path, 6, 5, "x", 1) == FS_OK);
+    assert(ramfs_read(0, path, &data, &bytes) == FS_OK && bytes == 6 && !memcmp(data, "abc\0\0x", 6));
+    assert(ramfs_patch(path, 6, 1, data, 3) == FS_OK);
+    assert(!memcmp(data, "aabc\0x", 6));
+    assert(ramfs_patch(path, PAGE_SIZE * 2, 0, NULL, 0) == FS_NO_MEMORY);
+    assert(ramfs_read(0, path, &data, &bytes) == FS_OK && bytes == 6 && !memcmp(data, "aabc\0x", 6));
+    assert(ramfs_patch(path, 2, 0, NULL, 0) == FS_OK);
+    assert(ramfs_patch(path, 6, 0, NULL, 0) == FS_OK);
+    assert(ramfs_read(0, path, &data, &bytes) == FS_OK && bytes == 6 && !memcmp(data, "aa\0\0\0\0", 6));
+    assert(ramfs_patch(path, TMPFS_FILE_MAX + 1, 0, NULL, 0) == FS_FILE_TOO_LARGE);
+    assert(ramfs_init(NULL) == FS_BAD_ARGUMENT && live == 0);
+    puts("PASS: tmpfs positioned writes, overlap, zero filling and failed growth preserve file contents.");
+}
 int main(void)
 {
     storage = VirtualAlloc(NULL, 32 * PAGE_SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -452,6 +474,7 @@ int main(void)
     permissions();
     links_and_pins();
     name_cache();
+    tmpfs_patch();
     assert(live == 0 && heap_check() && !heap_get_stats().objects);
     VirtualFree(storage, 0, MEM_RELEASE);
     return 0;

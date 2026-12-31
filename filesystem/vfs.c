@@ -17,7 +17,7 @@ static bool v7_writable, v7_failed;
 static uint64_t v7_revision = 1;
 uint64_t vfs_v7_revision(void) { return v7_revision; }
 static unsigned v7_umask;
-static bool root_overlay;
+static enum { ROOT_RAM, ROOT_OVERLAY, ROOT_V7 } root_profile;
 static bool data_attempted;
 static enum fs_result data_mount_result;
 static bool package_edit, account_edit, audit_edit;
@@ -50,6 +50,8 @@ static const char *fat_path(const char *, struct fat32_volume **);
 static const char *path_suffix(const char *root, const char *path);
 static bool same(const char *a, const char *b);
 
+static bool tmpfs_path(const char *path) { return root_profile == ROOT_V7 && path && path_suffix("/tmp", path); }
+
 /* Mount changes and virtual backend calls are brokered on the boot CPU. */
 struct vfs_mount_ref {
     struct vfs_mount_ref *next;
@@ -60,12 +62,11 @@ struct vfs_mount_ref {
 };
 static struct vfs_mount_ref *virtual_mounts;
 static struct vfs_mount_ref core_mounts[] = {
-    {.path = "/", .type = VFS_RAM},
-    {.path = "/boot", .type = VFS_FAT},
-    {.path = "/data", .type = VFS_SNAPSHOT},
-    {.path = "/exchange", .type = VFS_FAT},
-    {.path = "/removable", .type = VFS_FAT}};
-enum { CORE_ROOT, CORE_BOOT, CORE_DATA, CORE_EXCHANGE, CORE_REMOVABLE };
+    {.path = "/", .type = VFS_RAM},          {.path = "/boot", .type = VFS_FAT},
+    {.path = "/data", .type = VFS_SNAPSHOT}, {.path = "/exchange", .type = VFS_FAT},
+    {.path = "/removable", .type = VFS_FAT}, {.path = "/tmp", .type = VFS_RAM},
+    {.path = "/mnt", .type = VFS_RAM}};
+enum { CORE_ROOT, CORE_BOOT, CORE_DATA, CORE_EXCHANGE, CORE_REMOVABLE, CORE_TMP, CORE_MNT };
 static struct block_io_stats mount_io[CORE_REMOVABLE + 1];
 
 struct block_io_stats vfs_mount_io(const char *path)
@@ -86,6 +87,8 @@ static bool core_mounted(unsigned index)
         case CORE_DATA: return vfs_data_mounted();
         case CORE_EXCHANGE: return exchange.ready;
         case CORE_REMOVABLE: return removable.ready;
+        case CORE_TMP:
+        case CORE_MNT: return root_profile == ROOT_V7;
         default: return false;
     }
 }
@@ -110,10 +113,12 @@ struct vfs_mount_ref *vfs_mount_hold(const char *path)
 {
     struct vfs_mount_ref *mount = find_virtual_mount(path);
     if (!mount && path) { mount = overlay_reference(path); }
-    if (!mount && vfs_on_v7(path)) { mount = &core_mounts[CORE_DATA]; }
+    if (!mount && vfs_on_v7(path)) {
+        mount = &core_mounts[root_profile == ROOT_V7 && !path_suffix("/data", path) ? CORE_ROOT : CORE_DATA];
+    }
     if (!mount && path) {
         mount = &core_mounts[CORE_ROOT];
-        for (unsigned i = CORE_BOOT; i <= CORE_REMOVABLE; ++i) {
+        for (unsigned i = CORE_BOOT; i <= CORE_MNT; ++i) {
             if (core_mounted(i) && path_suffix(core_mounts[i].path, path)) {
                 mount = &core_mounts[i];
                 break;
@@ -453,11 +458,15 @@ static enum fs_result write_gate(const char *path)
 bool vfs_write_denied(const char *path) { return write_gate(path) == FS_ACCESS; }
 static bool root_lower(const char *path)
 {
-    static const char *const reserved[] = {
-        "/boot",      "/data",       "/dev",     "/proc",           "/tmp",        "/sys", "/var", "/mnt", "/exchange",
-        "/removable", "/README.txt", "/overlay", "/.ouros-overlay", "/.ouros-root"};
+    static const char *const reserved[] = {"/boot",       "/data",     "/dev",       "/proc",    "/tmp",
+                                           "/mnt",        "/exchange", "/removable", "/overlay", "/.ouros-overlay",
+                                           "/.ouros-root"};
     for (unsigned i = 0; i < sizeof(reserved) / sizeof(*reserved); ++i) {
         if (path_suffix(reserved[i], path)) { return true; }
+    }
+    if (root_profile == ROOT_OVERLAY &&
+        (path_suffix("/sys", path) || path_suffix("/var", path) || path_suffix("/README.txt", path))) {
+        return true;
     }
     return path[0] == '/' && path[1] == 'o' && path[2] == 'v' && path[3] == 'l' && path[4] == '-';
 }
@@ -466,7 +475,8 @@ static const char *data_relative(const char *path, char upper[RAMFS_PATH_MAX + 5
     if (!path) { return NULL; }
     const char *local = path_suffix("/data", path);
     if (local) { return *local ? local : "/"; }
-    if (!root_overlay || path[0] != '/' || !path[1] || root_lower(path)) { return NULL; }
+    if (root_profile == ROOT_RAM || path[0] != '/' || root_lower(path)) { return NULL; }
+    if (!path[1]) { return root_profile == ROOT_V7 ? "/root" : NULL; }
     size_t length = 0;
     while (length < RAMFS_PATH_MAX && path[length]) { ++length; }
     if (length == RAMFS_PATH_MAX) { return NULL; }
@@ -599,6 +609,7 @@ failed:
 
 size_t vfs_write_limit(const char *path)
 {
+    if (tmpfs_path(path)) { return TMPFS_FILE_MAX; }
     struct fat32_volume *volume;
     if (path && fat_path(path, &volume)) { return volume->writable && !volume->failed ? VFS_BOOT_FILE_MAX : 0; }
     if (vfs_on_extents(path)) { return extents.writable ? DATA_EXTENT_WRITE_MAX : 0; }
@@ -740,7 +751,7 @@ static struct ourfs_v7_volume v7_request(void)
 }
 
 static struct {
-    char path[RAMFS_PATH_MAX];
+    char path[RAMFS_PATH_MAX + 5];
     unsigned next, cursor;
 } v7_directory;
 
@@ -763,10 +774,32 @@ static void discard_entry(const char *name, bool dir, size_t bytes, void *ctx)
     (void)ctx;
 }
 
+struct indexed_listing {
+    ramfs_emit emit;
+    void *context;
+    unsigned index, current;
+    bool found;
+};
+
+static void emit_index(const char *name, bool directory, size_t bytes, void *context)
+{
+    struct indexed_listing *listing = context;
+    if (listing->current++ == listing->index) {
+        listing->emit(name, directory, bytes, listing->context);
+        listing->found = true;
+    }
+}
+
 enum fs_result vfs_v7_readdir(const char *absolute, unsigned index, ramfs_emit emit, void *context)
 {
     const char *path = data_path(absolute);
     if (!path || !vfs_data_v7() || !emit) { return FS_BAD_ARGUMENT; }
+    if (root_profile == ROOT_V7 && same(absolute, "/")) {
+        struct indexed_listing listing = {.emit = emit, .context = context, .index = index};
+        enum fs_result r = vfs_list(absolute, emit_index, &listing);
+        return r == FS_OK && !listing.found ? FS_NOT_FOUND : r;
+    }
+    if (v7_failed) { return FS_IO; }
     struct ourfs_v7_volume volume = v7_request();
     if (!same(path, v7_directory.path) || index < v7_directory.next) {
         size_t bytes = 0;
@@ -1153,10 +1186,34 @@ static enum fs_result seed_root_overlay(void)
     return vfs_write("/data/root/.ouros-root", root_marker, sizeof(root_marker) - 1);
 }
 
-enum fs_result vfs_root_overlay_enable(void)
+static enum fs_result seed_v7_mount_root(void)
 {
-    if (root_overlay) { return FS_OK; }
-    if (!vfs_data_v7() || v7_failed) { return FS_UNSUPPORTED; }
+    /* These paths were volatile in the overlay profile. Initialize them on
+     * disk before publishing the root mount, retaining existing contents. */
+    const char *dirs[] = {"/data/root/var", "/data/root/var/log", "/data/root/sys"};
+    for (unsigned i = 0; i < sizeof(dirs) / sizeof(*dirs); ++i) {
+        struct fs_metadata info;
+        enum fs_result r = vfs_metadata(dirs[i], &info);
+        if (r == FS_NOT_FOUND) {
+            r = vfs_mkdir(dirs[i]);
+        } else if (r == FS_OK && (info.mode & FS_MODE_TYPE) != FS_MODE_DIR) {
+            r = FS_NOT_DIR;
+        }
+        if (r != FS_OK) { return r; }
+    }
+    struct fs_metadata info;
+    enum fs_result r = vfs_metadata("/data/root/README.txt", &info);
+    if (r == FS_NOT_FOUND) {
+        static const char contents[] = "Welcome to OurOS. The root filesystem is OurFS v7. /tmp is volatile.\n";
+        return vfs_write("/data/root/README.txt", contents, sizeof(contents) - 1);
+    }
+    return r == FS_OK && (info.mode & FS_MODE_TYPE) != FS_MODE_FILE ? FS_CORRUPT : r;
+}
+
+static enum fs_result activate_root(bool pure)
+{
+    if (root_profile != ROOT_RAM) { return root_profile == (pure ? ROOT_V7 : ROOT_OVERLAY) ? FS_OK : FS_BUSY; }
+    if (!vfs_data_v7() || v7_failed || (pure && !(v7.features & OURFS_V7_OWNERS))) { return FS_UNSUPPORTED; }
     struct fs_metadata info;
     enum fs_result r = ourfs_v7_metadata(&v7, "/root", &info);
     bool new_root = r == FS_NOT_FOUND;
@@ -1183,19 +1240,25 @@ enum fs_result vfs_root_overlay_enable(void)
     }
     r = vfs_data_enable_writes(false);
     if (r != FS_OK) { return r; }
-    if (new_root) {
+    if (new_root || pure) {
         unsigned saved_mask = v7_umask;
         v7_umask = 022;
-        r = seed_root_overlay();
+        if (new_root) { r = seed_root_overlay(); }
+        if (r == FS_OK && pure) { r = seed_v7_mount_root(); }
+        if (r == FS_OK && pure) { r = ramfs_enable_tmpfs(); }
         v7_umask = saved_mask;
         if (r != FS_OK) {
             v7_writable = false;
             return r;
         }
     }
-    root_overlay = true;
+    root_profile = pure ? ROOT_V7 : ROOT_OVERLAY;
+    if (pure) { core_mounts[CORE_ROOT].type = VFS_SNAPSHOT; }
     return FS_OK;
 }
+
+enum fs_result vfs_root_overlay_enable(void) { return activate_root(false); }
+enum fs_result vfs_root_v7_enable(void) { return activate_root(true); }
 
 enum fs_result vfs_mount_data(const struct block_device *device)
 {
@@ -1989,7 +2052,8 @@ static enum fs_result resolve(
      * full-path lookup already checked ancestor search permissions. Paths
      * that need symlink expansion, normalization or a jailed root continue
      * through the component resolver below. */
-    if (name_cache_enabled && !root && !root_overlay && canonical_absolute(path) && vfs_slice_ramfs(path, false)) {
+    if (name_cache_enabled && !root && root_profile == ROOT_RAM && canonical_absolute(path) &&
+        vfs_slice_ramfs(path, false)) {
         struct fs_metadata info;
         enum fs_result r = ramfs_metadata(path, &info);
         if (r == FS_OK && (!follow || (info.mode & FS_MODE_TYPE) != FS_MODE_LINK)) {
@@ -2029,7 +2093,8 @@ static enum fs_result resolve(
     while (*p) {
         if (!is_dir) { return FS_NOT_DIR; }
         struct fs_metadata mode;
-        if ((vfs_on_extents(absolute) || (!on_fat(absolute) && !data_path(absolute) && !vfs_virtual(absolute))) &&
+        if ((vfs_on_extents(absolute) || (root_profile == ROOT_V7 && same(absolute, "/")) ||
+             (!on_fat(absolute) && !data_path(absolute) && !vfs_virtual(absolute))) &&
             vfs_metadata(absolute, &mode) == FS_OK && !fs_mode_allows(&mode, 0100)) {
             return FS_ACCESS;
         }
@@ -2340,6 +2405,27 @@ static void root_base_entry(const char *name, bool directory, size_t bytes, void
     if (joined(path, "/", name) && root_lower(path)) { ramfs_public_entry(name, directory, bytes, context); }
 }
 
+static enum fs_result v7_root_list(ramfs_emit emit, void *context)
+{
+    struct listing listing = {emit, context};
+    struct ourfs_v7_volume volume = v7_request();
+    if (v7_failed) { return FS_IO; }
+    enum fs_result r = ourfs_v7_list(&volume, "/root", root_layer_entry, &listing);
+    if (r != FS_OK) { return r; }
+    /* Root entries come from V7 plus the explicitly grafted mountpoints.
+     * No directory scan of the volatile bootstrap root participates. */
+    const char *mountpoints[] = {"boot", "data", "dev", "proc", "tmp", "mnt"};
+    for (unsigned i = 0; i < sizeof(mountpoints) / sizeof(*mountpoints); ++i) {
+        emit(mountpoints[i], true, 0, context);
+    }
+    if (exchange.ready) { emit("exchange", true, 0, context); }
+    if (removable.ready) { emit("removable", true, 0, context); }
+    for (const struct overlay_mount *mount = overlays; mount; mount = mount->next) {
+        emit(mount->ref.path + 1, true, 0, context);
+    }
+    return FS_OK;
+}
+
 enum fs_result vfs_list(const char *absolute, ramfs_emit emit, void *context)
 {
     if (!absolute || !emit) { return FS_BAD_ARGUMENT; }
@@ -2347,6 +2433,7 @@ enum fs_result vfs_list(const char *absolute, ramfs_emit emit, void *context)
         path_suffix(upper_root, absolute)) {
         return FS_ACCESS;
     }
+    if (root_profile == ROOT_V7 && same(absolute, "/")) { return v7_root_list(emit, context); }
     if (union_path(absolute)) { return union_list(absolute, emit, context); }
     const struct vfs_virtual_ops *ops = vfs_virtual(absolute);
     if (ops) { return ops->list(absolute, emit, context); }
@@ -2372,7 +2459,7 @@ enum fs_result vfs_list(const char *absolute, ramfs_emit emit, void *context)
         return fat32_list(volume, path, fat_entry, &l);
     }
     struct listing listing = {emit, context};
-    if (root_overlay && same(absolute, "/")) {
+    if (root_profile == ROOT_OVERLAY && same(absolute, "/")) {
         struct ourfs_v7_volume volume = v7_request();
         if (v7_failed) { return FS_IO; }
         enum fs_result r = ourfs_v7_list(&volume, "/root", root_layer_entry, &listing);
@@ -2477,6 +2564,7 @@ enum fs_result vfs_link_in(const char *root, const char *cwd, const char *source
     r = prepare(root, cwd, target, to, false);
     if (r != FS_OK) { return r; }
     if (union_path(from) || union_path(to)) { return FS_UNSUPPORTED; }
+    if (tmpfs_path(from) != tmpfs_path(to)) { return FS_CROSS_DEVICE; }
     if (vfs_on_extents(from) != vfs_on_extents(to) || (data_path(from) != NULL) != (data_path(to) != NULL) ||
         on_fat(from) != on_fat(to) || (vfs_virtual(from) != NULL) != (vfs_virtual(to) != NULL)) {
         return FS_CROSS_DEVICE;
@@ -2594,6 +2682,7 @@ static enum fs_result patch_open(const char *absolute, uint32_t size, uint32_t o
     if (vfs_virtual(absolute)) { return FS_READ_ONLY; }
     enum fs_result gate = write_gate(absolute);
     if (gate != FS_OK) { return gate; }
+    if (tmpfs_path(absolute)) { return ramfs_patch(absolute, size, offset, bytes, length); }
     struct fat32_volume *volume;
     const char *fat = fat_path(absolute, &volume);
     if (fat) {
@@ -2785,8 +2874,15 @@ static enum fs_result union_remove(const char *path, bool directory)
     return FS_OK;
 }
 extern bool process_namespace_directory_busy(const char *path) __attribute__((weak));
+static bool root_mountpoint(const char *path)
+{
+    if (root_profile == ROOT_RAM) { return false; }
+    if (same(path, "/") || same(path, "/data/root")) { return true; }
+    return root_profile == ROOT_V7 && (same(path, "/tmp") || same(path, "/mnt"));
+}
 static enum fs_result remove_path(const char *path, bool directory, bool dir)
 {
+    if (root_mountpoint(path)) { return FS_BUSY; }
     if (vfs_virtual(path)) { return FS_READ_ONLY; }
     enum fs_result gate = write_gate(path);
     if (gate != FS_OK) { return gate; }
@@ -2845,6 +2941,8 @@ static enum fs_result union_move(const char *from, const char *to, bool replace)
 
 static enum fs_result move_file(const char *from, const char *to, bool replace)
 {
+    if (root_mountpoint(from) || root_mountpoint(to)) { return FS_BUSY; }
+    if (tmpfs_path(from) != tmpfs_path(to)) { return FS_CROSS_DEVICE; }
     enum fs_result r;
     if (vfs_virtual(from) || vfs_virtual(to)) { return FS_READ_ONLY; }
     r = write_gate(from);
@@ -3053,7 +3151,7 @@ enum fs_result vfs_volume_info(const char *path, struct vfs_volume_info *out)
         struct ramfs_stats s = ramfs_get_stats();
         info.type = VFS_RAM;
         info.flags = VFS_VOLATILE;
-        info.max_write_bytes = RAMFS_FILE_MAX;
+        info.max_write_bytes = tmpfs_path(path) ? TMPFS_FILE_MAX : RAMFS_FILE_MAX;
         info.nodes = RAMFS_NODES;
         info.used = s.files + s.directories;
     }
@@ -3063,7 +3161,7 @@ enum fs_result vfs_volume_info(const char *path, struct vfs_volume_info *out)
 
 void vfs_visit_mounts(vfs_mount_visitor visit, void *context)
 {
-    for (unsigned i = CORE_ROOT; i <= CORE_REMOVABLE; ++i) {
+    for (unsigned i = CORE_ROOT; i <= CORE_MNT; ++i) {
         const struct vfs_mount_ref *mount = &core_mounts[i];
         if (core_mounted(i)) { visit(context, mount->path, mount->type, mount->refs); }
     }
