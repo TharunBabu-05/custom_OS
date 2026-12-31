@@ -4,9 +4,12 @@ from pathlib import Path
 import argparse
 import runpy
 import shutil
+import socket
 import struct
 import subprocess
 import tempfile
+import time
+from ci_qemu import Evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 memory = runpy.run_path(str(ROOT / "scripts/test-qemu-memory.py"))
@@ -21,6 +24,107 @@ DEFAULT_ZERO2W_KERNEL = ROOT / "build/rpi_zero2w/kernel.bin"
 def check_clean_claims(guest) -> None:
     line = guest.check("resinfo", "Resource claims:")
     assert line.strip() == "Resource claims: 4/16", f"Leaked resource claims: {line}\n" + "\n".join(guest.recent)
+
+
+def run_dual_desktop(kernel: Path) -> None:
+    """Render the two halves of an extended desktop and drag a window across."""
+    Guest = runpy.run_path(str(ROOT / "scripts/test-qemu-devices.py"))["Guest"]
+    output = ROOT / "build/handoff-test/peripherals/gpu-span"
+    output.mkdir(parents=True, exist_ok=True)
+    Guest.close.__globals__["OUT"] = output
+    with socket.socket() as reserve:
+        reserve.bind(("127.0.0.1", 0))
+        port = reserve.getsockname()[1]
+    args = [str(QEMU), "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76",
+            "-smp", "1", "-m", "128", "-display", "none", "-monitor", "none", "-serial", "stdio",
+            "-net", "none", "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=on", "-kernel",
+            str(kernel.with_suffix(".bin")), "-append", "ouros.startup=monitor", "-global",
+            "virtio-mmio.force-legacy=false", "-device", "virtio-gpu-device,id=gpu0,max_outputs=2",
+            "-device", "virtio-tablet-device", "-device", "virtio-keyboard-device"]
+    evidence = Evidence(args, "gpu-span")
+    with evidence.start(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        guest, failure = None, None
+        try:
+            for attempt in range(100):
+                try:
+                    sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+                    break
+                except ConnectionRefusedError:
+                    if process.poll() is not None or attempt == 99:
+                        raise
+                    time.sleep(0.1)
+            with sock:
+                guest = Guest(process, sock, (800, 256), evidence)
+                guest.wait("Kernel monitor ready")
+                guest.send("irqinit")
+                guest.wait("GICv2 initialization")
+                guest.send("timerstart")
+                guest.wait("Periodic physical timer started")
+                guest.send("gpu display 400 256 span")
+                guest.wait("GPU display mode active")
+                guest.send("desktop on")
+                guest.wait("Framebuffer desktop active")
+
+                def capture(name):
+                    views = []
+                    for head in (0, 1):
+                        path = output / f"{name}-{head}.ppm"
+                        guest.rpc("screendump", filename=str(path), device="gpu0", head=head)
+                        kind, dimensions, maximum, pixels = path.read_bytes().split(b"\n", 3)
+                        assert (kind, dimensions, maximum, len(pixels)) == (b"P6", b"400 256", b"255", 400 * 256 * 3)
+                        views.append(pixels)
+                    return views
+
+                def pixel(views, x, y):
+                    offset = (y * 400 + x % 400) * 3
+                    return views[x // 400][offset:offset + 3]
+
+                focused = bytes.fromhex("26548a")
+                time.sleep(0.5)
+                before = capture("before")
+                assert before[0] != before[1] and pixel(before, 150, 40) == focused
+                # Shrink the focused terminal so it fits entirely on one head.
+                guest.pointer(713, 215, True)
+                guest.pointer(310, 215)
+                guest.pointer(310, 215, False)
+                resized = capture("resized")
+                assert pixel(resized, 150, 40) == focused and pixel(resized, 536, 40) != focused
+                guest.pointer(80, 45, True)
+                guest.pointer(470, 45)
+                guest.pointer(470, 45, False)
+                deadline = time.monotonic() + 5
+                while True:
+                    after = capture("after")
+                    if pixel(after, 536, 40) == focused and pixel(after, 150, 40) != focused:
+                        break
+                    assert time.monotonic() < deadline, "focused terminal did not reach second scanout"
+                    time.sleep(0.1)
+                evidence.assertion("two distinct physical scanouts and focused terminal moved to head 1")
+                guest.send("desktop off")
+                guest.wait("desktop off")
+                guest.send("gpu display off")
+                guest.wait("GPU display released")
+                start = len(guest.log)
+                guest.send("resinfo")
+                row = guest.wait("Resource claims:")
+                claims = guest.log[start:]
+                # Keyboard and tablet each keep MMIO and DMA claims after
+                # the GPU releases its transport and framebuffer.
+                assert row == "Resource claims: 8/16", row
+                assert sum("owner=virtio-input " in line for line in claims) == 4, claims
+                assert not any("owner=desktop-gpu" in line for line in claims), claims
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            killed = process.poll() is None
+            if killed:
+                process.kill()
+                process.wait()
+            evidence.finish(process, failure, killed)
+            if guest:
+                guest.close()
+    print("PASS: two distinct VirtIO GPU scanout images and a pointer-driven window drag across heads.")
 
 
 def make_fat32_sd_image(path: Path) -> None:
@@ -89,7 +193,7 @@ def run_virt_media(kernel: Path) -> None:
         "-device", "intel-hda",
         "-device", "hda-duplex,audiodev=snd0",
         "-global", "virtio-mmio.force-legacy=false",
-        "-device", "virtio-gpu-device",
+        "-device", "virtio-gpu-device,max_outputs=2,edid=on",
     ]
     with session(kernel, extra) as guest:
         timer(guest)
@@ -106,7 +210,11 @@ def run_virt_media(kernel: Path) -> None:
         guest.check("audio off", "HDA stream stopped.")
         check_clean_claims(guest)
 
-        guest.check("gpuinfo", "VirtIO GPU ready base=")
+        guest.check("gpuinfo", "GPU outputs=2 edid=yes")
+        for i in range(2):
+            row = guest.wait(f"GPU output={i} ")
+            assert "edid=valid modes=" in row and "modes=0" not in row, row
+        guest.wait("VirtIO GPU ready base=")
         guest.check("gputest", "PASS: VirtIO GPU 2D scanout")
         check_clean_claims(guest)
         guest.check("gpu display 320 240", "GPU display mode active")
@@ -117,6 +225,23 @@ def run_virt_media(kernel: Path) -> None:
         guest.check("desktop off", "desktop off")
         guest.check("gpu display 400 256", "GPU display mode active")
         guest.check("fbtest", "Framebuffer test drawn")
+        guest.check("gpu display 320 240 1", "GPU display mode active")
+        guest.check("fbtest", "Framebuffer test drawn")
+        row = guest.check("gpu display status", "GPU display active frames=")
+        assert "scanout=1" in row and "failed=no" in row and "frames=0 " not in row, row
+        guest.check("gpu outputs", "GPU outputs=2 edid=yes")
+        guest.wait("GPU output=0 ")
+        guest.wait("GPU output=1 ")
+        guest.wait("VirtIO GPU ready base=")
+        guest.check("gpu display 400 256 0", "GPU display mode active")
+        guest.check("gpu display 400 256 span", "GPU display mode active")
+        guest.check("fbinfo", "Framebuffer: VirtIO GPU 800x256")
+        guest.check("desktop on", "Framebuffer desktop active")
+        row = guest.check("gpu display status", "GPU display active frames=")
+        assert "mask=3" in row and "failed=no" in row and "frames=0 " not in row, row
+        guest.check("desktop off", "desktop off")
+        guest.check("gpu display 400 256 0", "GPU display mode active")
+        guest.check("gpu display 320 240 2", "GPU mode refused; previous mode restored")
         guest.check("gpu display 100 100", "Usage: gpu display")
         guest.check("fbinfo", "Framebuffer: VirtIO GPU 400x256")
         guest.check("gpu display off", "GPU display released")
@@ -133,6 +258,16 @@ def run_virt_media(kernel: Path) -> None:
         guest.wait("Cooperative suspend: timer or console input wakes")
         guest.send("")
         guest.wait("Cooperative resume: input wake")
+    with session(kernel, ["-global", "virtio-mmio.force-legacy=false", "-device", "virtio-gpu-device,edid=off"]) as guest:
+        timer(guest)
+        guest.check("gpuinfo", "GPU outputs=1 edid=no")
+        guest.wait("GPU output=0 ")
+        guest.wait("VirtIO GPU ready base=")
+        guest.check("gpu display 320 240 span", "GPU mode unavailable")
+        guest.check("gpu display 320 240", "GPU display mode active")
+        guest.check("fbtest", "Framebuffer test drawn")
+        guest.check("gpu display off", "GPU display released")
+        check_clean_claims(guest)
     with session(kernel, ["-audiodev", "none,id=snd0", "-device", "qemu-xhci,id=xhci,p3=0",
                           "-device", "usb-audio,bus=xhci.0,audiodev=snd0"]) as guest:
         guest.check("usbenum", "Descriptors only; configuration/endpoints/storage are not activated.")
@@ -233,6 +368,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.suite in ("all", "virt"):
         run_virt_media(args.virt_kernel)
+        run_dual_desktop(args.virt_kernel)
     if args.suite in ("all", "raspi3b"):
         run_raspi3b_zero2w(args.zero2w_kernel, args.zero2w_image, args.host_compiler)
 

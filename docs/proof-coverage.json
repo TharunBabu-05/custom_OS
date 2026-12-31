@@ -25,7 +25,7 @@
     },
     "Automatic trial health gate": {
       "maturity": "works",
-      "source_sha256": "3fbefbb12175e894183abbace75f95928c7cce4e3aff12bab844d021f8276c50",
+      "source_sha256": "cdf51d7b8b154f83e0f9f7fa68e323a41192c446c5a1af61819f01b4f8f963b2",
       "physical_captures": 1,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-automatic-trial-health-2026-12-12.txt",
@@ -221,7 +221,7 @@
     },
     "QEMU desktop and audio": {
       "maturity": "works",
-      "source_sha256": "64ba92341d66fc996cebe1c4ae80e208f30370a1cf608bce000a8e697a22c987",
+      "source_sha256": "f5b42292be9e6c3e1fd0b45e7e2a7c7c3fff02b1e6c59a99f3e4cef9eae5a52c",
       "physical_captures": 0,
       "documentation_links": 2,
       "last_capture": null,
@@ -231,7 +231,7 @@
     },
     "Pi 5 HDMI desktop and audio": {
       "maturity": "unproven",
-      "source_sha256": "50637f224912e05c193e886ccfbeb310b5dc0b033345bf5cf44a51b9962a3a15",
+      "source_sha256": "c3f3c3240e08522f420d327a94de87d253c9cf08003b35d2d2aec76fe79b409c",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",

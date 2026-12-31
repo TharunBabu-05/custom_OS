@@ -39,6 +39,21 @@ static void test_edid(void)
     edid_checksum(cta);
     struct hdmi_edid_info info;
     assert(media_edid_parse(edid, sizeof(edid), &info));
+    struct virtio_gpu_resp_edid response = {.hdr = {.type = VIRTIO_GPU_RESP_OK_EDID}, .size = sizeof(edid)};
+    memcpy(response.edid, edid, sizeof(edid));
+    assert(virtio_gpu_parse_edid(&response, &info));
+    response.size = VIRTIO_GPU_EDID_BYTES;
+    assert(virtio_gpu_parse_edid(&response, &info));
+    response.size = 128;
+    assert(!virtio_gpu_parse_edid(&response, &info));
+    response.size = VIRTIO_GPU_EDID_BYTES + 1;
+    assert(!virtio_gpu_parse_edid(&response, &info));
+    response.size = sizeof(edid);
+    response.edid[127] ^= 1;
+    assert(!virtio_gpu_parse_edid(&response, &info));
+    response.edid[127] ^= 1;
+    response.hdr.type = VIRTIO_GPU_RESP_OK_NODATA;
+    assert(!virtio_gpu_parse_edid(&response, &info));
     assert(
         info.count == 2 && info.modes[0].width == 1920 && info.modes[0].height == 1080 &&
         info.modes[0].refresh_hz == 60 && info.pcm_stereo_48k16);
@@ -159,6 +174,9 @@ static void test_video_conversion_and_gpu(void)
     assert(virtio_gpu_parse_display_info(&disp, &summary));
     assert(
         summary.valid && summary.enabled && summary.scanout_id == 1 && summary.width == 1280 && summary.height == 800);
+    assert(virtio_gpu_scanout_at(&disp, 0, &summary) && !summary.enabled && summary.scanout_id == 0);
+    assert(virtio_gpu_scanout_at(&disp, 1, &summary) && summary.enabled && summary.scanout_id == 1);
+    assert(!virtio_gpu_scanout_at(&disp, VIRTIO_GPU_MAX_SCANOUTS, &summary));
     disp.hdr.type = 0x1200;
     assert(!virtio_gpu_parse_display_info(&disp, &summary));
 

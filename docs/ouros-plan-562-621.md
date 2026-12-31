@@ -200,6 +200,19 @@ After tasks 522–561 (see that plan's Progress section for details):
 Tasks done: 36 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **602 (2026-12-31), partial.** The VirtIO GPU negotiates EDID support,
+  validates the declared EDID blocks and reports every configured output
+  with `gpu outputs`. `gpu display WIDTH HEIGHT OUTPUT` selects a single
+  output; `gpu display 400 256 span` presents an 800×256 desktop through
+  two separate scanout rectangles. Display events refresh the inventory
+  and rebind restored heads. Sanitized host tests exercised wire encoding,
+  padded, truncated and corrupt EDID, and bounds. QEMU checked both EDIDs,
+  no-EDID fallback, invalid-output recovery, both scanout images, a VirtIO
+  tablet resize and drag moving the focused terminal from head 0 to head 1,
+  and release of GPU claims. Multi-touch gestures, the hardware cursor
+  queue, an explicit disconnect/reconnect test and physical HDMI capture
+  remain open.
+
 - **586 (2026-12-31), partial.** The AArch64 `tcpscale` profile expands the
   four-slot TCP table on demand to a ceiling of 1,024 stable slots, retaining
   the default profile for constrained systems. Allocation failure and link

@@ -1,5 +1,22 @@
 #include "virtio_gpu.h"
+#include "media.h"
 #include <string.h>
+
+_Static_assert(
+    sizeof(struct virtio_gpu_get_edid) == 32 && sizeof(struct virtio_gpu_resp_edid) == 1056,
+    "VirtIO GPU EDID wire layout");
+
+bool virtio_gpu_parse_edid(const struct virtio_gpu_resp_edid *resp, struct hdmi_edid_info *info)
+{
+    if (!resp || !info || resp->hdr.type != VIRTIO_GPU_RESP_OK_EDID || resp->size < 128 ||
+        resp->size > sizeof(resp->edid) || resp->size % 128) {
+        return false;
+    }
+    /* QEMU returns the full 1024-byte transport buffer. The base EDID
+     * declares the actual extension count, independently of that padding. */
+    size_t declared = ((size_t)resp->edid[126] + 1) * 128;
+    return declared <= resp->size && media_edid_parse(resp->edid, declared, info);
+}
 
 void virtio_gpu_encode_create_2d(
     struct virtio_gpu_resource_create_2d *out, uint32_t resource_id, uint32_t format, uint32_t width, uint32_t height)
@@ -53,31 +70,36 @@ void virtio_gpu_encode_flush(
         .resource_id = resource_id};
 }
 
+bool virtio_gpu_scanout_at(
+    const struct virtio_gpu_resp_display_info *resp, unsigned index, struct virtio_gpu_scanout_summary *out)
+{
+    if (!resp || !out || resp->hdr.type != VIRTIO_GPU_RESP_OK_DISPLAY_INFO || index >= VIRTIO_GPU_MAX_SCANOUTS) {
+        return false;
+    }
+    const struct virtio_gpu_display_one *mode = &resp->pmodes[index];
+    *out = (struct virtio_gpu_scanout_summary){
+        .valid = true,
+        .scanout_id = index,
+        .width = mode->r.width,
+        .height = mode->r.height,
+        .enabled = mode->enabled != 0};
+    return true;
+}
+
 bool virtio_gpu_parse_display_info(
     const struct virtio_gpu_resp_display_info *resp, struct virtio_gpu_scanout_summary *out)
 {
     if (!resp || !out || resp->hdr.type != VIRTIO_GPU_RESP_OK_DISPLAY_INFO) { return false; }
     for (uint32_t i = 0; i < VIRTIO_GPU_MAX_SCANOUTS; ++i) {
         const struct virtio_gpu_display_one *pm = &resp->pmodes[i];
-        if (pm->enabled && pm->r.width && pm->r.height) {
-            *out = (struct virtio_gpu_scanout_summary){
-                .valid = true, .scanout_id = i, .width = pm->r.width, .height = pm->r.height, .enabled = true};
-            return true;
-        }
+        if (pm->enabled && pm->r.width && pm->r.height) { return virtio_gpu_scanout_at(resp, i, out); }
     }
-    *out = (struct virtio_gpu_scanout_summary){
-        .valid = true,
-        .scanout_id = 0,
-        .width = resp->pmodes[0].r.width,
-        .height = resp->pmodes[0].r.height,
-        .enabled = resp->pmodes[0].enabled != 0};
-    return true;
+    return virtio_gpu_scanout_at(resp, 0, out);
 }
 
 #if !__STDC_HOSTED__ && !defined(OUROS_PI5) && !defined(OUROS_RPI_ZERO2W)
 #include "console.h"
 #include "cpu.h"
-#include "media.h"
 #include "memory.h"
 #include "mmu.h"
 #include "resources.h"
@@ -104,6 +126,9 @@ gpu_ctrl(struct virtio_mmio *dev, const void *req, size_t req_len, void *resp, s
         return false;
     }
     struct virtio_queue *q = &dev->queues[0];
+    /* A timed-out control request can still own both descriptors. Reset
+     * the device before reusing them if it never completes. */
+    if (q->used.index != q->available.index) { return false; }
     memcpy(q->buffers[0], req, req_len);
     memset(q->buffers[1], 0, resp_len);
     q->descriptors[0] = (struct virtio_descriptor){
@@ -139,13 +164,66 @@ static bool gpu_nodata(struct virtio_mmio *dev, const void *req, size_t req_len)
     return gpu_ctrl(dev, req, req_len, &resp, sizeof(resp), VIRTIO_GPU_RESP_OK_NODATA);
 }
 
+static unsigned scanout_count(const struct virtio_mmio *dev)
+{
+    unsigned count = virtio_mmio_read(dev->base, VMMIO_CONFIG + 8);
+    return count <= VIRTIO_GPU_MAX_SCANOUTS ? count : VIRTIO_GPU_MAX_SCANOUTS;
+}
+
+static void gpu_outputs(struct virtio_mmio *dev, const struct virtio_gpu_resp_display_info *response)
+{
+    unsigned count = scanout_count(dev);
+    console_write("GPU outputs=");
+    console_u64(count);
+    console_write(dev->features & VIRTIO_GPU_F_EDID ? " edid=yes\n" : " edid=no\n");
+    for (unsigned i = 0; i < count; ++i) {
+        struct virtio_gpu_scanout_summary info;
+        if (!virtio_gpu_scanout_at(response, i, &info)) { return; }
+        console_write("GPU output=");
+        console_u64(i);
+        console_write(info.enabled ? " enabled=yes size=" : " enabled=no size=");
+        console_u64(info.width);
+        console_write("x");
+        console_u64(info.height);
+        if (dev->features & VIRTIO_GPU_F_EDID) {
+            struct virtio_gpu_get_edid request = {.hdr = {.type = VIRTIO_GPU_CMD_GET_EDID}, .scanout = i};
+            struct virtio_gpu_resp_edid edid = {0};
+            struct hdmi_edid_info modes;
+            bool valid = gpu_ctrl(dev, &request, sizeof(request), &edid, sizeof(edid), VIRTIO_GPU_RESP_OK_EDID) &&
+                virtio_gpu_parse_edid(&edid, &modes);
+            console_write(valid ? " edid=valid modes=" : " edid=unavailable modes=");
+            console_u64(valid ? modes.count : 0);
+            console_write(" bytes=");
+            console_u64(edid.size);
+            console_write(" version=");
+            console_u64(edid.edid[18]);
+            console_write(".");
+            console_u64(edid.edid[19]);
+            console_write(" extensions=");
+            console_u64(edid.edid[126]);
+        }
+        console_write("\n");
+    }
+}
+
 static struct {
     struct virtio_mmio dev;
     struct fb_mode mode;
-    unsigned pages, ticket, scanout;
+    unsigned pages, ticket, scanout, scanout_mask, connected_mask;
     uint64_t frames;
     bool active, failed, disconnected;
 } display;
+enum { GPU_AUTO_SCANOUT = VIRTIO_GPU_MAX_SCANOUTS, GPU_SPAN_SCANOUTS = VIRTIO_GPU_MAX_SCANOUTS + 1 };
+
+static bool display_bind(unsigned index)
+{
+    bool span = display.scanout_mask == 3;
+    unsigned width = span ? display.mode.width / 2 : display.mode.width;
+    struct virtio_gpu_set_scanout scan;
+    virtio_gpu_encode_set_scanout(&scan, index, 1, width, display.mode.height);
+    if (span) { scan.r.x = index * width; }
+    return gpu_nodata(&display.dev, &scan, sizeof(scan));
+}
 
 /* Reset the device before returning DMA memory, including error paths. */
 static bool display_stop(void)
@@ -160,18 +238,22 @@ static bool display_stop(void)
     return true;
 }
 
-static bool display_start(unsigned width, unsigned height)
+static bool display_start(unsigned width, unsigned height, unsigned requested)
 {
     if (display.dev.base || display.pages || !mmu_enabled() || !timer_frequency()) { return false; }
+    bool span = requested == GPU_SPAN_SCANOUTS;
+    if (span) { width *= 2; }
     /* The framebuffer needs most of the 128-page DMA pool as one run. Take
      * it before the device's queues: those can land mid-pool and leave two
      * 64-page halves, too short for 320x240 (75 pages). */
     unsigned bytes = width * height * 4, pages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
     uint64_t base;
-    if (!page_pool_alloc(PAGE_POOL_DMA, pages, (struct memory_range){0, PMM_ADDRESS_LIMIT}, &base)) { return false; }
+    bool allocated = span ? page_alloc_run(pages, &base)
+                          : page_pool_alloc(PAGE_POOL_DMA, pages, (struct memory_range){0, PMM_ADDRESS_LIMIT}, &base);
+    if (!allocated) { return false; }
     display.mode = (struct fb_mode){base, bytes, width, height, width * 4, FB_XRGB8888};
     display.pages = pages;
-    if (!virtio_mmio_attach(&display.dev, VIRTIO_GPU_DEVICE_ID, 1, 0, 0, "desktop-gpu")) { goto fail; }
+    if (!virtio_mmio_attach(&display.dev, VIRTIO_GPU_DEVICE_ID, 1, 0, VIRTIO_GPU_F_EDID, "desktop-gpu")) { goto fail; }
     struct virtio_gpu_ctrl_hdr request = {.type = VIRTIO_GPU_CMD_GET_DISPLAY_INFO};
     struct virtio_gpu_resp_display_info response = {0};
     struct virtio_gpu_scanout_summary info = {0};
@@ -180,21 +262,29 @@ static bool display_start(unsigned width, unsigned height)
         !virtio_gpu_parse_display_info(&response, &info)) {
         goto fail;
     }
+    if (span && scanout_count(&display.dev) < 2) { goto fail; }
+    if (!span && requested != GPU_AUTO_SCANOUT &&
+        (requested >= scanout_count(&display.dev) || !virtio_gpu_scanout_at(&response, requested, &info))) {
+        goto fail;
+    }
     const struct resource_range range = {RESOURCE_DMA_MEMORY, 0, base, (uint64_t)pages * PAGE_SIZE};
     display.ticket = mmu_dma_buffer(base, pages * PAGE_SIZE) ? resource_acquire("desktop-gpu-fb", &range, 1) : 0;
     if (!display.ticket) { goto fail; }
     memset((void *)(uintptr_t)base, 0, bytes);
     struct virtio_gpu_resource_create_2d create;
     struct virtio_gpu_attach_single attach;
-    struct virtio_gpu_set_scanout scan;
     virtio_gpu_encode_create_2d(&create, 1, VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM, width, height);
     virtio_gpu_encode_attach_single(&attach, 1, base, bytes);
-    virtio_gpu_encode_set_scanout(&scan, info.scanout_id, 1, width, height);
-    if (!gpu_nodata(&display.dev, &create, sizeof(create)) || !gpu_nodata(&display.dev, &attach, sizeof(attach)) ||
-        !gpu_nodata(&display.dev, &scan, sizeof(scan)) || !framebuffer_external_mode(&display.mode)) {
+    display.scanout = span ? 0 : info.scanout_id;
+    display.scanout_mask = span ? 3 : 1u << display.scanout;
+    if (!gpu_nodata(&display.dev, &create, sizeof(create)) || !gpu_nodata(&display.dev, &attach, sizeof(attach))) {
         goto fail;
     }
-    display.scanout = info.scanout_id;
+    for (unsigned i = 0; i < VIRTIO_GPU_MAX_SCANOUTS; ++i) {
+        if ((display.scanout_mask & (1u << i)) && !display_bind(i)) { goto fail; }
+    }
+    if (!framebuffer_external_mode(&display.mode)) { goto fail; }
+    display.connected_mask = display.scanout_mask;
     display.active = true;
     return true;
 fail:
@@ -229,19 +319,22 @@ void virtio_gpu_service(void)
         return;
     }
     virtio_mmio_write(display.dev.base, VMMIO_CONFIG + 4, 1);
-    bool enabled = response.pmodes[display.scanout].enabled != 0;
-    if (!enabled && !display.disconnected) {
-        display.disconnected = true;
-        console_write("GPU scanout disconnected; serial console available.\n");
+    gpu_outputs(&display.dev, &response);
+    unsigned connected = 0;
+    for (unsigned i = 0; i < VIRTIO_GPU_MAX_SCANOUTS; ++i) {
+        if ((display.scanout_mask & (1u << i)) && response.pmodes[i].enabled) { connected |= 1u << i; }
     }
-    if (enabled && display.disconnected) {
-        struct virtio_gpu_set_scanout scan;
-        virtio_gpu_encode_set_scanout(&scan, display.scanout, 1, display.mode.width, display.mode.height);
-        if (!gpu_nodata(&display.dev, &scan, sizeof(scan))) {
+    unsigned restored = connected & ~display.connected_mask;
+    for (unsigned i = 0; i < VIRTIO_GPU_MAX_SCANOUTS; ++i) {
+        if ((restored & (1u << i)) && !display_bind(i)) {
             display.failed = true;
             return;
         }
-        display.disconnected = false;
+    }
+    display.connected_mask = connected;
+    if (!connected && !display.disconnected) { console_write("GPU scanout disconnected; serial console available.\n"); }
+    display.disconnected = !connected;
+    if (restored) {
         virtio_gpu_present();
         console_write("GPU scanout restored.\n");
     }
@@ -272,17 +365,19 @@ static void run_gpu_info(void)
         return;
     }
     struct virtio_mmio dev = {0};
-    if (!virtio_mmio_attach(&dev, VIRTIO_GPU_DEVICE_ID, 1u, 0u, 0u, "virtio-gpu")) {
+    struct virtio_mmio *device = display.active && !display.failed ? &display.dev : &dev;
+    if (device == &dev && !virtio_mmio_attach(&dev, VIRTIO_GPU_DEVICE_ID, 1u, 0u, VIRTIO_GPU_F_EDID, "virtio-gpu")) {
         console_write("No VirtIO GPU MMIO device attached.\n");
         return;
     }
     struct virtio_gpu_ctrl_hdr req = {.type = VIRTIO_GPU_CMD_GET_DISPLAY_INFO};
     struct virtio_gpu_resp_display_info resp = {0};
     struct virtio_gpu_scanout_summary info = {0};
-    bool ok = gpu_ctrl(&dev, &req, sizeof(req), &resp, sizeof(resp), VIRTIO_GPU_RESP_OK_DISPLAY_INFO) &&
+    bool ok = gpu_ctrl(device, &req, sizeof(req), &resp, sizeof(resp), VIRTIO_GPU_RESP_OK_DISPLAY_INFO) &&
         virtio_gpu_parse_display_info(&resp, &info);
-    uintptr_t base = dev.base;
-    bool released = virtio_mmio_release(&dev);
+    if (ok) { gpu_outputs(device, &resp); }
+    uintptr_t base = device->base;
+    bool released = device != &dev || virtio_mmio_release(&dev);
     if (ok && released) {
         console_write("VirtIO GPU ready base=");
         console_hex(base);
@@ -397,7 +492,12 @@ bool virtio_gpu_command(const char *line)
         console_write(display.active ? "GPU display active frames=" : "GPU display inactive frames=");
         console_u64(display.frames);
         console_write(display.failed ? " failed=yes" : " failed=no");
-        console_write(display.disconnected ? " connected=no\n" : " connected=yes\n");
+        console_write(display.disconnected ? " connected=no" : " connected=yes");
+        console_write(" scanout=");
+        console_u64(display.scanout);
+        console_write(" mask=");
+        console_u64(display.scanout_mask);
+        console_write("\n");
         return true;
     }
     const char *prefix = "gpu display ", *args = line;
@@ -407,30 +507,39 @@ bool virtio_gpu_command(const char *line)
     }
     if (!*prefix) {
         struct app_args parsed;
-        unsigned width, height;
-        if (!app_args_parse(args, &parsed) || parsed.count != 2 || !app_args_uint(parsed.bytes, 400, &width) ||
+        unsigned width, height, output = GPU_AUTO_SCANOUT;
+        if (!app_args_parse(args, &parsed) || (parsed.count != 2 && parsed.count != 3) ||
+            !app_args_uint(parsed.bytes, 400, &width) ||
             !app_args_uint(parsed.bytes + parsed.offset[1], 256, &height) ||
+            (parsed.count == 3 && !same(parsed.bytes + parsed.offset[2], "span") &&
+             !app_args_uint(parsed.bytes + parsed.offset[2], VIRTIO_GPU_MAX_SCANOUTS - 1, &output)) ||
             !((width == 320 && height == 240) || (width == 400 && height == 256))) {
-            console_write("Usage: gpu display 320 240 | 400 256 | off | status\n");
+            console_write("Usage: gpu display 320 240 [output|span] | 400 256 [output|span] | off | status\n");
             return true;
         }
-        unsigned previous_width = display.mode.width, previous_height = display.mode.height;
+        if (parsed.count == 3 && same(parsed.bytes + parsed.offset[2], "span")) { output = GPU_SPAN_SCANOUTS; }
+        unsigned previous_width = display.mode.width, previous_height = display.mode.height,
+                 previous_output = display.scanout;
+        if (display.scanout_mask == 3) {
+            previous_width /= 2;
+            previous_output = GPU_SPAN_SCANOUTS;
+        }
         if (!display_stop()) {
             console_write("GPU display busy.\n");
             return true;
         }
-        if (display_start(width, height)) {
+        if (display_start(width, height, output)) {
             (void)qemu_input_start();
             console_write("GPU display mode active.\n");
         } else {
-            bool restored = previous_width && display_start(previous_width, previous_height);
+            bool restored = previous_width && display_start(previous_width, previous_height, previous_output);
             console_write(
                 restored ? "GPU mode refused; previous mode restored.\n"
                          : "GPU mode unavailable; serial console available.\n");
         }
         return true;
     }
-    if (same(line, "gpuinfo")) {
+    if (same(line, "gpuinfo") || same(line, "gpu outputs")) {
         run_gpu_info();
         return true;
     }

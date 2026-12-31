@@ -1240,7 +1240,8 @@ static void command(const char *line)
         console_write("qnet up|static IPv4|down|ping IPv4|dns NAME [SERVER [PORT]]|mdns|radvd PREFIX|dhcp6\n");
         console_write(
             "audio on|off|cap on|cap off|info | audiotest [duplex] | gpuinfo | gputest | nvmetest [write] | sdhciinfo | sdhcitest\n");
-        console_write("audio devices|select hda|select null; gpu display WIDTH HEIGHT|off|status\n");
+        console_write(
+            "audio devices|select hda|select null; gpu outputs | gpu display WIDTH HEIGHT [output|span]|off|status\n");
         console_write("md mirror|stripe|status|rebuild N|stop (QEMU NVMe)\n");
         console_write("hvtest | hvinfo | 9pmount TAG (QEMU)\n");
 #endif

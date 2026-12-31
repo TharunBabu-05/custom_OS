@@ -8,6 +8,8 @@
 enum {
     VIRTIO_GPU_DEVICE_ID = 16,
     VIRTIO_GPU_MAX_SCANOUTS = 16,
+    VIRTIO_GPU_F_EDID = 1u << 1,
+    VIRTIO_GPU_EDID_BYTES = 1024,
     VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM = 2,
     VIRTIO_GPU_CMD_GET_DISPLAY_INFO = 0x0100,
     VIRTIO_GPU_CMD_RESOURCE_CREATE_2D = 0x0101,
@@ -17,8 +19,10 @@ enum {
     VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D = 0x0105,
     VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING = 0x0106,
     VIRTIO_GPU_CMD_RESOURCE_DETACH_BACKING = 0x0107,
+    VIRTIO_GPU_CMD_GET_EDID = 0x010a,
     VIRTIO_GPU_RESP_OK_NODATA = 0x1100,
-    VIRTIO_GPU_RESP_OK_DISPLAY_INFO = 0x1101
+    VIRTIO_GPU_RESP_OK_DISPLAY_INFO = 0x1101,
+    VIRTIO_GPU_RESP_OK_EDID = 0x1104
 };
 
 struct virtio_gpu_ctrl_hdr {
@@ -43,6 +47,18 @@ struct virtio_gpu_resp_display_info {
     struct virtio_gpu_ctrl_hdr hdr;
     struct virtio_gpu_display_one pmodes[VIRTIO_GPU_MAX_SCANOUTS];
 };
+
+struct virtio_gpu_get_edid {
+    struct virtio_gpu_ctrl_hdr hdr;
+    uint32_t scanout, padding;
+};
+struct virtio_gpu_resp_edid {
+    struct virtio_gpu_ctrl_hdr hdr;
+    uint32_t size, padding;
+    unsigned char edid[VIRTIO_GPU_EDID_BYTES];
+};
+struct hdmi_edid_info;
+bool virtio_gpu_parse_edid(const struct virtio_gpu_resp_edid *, struct hdmi_edid_info *);
 
 struct virtio_gpu_resource_create_2d {
     struct virtio_gpu_ctrl_hdr hdr;
@@ -104,6 +120,7 @@ struct virtio_gpu_scanout_summary {
     uint32_t height;
     bool enabled;
 };
+bool virtio_gpu_scanout_at(const struct virtio_gpu_resp_display_info *, unsigned, struct virtio_gpu_scanout_summary *);
 
 void virtio_gpu_encode_create_2d(
     struct virtio_gpu_resource_create_2d *out, uint32_t resource_id, uint32_t format, uint32_t width, uint32_t height);
