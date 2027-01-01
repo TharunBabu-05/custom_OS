@@ -92,8 +92,20 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 7 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 8 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **669 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/look.c` binary-searches a sorted file through positioned
+  reads. It keeps two bounds: lines starting before the low one sort
+  before the key, and lines starting at or after the high one do not.
+  Once the bounds are within 512 bytes, it scans forward through the
+  matching lines. `-f` folds case and `-d` compares only letters, digits
+  and blanks. For every prefix of every word of a sorted 500-word list
+  (2,753 keys), it matches a linear scan; fold, dictionary order and an
+  absent key are checked too. `look` uses `uos_pread` and `uos_fstat`,
+  and QEMU finds ten numbers by prefix in a sorted 400-line file. Open:
+  a default dictionary (OurOS ships none).
 
 - **668 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `user/runtime/shuffle.c` has xoshiro256** seeded through splitmix64,

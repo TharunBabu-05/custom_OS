@@ -265,10 +265,21 @@ def check_shuf(guest):
     print("PASS: shuf permutations, seeds, -n, -e and -i ranges.", flush=True)
 
 
+def check_look(guest):
+    """Task 669: look finds prefixes in a sorted 400-line file by binary search."""
+    run(guest, "seq 1000 1400 | sort > /tmp/l1")
+    run(guest, "look 137 /tmp/l1", [rf"^{n}$" for n in range(1370, 1380)])
+    run(guest, "look 1400 /tmp/l1", [r"^1400$"])
+    run(guest, "look 2 /tmp/l1", status=1)
+    run(guest, "look 1 /tmp/none", [r"^look: /tmp/none: cannot open$"], status=2)
+    guest.send("rm /tmp/l1")
+    print("PASS: look binary search on a sorted file, absent keys and errors.", flush=True)
+
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
-            "shuf": check_shuf}
+            "shuf": check_shuf, "look": check_look}
 
 
 def main():
