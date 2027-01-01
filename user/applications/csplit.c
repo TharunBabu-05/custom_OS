@@ -13,7 +13,7 @@ int app_main(void)
     for (; at < argc; ++at) {
         if (uos_arg(at, arg, sizeof(arg)) < 2 || arg[0] != '-') { break; }
         bool ok = true;
-        unsigned digits;
+        unsigned digits = 0;
         if (!strcmp(arg, "-s")) {
             p.quiet = true;
         } else if (!strcmp(arg, "-k")) {

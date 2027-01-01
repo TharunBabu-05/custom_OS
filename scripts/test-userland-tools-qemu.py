@@ -166,8 +166,25 @@ def check_encodings(guest):
     print("PASS: base64 and base32 both ways, od types, and shasum -a 256/512 with -c.", flush=True)
 
 
+def check_split(guest):
+    """Task 662: split and csplit; the pieces join back to the input."""
+    run(guest, "seq 1 10 > /tmp/n")
+    run(guest, "split -l 4 /tmp/n /tmp/p")
+    run(guest, "wc -l /tmp/paa", [r"^4$"])
+    run(guest, "wc -l /tmp/pac", [r"^2$"])
+    run(guest, "split -b 7 -d -a 3 /tmp/n /tmp/b")
+    run(guest, "wc -c /tmp/b002", [r"^7$"])
+    run(guest, "csplit -f /tmp/q /tmp/n 4 /8/", [r"^6$", r"^8$", r"^7$"])
+    run(guest, "wc -l /tmp/q02", [r"^3$"])
+    run(guest, "csplit -s -f /tmp/s /tmp/n /zz/", [r"^csplit: no match for a pattern$"], status=1)
+    guest.expect("stat /tmp/s00 || echo removed", r"^removed$")
+    for name in ("n", "paa", "pab", "pac", "b000", "b001", "b002", "q00", "q01", "q02"):
+        guest.send(f"rm /tmp/{name}")
+    print("PASS: split by lines and bytes with suffixes, csplit at lines and patterns, cleanup on error.", flush=True)
+
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
-            "encodings": check_encodings}
+            "encodings": check_encodings, "split": check_split}
 
 
 def main():

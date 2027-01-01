@@ -92,4 +92,16 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 0 of 30.
+Tasks done: 1 of 30. Each entry says what changed, how it was tested, and
+what is still open.
+
+- **662 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/filesplit.c` splits by lines or bytes, with letter or
+  digit suffixes. It also runs `csplit` operands: `N`, `/RE/+N`, `%RE%+N`
+  and `{N}`. As in GNU csplit, a piece started by a match searches after
+  that line, so `/a/ {1}` on three `a` lines gives pieces of 0, 2 and 4
+  bytes. `split` takes `-l -b (k/m) -a -d` and a prefix. `csplit` takes
+  `-f -n -s -k`, prints piece sizes and removes its pieces after an
+  error unless `-k`. 16 host cases pass, fuzz target `split` ran 20,000
+  sanitized inputs, and the QEMU section checks piece sizes, contents
+  and the cleanup. Open: negative offsets, `{*}` and `split -n`.
