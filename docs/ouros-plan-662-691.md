@@ -92,8 +92,20 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 18 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 19 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **680 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `lib/shamir.c` splits and combines secrets over GF(2^8) with a
+  constant-time multiply and inverse. `ushamir split K N` prints `X-HEX`
+  shares with coefficients from `uos_random`, and `combine` interpolates
+  any number of shares. Host cases (78): FIPS-197 field examples, the
+  whole multiplication table and shares against a Python log-table
+  field, all 16 subsets of 3 or more of 5 shares, all 10 pairs differing,
+  and the text form. Fuzz target `shamir`: parsed lines format back the
+  same, and distinct shares combine. QEMU: Python combines the guest's
+  shares, the guest combines three, and two give another value. Open: K
+  in the share text.
 
 - **679 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `lib/hmac.c` is streaming HMAC over SHA-256, SHA-384 and SHA-512, with

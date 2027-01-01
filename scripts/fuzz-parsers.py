@@ -43,6 +43,7 @@ TARGETS = {
     "xxd": ["user/runtime/xxd_engine.c"],
     "tabulate": ["user/runtime/tabulate.c"],
     "look": ["user/runtime/look.c"],
+    "shamir": ["lib/shamir.c"],
 }
 
 
@@ -227,6 +228,9 @@ def seeds(name):
     elif name == "look":
         yield "plain", b"\x00ca\napple\ncab\ncar\ncat\ndog\n"
         yield "fold", b"\x03Ca\nApple\ncab\nCar\ncat\nDog\n"
+    elif name == "shamir":
+        yield "shares", b"1-1fc582ff23f0a335d382d524f0e64880\n3-7e938a0e97338e4a8fa4369e39d5f5c2\n5-f4dd73181b96979af7975e23aa9646e0\n"
+        yield "mixed", b"255-00FF\n1-ab\n0-00\n01-00\n7-zz\n200-0102\n200-0304\r\n"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

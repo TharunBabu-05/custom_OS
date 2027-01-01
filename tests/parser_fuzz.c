@@ -54,6 +54,8 @@
 #include "../user/runtime/tabulate.h"
 #elif FUZZ_KIND == 26
 #include "../user/runtime/look.h"
+#elif FUZZ_KIND == 27
+#include "shamir.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
@@ -989,6 +991,37 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     int found =
         lk_look(fuzz_look_read, file.size, key, size && data[0] & 1, size && data[0] & 2, fuzz_look_write, &file);
     assert((found == 0 && file.written) || (found == 1 && !file.written));
+#elif FUZZ_KIND == 27
+    /* Share lines (task 680): every line that parses formats back to the
+     * same share, and the shares of one length are combined. */
+    static uint8_t xs[255], rows[255 * 64], secret[64];
+    unsigned count = 0;
+    size_t bytes = 0;
+    for (size_t at = 0; at < size && count < 255;) {
+        size_t end = at;
+        while (end < size && data[end] != '\n') { ++end; }
+        uint8_t x, y[64], x2, y2[64];
+        size_t n, n2;
+        char text[4 + 2 * 64 + 1];
+        if (shamir_parse((const char *)data + at, end - at, &x, y, sizeof(y), &n)) {
+            assert(x && n && n <= sizeof(y));
+            size_t length = shamir_format(x, y, n, text, sizeof(text));
+            assert(length == end - at);
+            assert(shamir_parse(text, length, &x2, y2, sizeof(y2), &n2) && x2 == x && n2 == n && !memcmp(y, y2, n));
+            if (!count || n == bytes) {
+                xs[count] = x;
+                memcpy(rows + (size_t)count * n, y, n);
+                bytes = n;
+                ++count;
+            }
+        }
+        at = end + 1;
+    }
+    bool distinct = true;
+    for (unsigned i = 0; i < count; ++i) {
+        for (unsigned j = 0; j < i; ++j) { distinct &= xs[i] != xs[j]; }
+    }
+    if (count) { assert(shamir_combine(xs, rows, count, bytes, secret) == distinct); }
 #endif
     return 0;
 }

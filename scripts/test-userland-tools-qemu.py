@@ -473,6 +473,59 @@ def check_uhmac(guest):
     guest.send("rm /tmp/h2")
     print("PASS: uhmac RFC 4231 HMAC-SHA-256/512, RFC 5869 HKDF, HKDF-SHA-512 and argument errors.", flush=True)
 
+
+def check_ushamir(guest):
+    """Task 680: ushamir split and combine. Python combines the guest's shares
+    independently; any K shares recover the secret and K-1 give another value."""
+    def mul(a, b):
+        product = 0
+        while b:
+            product ^= a if b & 1 else 0
+            a = (a << 1) ^ (0x11B if a & 0x80 else 0)
+            b >>= 1
+        return product
+
+    def combine(shares):
+        secret = bytearray(len(shares[0][1]))
+        for i, (xi, yi) in enumerate(shares):
+            basis = 1
+            for j, (xj, _) in enumerate(shares):
+                if j != i:
+                    inverse = next(v for v in range(1, 256) if mul(xj ^ xi, v) == 1)
+                    basis = mul(basis, mul(xj, inverse))
+            for b, value in enumerate(yi):
+                secret[b] ^= mul(basis, value)
+        return bytes(secret)
+
+    run(guest, "echo 'attack at dawn' > /tmp/s1")
+    lines = output_lines(guest, "ushamir split 3 5 /tmp/s1")
+    shares = []
+    for i, line in enumerate(lines):
+        x, _, hex_text = line.partition("-")
+        if x != str(i + 1) or len(hex_text) != 30:
+            raise RuntimeError(f"ushamir share {i + 1} is {line!r}")
+        shares.append((i + 1, bytes.fromhex(hex_text)))
+    if len(shares) != 5:
+        raise RuntimeError(f"ushamir split printed {len(shares)} shares")
+    for chosen in ((0, 1, 2), (0, 2, 4), (1, 3, 4), (0, 1, 2, 3, 4)):
+        if combine([shares[i] for i in chosen]) != b"attack at dawn\n":
+            raise RuntimeError(f"Python could not combine ushamir shares {chosen}")
+    write(guest, "/tmp/s2", [lines[0], lines[2], lines[4]])
+    run(guest, "ushamir combine /tmp/s2", [r"^attack at dawn$"])
+    run(guest, "cat /tmp/s2 | ushamir combine", [r"^attack at dawn$"])
+    write(guest, "/tmp/s3", [lines[1], lines[3]])
+    run(guest, "ushamir combine /tmp/s3 > /tmp/s4")
+    run(guest, "cmp /tmp/s1 /tmp/s4", status=1)
+    write(guest, "/tmp/s5", [lines[0], lines[0], lines[1]])
+    run(guest, "ushamir combine /tmp/s5", [r"^ushamir: share 1 appears twice$"], status=1)
+    write(guest, "/tmp/s6", ["0-00"])
+    run(guest, "ushamir combine /tmp/s6", [r"^ushamir: line 1: not a share$"], status=1)
+    run(guest, "ushamir split 1 5 /tmp/s1", [r"^ushamir: K must be at least 2 and at most N$"], status=2)
+    run(guest, "ushamir split 6 5 /tmp/s1", [r"^ushamir: K must be at least 2 and at most N$"], status=2)
+    for i in range(1, 7):
+        guest.send(f"rm /tmp/s{i}")
+    print("PASS: ushamir 3-of-5 shares combined by Python and the guest, 2 shares differ, and errors.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -481,7 +534,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "images": check_images, "json": check_json,
             "xxd": check_xxd, "b2sum": check_b2sum,
             "ukdf": check_ukdf,
-            "uhmac": check_uhmac}
+            "uhmac": check_uhmac,
+            "ushamir": check_ushamir}
 
 
 def main():
