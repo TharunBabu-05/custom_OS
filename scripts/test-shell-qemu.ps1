@@ -2217,13 +2217,15 @@ if ($WorkerBootReads) {
         $disk=Join-Path $ProjectRoot ('build/usb-tests/'+$name+'-'+[guid]::NewGuid().ToString('N')+'.img')
         Copy-Item -LiteralPath $source -Destination $disk
         try {
-            $job='bgio 8 /boot/FORKCHK.ELF - /boot/FDNUM.ELF bootio'
+            # Keep descriptor workloads off CPU 0 so they exercise the worker fast paths.
+            $job='bgio 8 /boot/FORKCHK.ELF - /boot/FDNUM.ELF boot-worker'
             $pass='PASS: warm boot reads, descriptor cursors and cross-page buffers.'
             $ramPass='PASS: RAMFS writes, positioned reads and shared descriptor cursors.'
             Session $disk $name 'cortex-a76' 'on' @(
                 'exit',@{Text='smpstart';Delay=1200},'smpirq on','appshell',
                 "$job; $job",$job,@{Text='waitall';Delay=4300},
-                'bg 8 /boot/FDNUM.ELF ramio /tmp/ram1; bg 8 /boot/FDNUM.ELF ramio /tmp/ram2; bg 8 /boot/FDNUM.ELF ramio /tmp/ram3',
+                'bg 8 /boot/FDNUM.ELF ram-worker /tmp/ram1; bg 8 /boot/FDNUM.ELF ram-worker /tmp/ram2',
+                'bg 8 /boot/FDNUM.ELF ram-worker /tmp/ram3',
                 @{Text='waitall';Delay=1500},'exit',
                 'smpirq off','smpstop','fileinfo','storagetest','datacheck','pwd','halt'
             ) @('Secondary SGI routes ready.','Secondary CPU stacks released.',
@@ -2232,13 +2234,18 @@ if ($WorkerBootReads) {
             $log=Get-Content -Raw -LiteralPath (Join-Path $out "$name.log")
             # The startup shell's own session reports first; the jobs ran in the last one.
             $worker=@([regex]::Matches($log,'worker_local_mask=0x([0-9a-f]+) worker_local_calls=(\d+) worker_local_brokered=(\d+)'))[-1]
-            if (!$worker -or ([Convert]::ToUInt32($worker.Groups[1].Value,16) -band 0xc0f8) -ne 0xc0f8 -or
-                [int]$worker.Groups[2].Value -lt 5 -or ![int]$worker.Groups[3].Value -or
-                [regex]::Matches($log,[regex]::Escape($pass)).Count -ne 3 -or
-                [regex]::Matches($log,[regex]::Escape($ramPass)).Count -ne 3 -or
-                [regex]::Matches($log,'(?m)^job pid=\d+ exit=0\r?$').Count -ne 6 -or
-                (Get-FileHash -LiteralPath $disk).Hash -ne $original) {
-                throw "$name cache hit, fallback, cursor or disk results differ"
+            if (!$worker) { throw "$name has no worker syscall counters" }
+            $mask=[Convert]::ToUInt32($worker.Groups[1].Value,16)
+            $local=[int]$worker.Groups[2].Value
+            $brokered=[int]$worker.Groups[3].Value
+            $bootPassed=[regex]::Matches($log,[regex]::Escape($pass)).Count
+            $ramPassed=[regex]::Matches($log,[regex]::Escape($ramPass)).Count
+            $jobsPassed=[regex]::Matches($log,'(?m)^job pid=\d+ exit=0\r?$').Count
+            $diskMatches=(Get-FileHash -LiteralPath $disk).Hash -eq $original
+            if (($mask -band 0xc0f8) -ne 0xc0f8 -or $local -lt 5 -or !$brokered -or
+                $bootPassed -ne 3 -or $ramPassed -ne 3 -or $jobsPassed -ne 6 -or !$diskMatches) {
+                throw ('{0}: worker mask=0x{1:x} (required=0xc0f8), local={2}, brokered={3}, boot={4}/3, RAM={5}/3, jobs={6}/6, disk unchanged={7}' -f
+                    $name,$mask,$local,$brokered,$bootPassed,$ramPassed,$jobsPassed,$diskMatches)
             }
         } finally { Remove-Item -LiteralPath $disk -ErrorAction SilentlyContinue }
     }

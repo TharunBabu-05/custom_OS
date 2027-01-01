@@ -286,8 +286,15 @@ int app_main(void)
     if (match(mode, "udp")) { return udp(); }
     if (match(mode, "tcp")) { return tcp(); }
     if (match(mode, "tcp-server")) { return tcp_server(); }
-    if (match(mode, "bootio")) { return boot_reads(); }
-    if (match(mode, "ramio")) {
+    bool worker_boot = match(mode, "boot-worker"), worker_ram = match(mode, "ram-worker");
+    if (worker_boot || worker_ram) {
+        struct uos_cpu_schedule schedule;
+        if (uos_sched_control(UOS_SCHED_CPU_GET, 0, (uintptr_t)&schedule)) { return 45; }
+        unsigned workers = schedule.online & schedule.cpuset & ~1u;
+        if (!workers || uos_sched_control(UOS_SCHED_AFFINITY, 0, workers)) { return 45; }
+    }
+    if (worker_boot || match(mode, "bootio")) { return boot_reads(); }
+    if (worker_ram || match(mode, "ramio")) {
         char path[64];
         return uos_arg(2, path, sizeof(path)) > 0 ? ramfs_io(path) : 41;
     }
