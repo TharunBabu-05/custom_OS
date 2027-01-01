@@ -58,7 +58,7 @@ try {
     Invoke-Tool gcc ($flags+@('-c','kernel/process/elf_app.c','-o',"$out/elf_app.o"))
     Invoke-Tool gcc ($flags+@('-c','lib/crypto_ce.c','-o',"$out/crypto-ce.o"))
     Invoke-Tool gcc @('-c','arch/aarch64/crypto/ce.S','-o',"$out/crypto-ce-asm.o")
-    foreach ($source in @('crypto','p256','ecdsa','x25519','rsa_verify','sha384','sigverify','trust_time','pinned_cert','tls13_auth','tls13_keys','aes','aes_gcm','tls13_client','http_download','http1','http2','websocket','ssh2','compress','image_decode','audio_stream','synth','btree','gfx3d','ui','chacha_aead','json','blake2s','wireguard','bigint','image_pnm','png_write')) {
+    foreach ($source in @('crypto','p256','ecdsa','x25519','rsa_verify','sha384','sigverify','trust_time','pinned_cert','tls13_auth','tls13_keys','aes','aes_gcm','tls13_client','http_download','http1','http2','websocket','ssh2','compress','image_decode','audio_stream','synth','btree','gfx3d','ui','chacha_aead','json','blake2s','wireguard','bigint','image_pnm','png_write','json_patch')) {
         $accel=if ($source -in @('aes','aes_gcm')) { @('-DOUROS_CRYPTO_ACCEL') } else { @() }
         # Only SSH.ELF links ssh2; size it for one v2 package member, as ssh.c.
         if ($source -eq 'ssh2') { $accel=@('-Oz','-fomit-frame-pointer','-foptimize-sibling-calls') }
@@ -70,7 +70,7 @@ try {
     $runtimeObjects=@('memory','allocator','allocator-svc','libc','scan','time','tz','math','regex','sed_engine','shutil','textcols','encode','filesplit','checksums','filetype','charconv','tabulate','numtheory','shuffle','look','dc_engine','life','markdown','setjmp','app_args','sha256','crypto-ce','crypto-ce-asm','tls_net',
         'tcp_io','udp_io','ipv6','dns','dir_walk','wave','wave_mix','text_io','ustar','elf_app','audio_client','gui_client',
         'crypto','p256','ecdsa','x25519','rsa_verify','sha384','sigverify','trust_time','pinned_cert','tls13_auth','tls13_keys','aes','aes_gcm',
-        'tls13_client','http_download','http_net','http1','http2','websocket','ssh2','compress','image_decode','audio_stream','synth','btree','gfx3d','ui','chacha_aead','json','blake2s','wireguard','bigint','image_pnm','png_write','native_dev','native_object','dwarf','attest_doc','unified_diff','ucc_preprocess','ucc_digit','ucc_number','pledge')
+        'tls13_client','http_download','http_net','http1','http2','websocket','ssh2','compress','image_decode','audio_stream','synth','btree','gfx3d','ui','chacha_aead','json','blake2s','wireguard','bigint','image_pnm','png_write','json_patch','native_dev','native_object','dwarf','attest_doc','unified_diff','ucc_preprocess','ucc_digit','ucc_number','pledge')
     $archive="$out/libuos.a"
     $temporaryArchive="$out/libuos-$([guid]::NewGuid().ToString('N')).a"
     try {

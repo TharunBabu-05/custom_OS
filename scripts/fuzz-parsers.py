@@ -37,6 +37,7 @@ TARGETS = {
     "life": ["user/runtime/life.c"],
     "markdown": ["user/runtime/markdown.c"],
     "netpbm": ["lib/image_pnm.c"],
+    "json_patch": ["lib/json_patch.c", "lib/json.c"],
 }
 
 
@@ -209,6 +210,9 @@ def seeds(name):
         bmp[0:2] = b"BM"
         bmp[10], bmp[14], bmp[18], bmp[22], bmp[26], bmp[28] = 54, 40, 2, 1, 1, 24
         yield "bmp", bytes(bmp)
+    elif name == "json_patch":
+        yield "patch", b'{"foo":{"bar":"baz","waldo":"fred"},"qux":[1,2]}\0[{"op":"move","from":"/foo/waldo","path":"/qux/-"},{"op":"test","path":"/qux/2","value":"fred"},{"op":"copy","from":"/foo","path":"/x"}]'
+        yield "merge", b'{"a":{"b":"c"},"l":[1]}\0{"a":{"b":null,"d":"\\u00e9"},"l":null}'
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

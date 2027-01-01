@@ -46,6 +46,8 @@
 #include "../user/runtime/markdown.h"
 #elif FUZZ_KIND == 22
 #include "image_pnm.h"
+#elif FUZZ_KIND == 23
+#include "json_patch.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
@@ -810,6 +812,21 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (bmp_read(data, size, pixels, 65536, &width, &height)) {
         assert((uint64_t)width * height <= 65536);
         (void)bmp_write(pixels, width, height, out, sizeof(out));
+    }
+#elif FUZZ_KIND == 23
+    /* JSON documents, RFC 6902 patches and RFC 7386 merges (task 675): a NUL separates the two values. */
+    static struct jp_doc doc;
+    size_t cut = 0;
+    while (cut < size && data[cut]) { ++cut; }
+    jp_init(&doc);
+    int root = jp_parse(&doc, (const char *)data, cut);
+    int change = cut < size ? jp_parse(&doc, (const char *)data + cut + 1, size - cut - 1) : -1;
+    if (root >= 0 && change >= 0) {
+        int patched = root;
+        (void)jp_patch(&doc, &patched, change);
+        int merged = jp_merge(&doc, root, change);
+        assert(merged < 0 || merged < (int)JP_NODES);
+        assert(jp_equal(&doc, root, root));
     }
 #endif
     return 0;

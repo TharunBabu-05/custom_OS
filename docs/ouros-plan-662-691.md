@@ -92,8 +92,23 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 13 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 14 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **675 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `lib/json_patch.c` builds JSON trees from `lib/json.c`'s events,
+  decoding string escapes including `\u` surrogate pairs. It has RFC
+  6901 pointers (`~0` and `~1`, array indices without leading zeros),
+  RFC 6902 patches (add, remove, replace, move, copy and test, with `-`
+  for the end of an array and a move into its own child refused), and
+  RFC 7386 merge patches. A patch is applied to a copy, so a failing
+  operation leaves the document unchanged, as the RFC requires.
+  Equality treats objects as unordered. `ujq` gains `patch` and `merge`.
+  47 host cases pass: RFC 6901 section 5, RFC 6902 appendix A (A.1–A.12
+  and A.14–A.16), RFC 7386 appendix A, copy, atomicity and output, also
+  under ASan and UBSan. Fuzz target `json_patch` ran 20,000 sanitized
+  inputs, and QEMU runs a patch, a merge and a failing test. Open:
+  numbers compare as text (`1` differs from `1.0`).
 
 - **673 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `lib/png_write.c` writes 8-bit RGBA PNGs: filter None, one IDAT chunk,

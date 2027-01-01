@@ -367,12 +367,26 @@ def check_images(guest):
           flush=True)
 
 
+def check_json(guest):
+    """Task 675: ujq patch and merge on files."""
+    run(guest, """echo '{"foo":["bar","baz"],"n":1}' > /tmp/j1""")
+    run(guest, """echo '[{"op":"add","path":"/foo/1","value":"qux"},{"op":"remove","path":"/n"}]' > /tmp/j2""")
+    run(guest, "ujq patch /tmp/j1 /tmp/j2", [r'^\{"foo":\["bar","qux","baz"\]\}$'])
+    run(guest, """echo '{"n":null,"m":{"k":2}}' > /tmp/j3""")
+    run(guest, "ujq merge /tmp/j1 /tmp/j3", [r'^\{"foo":\["bar","baz"\],"m":\{"k":2\}\}$'])
+    run(guest, """echo '[{"op":"test","path":"/n","value":2}]' > /tmp/j4""")
+    run(guest, "ujq patch /tmp/j1 /tmp/j4", [r"^ujq: test failed$"], status=1)
+    for i in range(1, 5):
+        guest.send(f"rm /tmp/j{i}")
+    print("PASS: ujq RFC 6902 patch, RFC 7386 merge and a failing test operation.", flush=True)
+
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
             "shuf": check_shuf, "look": check_look, "dc": check_dc, "life": check_life,
             "markdown": check_markdown,
-            "images": check_images}
+            "images": check_images, "json": check_json}
 
 
 def main():
