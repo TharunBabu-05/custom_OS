@@ -656,13 +656,22 @@ struct smp_worker_counts smp_count_workers(void)
 enum { TRANSITION_SECONDS = 5 };
 static bool await_phase(const struct smp_worker *w, uint64_t phase, uint64_t next)
 {
-    uint64_t start = timer_ticks(), hz = timer_frequency() * TRANSITION_SECONDS;
+    uint64_t start = timer_ticks(), frequency = timer_frequency();
+    uint64_t timeout = frequency * TRANSITION_SECONDS, interval = frequency / 100 + 1;
+    uint64_t next_wake = interval, elapsed;
     do {
         uint64_t observed = acquire(&w->phase);
         if (observed == next) { return stack_intact(w); }
         if (observed != phase) { break; }
+        elapsed = timer_ticks() - start;
+        /* A parked worker may be entering WFE after its IRQ route was
+         * removed. Re-signal the published request within the same budget. */
+        if (phase != STARTING && elapsed >= next_wake && elapsed < timeout) {
+            wake_workers();
+            next_wake = elapsed + interval;
+        }
         __asm__ volatile("yield");
-    } while (timer_ticks() - start < hz);
+    } while (elapsed < timeout);
     return false;
 }
 
@@ -673,7 +682,11 @@ static bool transition(struct smp_worker *w, uint64_t request, uint64_t phase, u
     if (await_phase(w, phase, next)) { return true; }
     w->retained = true;
     cpu_label(w);
-    console_write("transition unverified, stack retained.\n");
+    console_write("transition unverified, stack retained. phase=");
+    console_u64(acquire(&w->phase));
+    console_write(" expected=");
+    console_u64(next);
+    console_write(stack_intact(w) ? " canary=ok\n" : " canary=bad\n");
     return false;
 }
 
