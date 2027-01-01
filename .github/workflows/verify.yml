@@ -129,6 +129,12 @@ jobs:
           source scripts/arm-toolchain.sh
           bash scripts/check-toolchain.sh
           python3 scripts/build-portable.py --arm-bin "$arm_dist/$arm_toolchain/bin" --test
+      - name: Verify live VirtIO display reconnect
+        if: inputs.linux_build == true
+        shell: bash
+        run: |
+          sudo apt-get install -y qemu-system-gui dbus-daemon libglib2.0-bin
+          dbus-run-session -- python3 scripts/test-display-hotplug.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

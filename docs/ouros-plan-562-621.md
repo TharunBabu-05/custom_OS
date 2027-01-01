@@ -197,7 +197,7 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 38 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 39 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
 - **610 (2026-12-31), done.** OurHV can run a four-vCPU AArch64 guest with
@@ -209,7 +209,7 @@ what is still open.
   rebooted the host and restored four vCPUs with working guest SGIs, disk
   contents and networking. The standard two-vCPU suite passed as well.
 
-- **602 (2027-01-01), partial.** The VirtIO GPU negotiates EDID support,
+- **602 (2027-01-01), done in QEMU.** The VirtIO GPU negotiates EDID support,
   validates the declared EDID blocks and reports every configured output
   with `gpu outputs`. `gpu display WIDTH HEIGHT OUTPUT` selects a single
   output; `gpu display 400 256 span` presents an 800×256 desktop through
@@ -231,8 +231,13 @@ what is still open.
   OurGUI. The compositor routes them to the visible window under the
   gesture center. The document viewer handles both events, and QEMU
   verified that reversing each gesture restores the original pixels.
-  A live display disconnect/reconnect test and physical HDMI capture
-  remain open.
+  `scripts/test-display-hotplug.py` disconnected and restored the second
+  display three times through QEMU's D-Bus backend in WSL. During each
+  disconnect, presentation stopped and the serial console stayed usable.
+  Each reconnect restored EDID, presentation and the hardware cursor.
+  GPU teardown returned all resource claims. Run this test with
+  `dbus-run-session -- python3 scripts/test-display-hotplug.py` on Linux or
+  WSL. The physical HDMI capture remains pending.
 
 - **586 (2026-12-31), partial.** The AArch64 `tcpscale` profile expands the
   four-slot TCP table on demand to a ceiling of 1,024 stable slots, retaining
