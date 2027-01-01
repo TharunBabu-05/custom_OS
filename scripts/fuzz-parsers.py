@@ -26,6 +26,7 @@ TARGETS = {
     "fat32": ["filesystem/fat32.c", "drivers/storage/block.c", "drivers/storage/partition.c"],
     "ourfs_v7": ["filesystem/ourfs_v7.c", "drivers/storage/block.c", "lib/sha256.c", "lib/compress.c"],
     "x509": CRYPTO,
+    "regex": ["-iquote", "user/runtime/posix", "user/runtime/regex.c"],
 }
 
 
@@ -151,6 +152,12 @@ def seeds(name):
                                      tcp_segment(0x11, 1006, 1), tcp_segment(0x04, 1007, 0))
     elif name == "x509":
         yield from x509_seeds()
+    elif name == "regex":
+        # Flags byte (low nibble: REG_EXTENDED|ICASE|NOSUB|NEWLINE; high: NOTBOL|NOTEOL), pattern, NUL, text.
+        yield "ere-groups", b"\x01^([a-z]+)@([a-z]+)\\.(com|org)$\0bob@example.org"
+        yield "bre-backref", b"\x00\\(a*\\)*\\1b\0aaaab"
+        yield "brackets", b"\x03[[:alpha:][.-.]]{2,5}|x*\0ab-cd"
+        yield "newline", b"\x19^b.$\0a\nbc\nb"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

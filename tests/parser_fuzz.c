@@ -22,6 +22,9 @@
 #include "fat32.h"
 #include "ourfs_v7.h"
 #include <stdlib.h>
+#elif FUZZ_KIND == 12
+#include "../user/runtime/posix/regex.h"
+#include <stdlib.h>
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
@@ -496,6 +499,35 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         assert(result <= CERT_REVOKED);
         result = x509_verify_path(items + 2, count - 2, &trust, NULL, X509_CLIENT, &leaf);
         assert(result <= CERT_REVOKED);
+    }
+#elif FUZZ_KIND == 12
+    /* Regular expressions (task 631): the first byte holds the compile flags
+     * and the execution flags, the pattern runs to the first NUL and the rest
+     * is the subject. Patterns and subjects are capped to keep runs short. */
+    if (size >= 1 && size <= 2048) {
+        char *copy = malloc(size);
+        memcpy(copy, data + 1, size - 1);
+        copy[size - 1] = 0;
+        size_t pattern = strlen(copy);
+        const char *text = copy + pattern + (pattern < size - 1);
+        regex_t re;
+        int cflags = data[0] & 15, eflags = data[0] >> 4 & 3;
+        if (pattern <= 256 && !regcomp(&re, copy, cflags)) {
+            regmatch_t m[10];
+            int status = regexec(&re, text, 10, m, eflags);
+            assert(status == 0 || status == REG_NOMATCH || status == REG_ESPACE);
+            if (!status && !(cflags & REG_NOSUB)) {
+                regoff_t length = (regoff_t)strlen(text);
+                assert(m[0].rm_so >= 0 && m[0].rm_so <= m[0].rm_eo && m[0].rm_eo <= length);
+                for (int i = 1; i < 10; ++i) {
+                    assert(
+                        (m[i].rm_so == -1 && m[i].rm_eo == -1) ||
+                        (m[i].rm_so >= 0 && m[i].rm_so <= m[i].rm_eo && m[i].rm_eo <= length));
+                }
+            }
+            regfree(&re);
+        }
+        free(copy);
     }
 #endif
     return 0;
