@@ -400,13 +400,31 @@ def check_xxd(guest):
     print("PASS: xxd layout, -p, -i, -s/-l, and a dump of TSORT.ELF reversed back byte for byte.", flush=True)
 
 
+def check_b2sum(guest):
+    """Task 677: b2sum against Python's hashlib.blake2b, lengths and -c."""
+    run(guest, "echo hello > /tmp/b1")
+    data = b"hello\n"
+    run(guest, "b2sum /tmp/b1", [rf"^{hashlib.blake2b(data).hexdigest()}  /tmp/b1$"])
+    run(guest, "b2sum -l 256 /tmp/b1", [rf"^{hashlib.blake2b(data, digest_size=32).hexdigest()}  /tmp/b1$"])
+    run(guest, "b2sum -l 160 /tmp/b1 > /tmp/b2")
+    run(guest, "b2sum -c /tmp/b2", [r"^/tmp/b1: OK$"])
+    guest.send("rm /tmp/b1")
+    run(guest, "echo changed > /tmp/b1")
+    run(guest, "b2sum -c /tmp/b2", [r"^/tmp/b1: FAILED$", r"^b2sum: WARNING: 1 computed checksum did NOT match$"],
+        status=1)
+    run(guest, "b2sum -l 12 /tmp/b1", [r"^Usage: b2sum"], status=2)
+    guest.send("rm /tmp/b1")
+    guest.send("rm /tmp/b2")
+    print("PASS: b2sum 512, 256 and 160 bits against hashlib, and -c before and after a change.", flush=True)
+
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
             "shuf": check_shuf, "look": check_look, "dc": check_dc, "life": check_life,
             "markdown": check_markdown,
             "images": check_images, "json": check_json,
-            "xxd": check_xxd}
+            "xxd": check_xxd, "b2sum": check_b2sum}
 
 
 def main():

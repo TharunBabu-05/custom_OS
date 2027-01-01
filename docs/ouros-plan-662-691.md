@@ -92,8 +92,20 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 15 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 16 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **677 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `lib/blake2b.c` is RFC 7693 BLAKE2b, with keys of up to 64 bytes and
+  digests of 1 to 64 bytes. It holds the last block back for the
+  finalization flag. `b2sum` prints sums in the `HEX  NAME` format, with
+  `-l BITS` (multiples of 8 up to 512) and `-c`, which takes each
+  digest's length from its hex. Host cases: the RFC's `abc` vector;
+  Python `hashlib.blake2b` values for empty input, 256 bits, a key, a
+  64-byte key with 160 bits fed in uneven pieces across blocks, and
+  exactly one block. QEMU checks 512, 256 and 160 bits against hashlib,
+  and `-c` before and after a change. Open: BLAKE2bp and salt or
+  personalization parameters.
 
 - **676 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `user/runtime/xxd_engine.c` writes xxd's layout: an 8-digit offset,
