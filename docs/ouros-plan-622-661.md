@@ -123,8 +123,27 @@ and 657–661 come after the tools they cover.
 
 ## Progress
 
-Tasks done: 1 of 40. Each entry says what changed, how it was tested, and
+Tasks done: 2 of 40. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **622 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/sed_engine.c` is a stream editor on the task-631 regex
+  engine. It has `s` with `g`, `p`, a count, `I`, `&` and `\1`–`\9`; an
+  empty match right after a match is skipped, as GNU sed does, so
+  `s/a*/x/g` on `baaac` gives `xbxcx`. It also has `y`, `d D p P n N q =`,
+  `a i c` (one-line and POSIX forms), the hold space (`h H g G x`),
+  labels with `b` and `t`, and blocks, addresses (line, `$`, `/RE/`,
+  `\cREc`), ranges, `!` and comments; an empty RE reuses the last one.
+  `sed` reads files as one stream and takes `-n -E -r -i -e`. `-i` writes
+  `FILE.sed` and replaces the file atomically with `uos_publish`.
+  `tests/sed_host.c` runs 71 cases against GNU sed's output, also under
+  ASan and UBSan. Fuzz target `sed` ran 20,000 sanitized scripts. Fuzzing
+  needed a step limit, because a script can loop forever, as in any sed;
+  the program runs without one. The QEMU section checks 15 command lines.
+  Open: `r`, `w` and `l`, and GNU address forms such as `0,/RE/` and
+  `addr,+N`. Output lines always end with a newline, and scripts are at
+  most about 500 bytes, because all of a program's arguments share 512
+  bytes.
 
 - **631 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `user/runtime/regex.c` is a new engine for POSIX BRE and ERE. It adds

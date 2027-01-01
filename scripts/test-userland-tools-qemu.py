@@ -63,7 +63,28 @@ def check_grep(guest):
     print("PASS: grep with BRE, ERE, fixed strings, back-references, counts, names and exit statuses.", flush=True)
 
 
-SECTIONS = {"grep": check_grep}
+def check_sed(guest):
+    """Task 622: sed on files, stdin and in place. Regex backslashes are doubled for the shell."""
+    write(guest, "/tmp/s1", ["'one two'", "'three four'", "'five six'"])
+    run(guest, "sed 's/o/0/g' /tmp/s1", [r"^0ne tw0$", r"^three f0ur$", r"^five six$"])
+    run(guest, "sed -n 2p /tmp/s1", [r"^three four$"])
+    run(guest, "sed -n '$=' /tmp/s1", [r"^3$"])
+    run(guest, r"sed -E 's/([a-z]+) ([a-z]+)/\\2 \\1/' /tmp/s1", [r"^two one$", r"^four three$"])
+    run(guest, "sed '2d;3s/^/> /' /tmp/s1", [r"^one two$", r"^> five six$"])
+    run(guest, "sed '1i head' /tmp/s1", [r"^head$", r"^one two$"])
+    run(guest, "sed 'y/abc/ABC/;$!d' /tmp/s1", [r"^five six$"])
+    run(guest, "cat /tmp/s1 | sed -n '/four/,$p'", [r"^three four$", r"^five six$"])
+    run(guest, "sed -n '1!G;h;$p' /tmp/s1", [r"^five six$", r"^three four$", r"^one two$"])
+    run(guest, "sed -i s/six/6/ /tmp/s1")
+    guest.expect("cat /tmp/s1", r"^five 6$")  # a shell builtin: no exit line
+    run(guest, r"sed ':a;N;$!ba;s/\\n/,/g' /tmp/s1", [r"^one two,three four,five 6$"])
+    run(guest, "sed k /tmp/s1", [r"^sed: unknown command at char 1$"], status=1)
+    run(guest, "sed p /tmp/none", [r"^sed: /tmp/none: cannot open$"], status=2)
+    guest.send("rm /tmp/s1")
+    print("PASS: sed substitution, addresses, ranges, hold space, branches, -n, -E, -i and errors.", flush=True)
+
+
+SECTIONS = {"grep": check_grep, "sed": check_sed}
 
 
 def main():
