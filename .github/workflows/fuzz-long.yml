@@ -1,0 +1,74 @@
+name: Weekly long parser fuzz
+
+# Task 691: one million libFuzzer inputs for every target of
+# scripts/fuzz-parsers.py, one job per target because a hosted job stops at
+# six hours. The target list comes from the script itself, so a parser added
+# there joins this run without an edit here. A finding, a sweep that stops
+# short of the requested inputs, or one that runs past its budget fails the
+# job and uploads the crash input with its log. The mutation seed is the run
+# number, so each week explores new inputs; the log records it for replay.
+on:
+  schedule:
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Inputs per target (at most 1000000)
+        default: '1000000'
+  push:
+    paths:
+      - .github/workflows/fuzz-long.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: long-fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  targets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      names: ${{ steps.list.outputs.names }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: List the fuzz targets
+        id: list
+        run: echo "names=$(python3 scripts/fuzz-parsers.py --list)" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    needs: targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.names) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: One million inputs
+        shell: bash
+        env:
+          ASAN_OPTIONS: halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+          TARGET: ${{ matrix.target }}
+          RUNS: ${{ inputs.runs || '1000000' }}
+          SEED: ${{ github.run_number }}
+        run: |
+          python3 scripts/fuzz-parsers.py --clang clang --only "$TARGET" --runs "$RUNS" \
+            --seed "$SEED" --budget 20000 --output build/long-fuzz
+          tail -n 3 "build/long-fuzz/$TARGET.log"
+      - name: Keep the finding
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: long-fuzz-${{ matrix.target }}
+          path: build/long-fuzz
+          if-no-files-found: ignore
+          retention-days: 30

@@ -50,9 +50,68 @@
 #include "json_patch.h"
 #elif FUZZ_KIND == 24
 #include "../user/runtime/xxd_engine.h"
+#elif FUZZ_KIND == 25
+#include "../user/runtime/tabulate.h"
+#elif FUZZ_KIND == 26
+#include "../user/runtime/look.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 25
+static bool fuzz_tabulate_count(void *context, const char *data, size_t bytes)
+{
+    size_t *written = context;
+    (void)data;
+    *written += bytes;
+    return true;
+}
+struct fuzz_tsort {
+    const struct tb_graph *graph;
+    unsigned lines, position[TB_NODES];
+};
+/* Records the output line of each node: names are written straight from the graph's buffer. */
+static bool fuzz_tsort_out(void *context, const char *data, size_t bytes)
+{
+    struct fuzz_tsort *s = context;
+    if (bytes == 1 && data[0] == '\n') {
+        ++s->lines;
+    } else if (bytes) {
+        for (unsigned id = 0; id < s->graph->nodes; ++id) {
+            if (data == s->graph->names + s->graph->name_start[id]) { s->position[id] = s->lines; }
+        }
+    }
+    return true;
+}
+static bool fuzz_tsort_ignore(void *context, const char *data, size_t bytes)
+{
+    (void)context, (void)data, (void)bytes;
+    return true;
+}
+static bool fuzz_blank(uint8_t c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+#endif
+
+#if FUZZ_KIND == 26
+struct fuzz_look {
+    const uint8_t *data;
+    size_t size, written;
+};
+static long fuzz_look_read(void *context, uint64_t offset, char *data, size_t bytes)
+{
+    const struct fuzz_look *f = context;
+    if (offset >= f->size) { return 0; }
+    if (bytes > f->size - offset) { bytes = f->size - (size_t)offset; }
+    memcpy(data, f->data + offset, bytes);
+    return (long)bytes;
+}
+static bool fuzz_look_write(void *context, const char *data, size_t bytes)
+{
+    struct fuzz_look *f = context;
+    (void)data;
+    f->written += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 24
 struct fuzz_xxd {
@@ -867,6 +926,69 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     xx_reverse_init(&back, false);
     bytes.used = 0;
     assert(xx_reverse_feed(&back, (const char *)data, size, fuzz_xxd_collect, &bytes));
+#elif FUZZ_KIND == 25
+    /* column and tsort (task 666): the first byte picks the modes, the rest is the text. */
+    static struct tb_table table;
+    static struct tb_graph graph;
+    static struct fuzz_tsort order;
+    table.used = 0;
+    table.lines = 0;
+    for (size_t i = size ? 1 : 0, start = i; i <= size; ++i) {
+        if (i == size || data[i] == '\n') {
+            if (!tb_add_line(&table, (const char *)data + start, i - start)) { break; }
+            start = i + 1;
+        }
+    }
+    const char separators[3] = {size > 1 ? (char)data[1] : ',', size > 2 ? (char)data[2] : ';', 0};
+    size_t written = 0;
+    assert(tb_table(
+        &table, size && data[0] & 1 ? separators : NULL, size && data[0] & 2 ? "|" : NULL, fuzz_tabulate_count,
+        &written));
+    assert(tb_fill(&table, size ? data[0] : 80, size && data[0] & 4, fuzz_tabulate_count, &written));
+    /* tsort reads the same bytes as pairs of blank-separated names. */
+    tb_graph_init(&graph);
+    const uint8_t *name[2];
+    size_t name_bytes[2];
+    unsigned have = 0;
+    for (size_t i = 0; i < size;) {
+        while (i < size && fuzz_blank(data[i])) { ++i; }
+        size_t begin = i;
+        while (i < size && !fuzz_blank(data[i])) { ++i; }
+        if (i == begin) { break; }
+        name[have] = data + begin;
+        name_bytes[have++] = i - begin;
+        if (have == 2) {
+            if (!tb_graph_pair(&graph, (const char *)name[0], name_bytes[0], (const char *)name[1], name_bytes[1])) {
+                break;
+            }
+            have = 0;
+        }
+    }
+    order.graph = &graph;
+    order.lines = 0;
+    int sorted = tb_tsort(&graph, fuzz_tsort_out, fuzz_tsort_ignore, &order);
+    /* Every node is written exactly once; without a loop, every edge points forward. */
+    assert((sorted == 0 || sorted == 1) && order.lines == graph.nodes);
+    for (unsigned from = 0; !sorted && from < graph.nodes; ++from) {
+        for (unsigned e = graph.first_edge[from]; e != TB_EDGES; e = graph.edge_next[e]) {
+            assert(order.position[from] < order.position[graph.edge_to[e]]);
+        }
+    }
+#elif FUZZ_KIND == 26
+    /* look (task 669): the first line is the key, the rest the file; the first byte picks the modes. */
+    size_t key_end = size ? 1 : 0;
+    while (key_end < size && data[key_end] != '\n' && key_end < 64) { ++key_end; }
+    char key[65];
+    size_t key_bytes = key_end - (size ? 1 : 0);
+    memcpy(key, data + (size ? 1 : 0), key_bytes);
+    key[key_bytes] = 0;
+    for (size_t i = 0; i < key_bytes; ++i) {
+        if (!key[i]) { key[i] = 'a'; }
+    }
+    struct fuzz_look file = {data + key_end, size - key_end, 0};
+    int found =
+        lk_look(fuzz_look_read, file.size, key, size && data[0] & 1, size && data[0] & 2, fuzz_look_write, &file);
+    assert((found == 0 && file.written) || (found == 1 && !file.written));
 #endif
     return 0;
 }

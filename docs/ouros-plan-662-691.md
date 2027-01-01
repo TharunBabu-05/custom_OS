@@ -95,6 +95,23 @@ OurOS constraints found in that plan also apply:
 Tasks done: 16 of 30. Each entry says what changed, how it was tested, and
 what is still open.
 
+- **691 (2027-01-01): in progress; the fuzz job covers this plan, the
+  first long run is pending.** New fuzz targets `tabulate` (column and
+  tsort: every node is written once, and without a loop every edge points
+  forward) and `look` (a match is reported exactly when lines are
+  written) join `split`, `filetype`, `iconv`, `dc`, `life`, `markdown`,
+  `netpbm`, `json_patch` and `xxd` in the CI fuzz job. The tsort check
+  exposed a bug: a loop was broken by following successors, so a node
+  that only follows a loop could be printed before it. tsort now follows
+  predecessors, found in one pass over the edges per loop, and reports
+  the loop in edge order. Two host cases cover it (11 of 11 pass). The
+  weekly workflow `fuzz-long.yml` runs one million libFuzzer inputs per
+  target, one job per target, with the run number as seed.
+  `fuzz-parsers.py` gained `--only`, `--list`, `--seed` and `--budget`,
+  and now fails a libFuzzer sweep whose log does not show the requested
+  run count. Open: the first long run, and the targets of tasks 678–690
+  when they land.
+
 - **677 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `lib/blake2b.c` is RFC 7693 BLAKE2b, with keys of up to 64 bytes and
   digests of 1 to 64 bytes. It holds the last block back for the

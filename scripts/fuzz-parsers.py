@@ -1,6 +1,8 @@
 """Compile independent native libFuzzer targets and run deterministic bounded sweeps."""
 import argparse
+import json
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -39,6 +41,8 @@ TARGETS = {
     "netpbm": ["lib/image_pnm.c"],
     "json_patch": ["lib/json_patch.c", "lib/json.c"],
     "xxd": ["user/runtime/xxd_engine.c"],
+    "tabulate": ["user/runtime/tabulate.c"],
+    "look": ["user/runtime/look.c"],
 }
 
 
@@ -217,6 +221,12 @@ def seeds(name):
     elif name == "xxd":
         yield "binary", bytes(range(256))
         yield "dump", b"00000000: 6865 6c6c 6f0a                           hello.\n00000010: 41  A\n"
+    elif name == "tabulate":
+        yield "table", b"\x01,;name,size\nkernel,512\nshell,64\n"
+        yield "pairs", b"\x04shirt tie tie jacket socks shoes pants shoes\nbelt jacket a b b a a c"
+    elif name == "look":
+        yield "plain", b"\x00ca\napple\ncab\ncar\ncat\ndog\n"
+        yield "fold", b"\x03Ca\nApple\ncab\nCar\ncat\nDog\n"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)
@@ -228,14 +238,33 @@ def main():
     parser.add_argument("--clang", default=os.environ.get("OUROS_CLANG", "clang"))
     parser.add_argument("--runs", type=int, default=10000)
     parser.add_argument("--output", type=Path, default=ROOT / "build/parser-fuzz")
+    parser.add_argument("--only", help="comma-separated target names (default: every target)")
+    parser.add_argument("--list", action="store_true", help="print the target names as a JSON list and stop")
+    parser.add_argument("--seed", type=int, default=512, help="libFuzzer mutation seed")
+    parser.add_argument("--budget", type=int, default=180,
+                        help="seconds one target's sweep may take before it counts as a failure")
     args = parser.parse_args()
+    if args.list:
+        print(json.dumps(list(TARGETS)))
+        return
     if not 1 <= args.runs <= 1000000:
         parser.error("runs must be between 1 and 1000000")
+    if not 1 <= args.budget <= 21000:
+        parser.error("budget must be between 1 and 21000 seconds")
+    chosen = set(TARGETS)
+    if args.only:
+        chosen = set(args.only.split(","))
+        unknown = sorted(chosen - set(TARGETS))
+        if unknown:
+            parser.error("unknown targets: " + ", ".join(unknown))
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as raw:
         work = Path(raw)
         for kind, (name, sources) in enumerate(TARGETS.items()):
+            # The kind is the target's index in TARGETS, so skip rather than filter the list.
+            if name not in chosen:
+                continue
             binary = work / (name + (".exe" if os.name == "nt" else ""))
             # Clang's Windows GNU target supports ASan/UBSan but rejects
             # -fsanitize=fuzzer. Exercise the identical entry point with a
@@ -253,12 +282,19 @@ def main():
             for filename, data in seeds(name):
                 (corpus / filename).write_bytes(data)
             replay = ([str(binary), str(args.runs), *map(str, sorted(corpus.iterdir()))] if standalone else
-                      [str(binary), str(corpus), f"-runs={args.runs}", "-seed=512", "-timeout=5",
+                      [str(binary), str(corpus), f"-runs={args.runs}", f"-seed={args.seed}", "-timeout=5",
                        "-max_len=1048576" if name == "elf" else "-max_len=16384",
                        f"-artifact_prefix={output.as_posix()}/{name}-"])
-            with (output / (name + ".log")).open("w", encoding="utf-8") as log:
+            log_path = output / (name + ".log")
+            with log_path.open("w", encoding="utf-8") as log:
                 subprocess.run(replay, cwd=ROOT, stdout=log,
-                               stderr=subprocess.STDOUT, check=True, timeout=180)
+                               stderr=subprocess.STDOUT, check=True, timeout=args.budget)
+            if not standalone:
+                # libFuzzer ends a clean sweep with "Done N runs in S second(s)": prove the count was reached.
+                done = re.findall(r"^Done (\d+) runs in (\d+) second", log_path.read_text(encoding="utf-8",
+                                  errors="replace"), re.M)
+                if not done or int(done[-1][0]) < args.runs:
+                    raise SystemExit(f"FAIL: {name} stopped before {args.runs} runs; see {log_path}")
             print(f"PASS: {name} {'sanitized native' if standalone else 'libFuzzer'} sweep ({args.runs} runs)", flush=True)
 
 
