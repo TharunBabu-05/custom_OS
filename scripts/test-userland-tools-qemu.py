@@ -237,9 +237,20 @@ def check_tabulate(guest):
     print("PASS: column -t and fill, tsort order and loop report.", flush=True)
 
 
+def check_factor(guest):
+    """Task 667: factor on small, semiprime and prime 64-bit numbers."""
+    run(guest, "factor 360", [r"^360: 2 2 2 3 3 5$"])
+    run(guest, "factor 18446744073709551615", [r"^18446744073709551615: 3 5 17 257 641 65537 6700417$"])
+    run(guest, "factor 2833511103175689047", [r"^2833511103175689047: 1186144343 2388841729$"])
+    run(guest, "factor 18446744073709551557", [r"^18446744073709551557: 18446744073709551557$"])
+    run(guest, "echo 12 97 | factor", [r"^12: 2 2 3$", r"^97: 97$"])
+    run(guest, "factor 12x", [r"^factor: '12x' is not a valid positive integer$"], status=1)
+    print("PASS: factor with trial division, Pollard rho and Miller-Rabin on OurOS.", flush=True)
+
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
-            "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate}
+            "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor}
 
 
 def main():

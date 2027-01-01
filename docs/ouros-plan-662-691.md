@@ -92,8 +92,22 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 5 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 6 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **667 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/numtheory.c` factors 64-bit numbers. It trial-divides by
+  primes below 1000, then runs deterministic Miller–Rabin (the first 12
+  prime bases) and Brent's variant of Pollard's rho. The 128-bit
+  remainder uses Hacker's Delight `divlu`, because OurOS programs do not
+  link libgcc, whose 128-bit division `%` on `__int128` would need.
+  `scripts/numtheory-vectors.py` builds 1000 numbers from primes it
+  chooses: smooth numbers, semiprimes of 31- and 32-bit primes, 64-bit
+  primes, and prime squares with a cofactor. All 1000 factorisations
+  match, with and without ASan and UBSan, in about 1 s. `factor` takes
+  arguments or standard input. QEMU factors 2^64−1, a 64-bit semiprime
+  and the largest 64-bit prime. Open: numbers past 64 bits (GNU uses
+  GMP for those).
 
 - **666 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `user/runtime/tabulate.c`: `column -t` aligns fields split on blanks
