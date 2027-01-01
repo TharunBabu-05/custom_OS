@@ -3,7 +3,64 @@
 #include "libc.h"
 static volatile unsigned initialized = 17;
 static volatile unsigned zeroed;
-#if defined(__riscv)
+#if defined(__x86_64__)
+static int x86_waitpid_cancel(void)
+{
+    int64_t child = uos_clone_namespace(UOS_CLONE_NEWPID, NULL);
+    if (child < 0) { return 21; }
+    if (!child) {
+        int64_t descendant = uos_fork();
+        if (descendant < 0) { exit(1); }
+        if (!descendant) {
+            for (;;) { (void)uos_yield(); }
+        }
+        (void)uos_call4(UOS_SYS_WAITPID, (uint64_t)descendant, 0, 0, 0);
+        exit(2);
+    }
+    struct uos_child_info info;
+    int64_t until = uos_time_ms() + 3000;
+    do {
+        if (uos_time_ms() >= until || uos_child_poll((uint64_t)child, &info) || info.finished) { return 21; }
+        (void)uos_yield();
+    } while (info.state != UOS_PROCESS_WAIT_CHILD);
+    int status = -1;
+    if (uos_child_cancel((uint64_t)child) ||
+        uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, 0, 0) != child || status != UOS_SIGTERM) {
+        return 21;
+    }
+    return 0;
+}
+
+static int x86_waitpid_check(void)
+{
+    int status = -1;
+    int64_t child = uos_fork();
+    if (!child) { exit(uos_sleep_ms(750) ? 1 : 42); }
+    if (child < 0 || uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, UOS_WNOHANG, 0) || status != -1 ||
+        uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, 2, 0) != UOS_ERROR ||
+        uos_call4(UOS_SYS_WAITPID, (uint64_t)child, 1, 0, 0) != UOS_EFAULT ||
+        uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, 0, 0) != child || status != 42 << 8 ||
+        uos_wait((uint64_t)child) != UOS_ECHILD) {
+        return 19;
+    }
+    int64_t other = uos_fork();
+    if (!other) { exit(128 + UOS_SIGTERM); }
+    child = uos_fork();
+    if (!child) {
+        __asm__ volatile("ud2");
+        exit(1);
+    }
+    if (child < 0 || other < 0 || uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, 0, 0) != child ||
+        status != UOS_SIGSEGV || uos_call4(UOS_SYS_WAITPID, UINT64_MAX, (uintptr_t)&status, 0, 0) != other ||
+        status != (128 + UOS_SIGTERM) << 8 || uos_call4(UOS_SYS_WAITPID, UINT64_MAX, 0, UOS_WNOHANG, 0) != UOS_ECHILD) {
+        return 20;
+    }
+    int result = x86_waitpid_cancel();
+    if (result) { return result; }
+    uos_puts("PASS: x86_64 waitpid reports child status, preserves pending and failed waits, and reaps once.\n");
+    return 0;
+}
+#else
 static int rv_waitpid_check(void)
 {
     int status = -1;
@@ -76,7 +133,12 @@ static int pid_namespace_check(void)
     int64_t child = uos_clone_namespace(UOS_CLONE_NEWPID, NULL);
     if (child < 0) { return 1; }
     if (child) {
+#if defined(__x86_64__)
+        int result = -1;
+        if (uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&result, 0, 0) != child) { return 1; }
+#else
         int result = (int)uos_wait((uint64_t)child);
+#endif
         if (result || uos_getpid() != outside) { return 1; }
         return 0;
     }
@@ -137,6 +199,8 @@ int app_main(void)
         return 6;
     }
     if (pid < 0 || uos_wait((uint64_t)pid) != 71 || initialized != 17 || zeroed) { return 7; }
+    int result = x86_waitpid_check();
+    if (result) { return result; }
     if (pid_namespace_check()) {
         uos_puts("FAIL: x86_64 PID namespace lifecycle\n");
         return 18;

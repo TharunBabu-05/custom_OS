@@ -684,6 +684,7 @@ static int64_t syscall_dispatch(struct process *p, struct exception_frame *frame
         case UOS_SYS_WAIT:
             if (!a) { return UOS_ECHILD; }
             return x86_block_wait_locked(p, frame, a, false, switched);
+        case UOS_SYS_WAITPID: return x86_waitpid(p, frame, switched);
         case UOS_SYS_THREAD_CREATE: return x86_create_thread(p, frame);
         case UOS_SYS_THREAD_JOIN:
             if (!a) { return UOS_ECHILD; }
@@ -717,10 +718,11 @@ static int64_t syscall_dispatch(struct process *p, struct exception_frame *frame
                 return UOS_ECHILD;
             }
             info.pid = child->parent_view_pid;
-            info.state = child->state == PROC_ZOMBIE && !child->namespace_closing ? UOS_PROCESS_EXITED
-                : child->record_until                                             ? UOS_PROCESS_FILE_LOCK_WAIT
-                : child->state == PROC_RUNNING                                    ? UOS_PROCESS_RUNNING
-                                                                                  : UOS_PROCESS_READY;
+            info.state = child->state == PROC_ZOMBIE && !child->namespace_closing      ? UOS_PROCESS_EXITED
+                : child->record_until                                                  ? UOS_PROCESS_FILE_LOCK_WAIT
+                : child->state == PROC_RUNNING                                         ? UOS_PROCESS_RUNNING
+                : child->state == PROC_BLOCKED && child->wait_kind == WAIT_POSIX_CHILD ? UOS_PROCESS_WAIT_CHILD
+                                                                                       : UOS_PROCESS_READY;
             info.finished = child->state == PROC_ZOMBIE && !child->namespace_closing ? 1 : 0;
             info.exit_code = (int32_t)child->exit_status;
             x86_unlock(sg);
@@ -1022,16 +1024,16 @@ void x86_dispatch(struct exception_frame *frame)
     struct process *p = cpu->active;
     if (!p) { x86_fault_detail("dispatch-no-active", frame, 0); }
     if (!arch_user_page_accessible(frame->rip, false) || !x86_check_user_code(p->mm, frame->rip)) {
-        x86_terminate_current(frame, EXIT_FAULT, true);
+        x86_terminate_current(frame, EXIT_FAULT, UOS_SIGSEGV);
         return;
     }
     if (frame->rflags & 0x200u) { __asm__ volatile("sti" ::: "memory"); }
     if (p->cancel_pending) {
-        x86_terminate_current(frame, EXIT_CANCEL, false);
+        x86_terminate_current(frame, EXIT_CANCEL, UOS_SIGTERM);
         return;
     }
-    if (p->pipe_stage && x86_now_ticks() >= p->deadline_tick) {
-        x86_terminate_current(frame, EXIT_TIMEOUT, false);
+    if ((p->pipe_stage || frame->rax == UOS_SYS_WAITPID) && p->deadline_tick && x86_now_ticks() >= p->deadline_tick) {
+        x86_terminate_current(frame, EXIT_TIMEOUT, 0);
         return;
     }
     /* Shared sandbox policy: filter rule first, then permissions. */
@@ -1039,22 +1041,22 @@ void x86_dispatch(struct exception_frame *frame)
     int64_t ret = 0;
     enum syscall_verdict verdict = syscall_policy_check(&p->policy, frame->rax, args, p->stream_output != 0, &ret);
     if (verdict == SYSCALL_KILL) {
-        x86_terminate_current(frame, 128 + UOS_SIGSYS, false);
+        x86_terminate_current(frame, 128 + UOS_SIGSYS, UOS_SIGSYS);
         return;
     }
     if (verdict == SYSCALL_RUN && frame->rax == UOS_SYS_EXIT) {
-        x86_terminate_current(frame, (unsigned)(frame->rdi & 255), false);
+        x86_terminate_current(frame, (unsigned)(frame->rdi & 255), 0);
         return;
     }
     bool switched = false;
     if (verdict == SYSCALL_RUN) { ret = syscall_dispatch(p, frame, &switched); }
     if (!switched && p->cancel_pending) {
-        x86_terminate_current(frame, EXIT_CANCEL, false);
+        x86_terminate_current(frame, EXIT_CANCEL, UOS_SIGTERM);
         return;
     }
     if (!switched) { frame->rax = (uint64_t)ret; }
     (void)x86_irq_save();
     p = cpu->active;
     if (!p) { x86_fault_detail("dispatch-no-active", frame, 0); }
-    if (!x86_check_user_code(p->mm, frame->rip)) { x86_terminate_current(frame, EXIT_FAULT, true); }
+    if (!x86_check_user_code(p->mm, frame->rip)) { x86_terminate_current(frame, EXIT_FAULT, UOS_SIGSEGV); }
 }

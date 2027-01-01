@@ -70,7 +70,7 @@ static void handle_user_fault(struct exception_frame *frame, uint64_t vector, ui
                                   frame->rsi, frame->rdx, frame->rcx, frame->rbx, frame->rax};
     memcpy(p->core.registers, registers, sizeof(registers));
     memcpy(p->core.image_sha256, p->mm->image_sha256, sizeof(p->core.image_sha256));
-    x86_terminate_current(frame, EXIT_FAULT, true);
+    x86_terminate_current(frame, EXIT_FAULT, UOS_SIGSEGV);
 }
 
 static void handle_timer_irq(struct exception_frame *frame)
@@ -83,9 +83,13 @@ static void handle_timer_irq(struct exception_frame *frame)
         x86_wake_pipe_waiters_locked(tick);
         for (unsigned i = 0; i < sizeof(x86_processes) / sizeof(*x86_processes); ++i) {
             struct process *p = &x86_processes[i];
-            if (p->state != PROC_BLOCKED || (p->wait_kind != WAIT_EVENT && p->wait_kind != WAIT_RECORD)) { continue; }
+            if (p->state != PROC_BLOCKED) { continue; }
+            bool interrupted_wait = p->wait_kind == WAIT_POSIX_CHILD &&
+                (p->cancel_pending || (p->deadline_tick && tick >= p->deadline_tick));
+            if (p->wait_kind != WAIT_EVENT && p->wait_kind != WAIT_RECORD && !interrupted_wait) { continue; }
             p->state = PROC_RUNNABLE;
             p->wait_kind = WAIT_NONE;
+            if (interrupted_wait) { p->wait_pid = 0; }
             x86_wakeup_idle_cpu_locked(p->affinity);
         }
         x86_unlock(guard);
@@ -97,11 +101,11 @@ static void handle_timer_irq(struct exception_frame *frame)
     struct process *p = cpu->active;
     uint64_t t = x86_now_ticks();
     if (p->cancel_pending) {
-        x86_terminate_current(frame, EXIT_CANCEL, false);
+        x86_terminate_current(frame, EXIT_CANCEL, UOS_SIGTERM);
         return;
     }
     if (p->deadline_tick && t >= p->deadline_tick) {
-        x86_terminate_current(frame, EXIT_TIMEOUT, false);
+        x86_terminate_current(frame, EXIT_TIMEOUT, 0);
         return;
     }
 
@@ -163,7 +167,7 @@ static void handle_resched_irq(struct exception_frame *frame)
     if ((frame->cs & 3) != 3 || !cpu->active) { return; }
     struct process *p = cpu->active;
     if (p->cancel_pending) {
-        x86_terminate_current(frame, EXIT_CANCEL, false);
+        x86_terminate_current(frame, EXIT_CANCEL, UOS_SIGTERM);
         return;
     }
     if (!(p->affinity & (1u << cpu->slot)) || (p->edf.period && p->edf.cpu != cpu->slot)) {

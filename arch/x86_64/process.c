@@ -934,15 +934,20 @@ static _Noreturn void shutdown_halt(void)
 static void notify_parent_locked(struct process *p)
 {
     struct process *parent = x86_find_process_locked(p->parent_pid);
-    if (parent && parent->state == PROC_BLOCKED && parent->wait_pid == p->pid &&
-        parent->wait_kind == (p->is_thread ? WAIT_THREAD : WAIT_CHILD)) {
+    if (!parent || parent->state != PROC_BLOCKED) { return; }
+    bool legacy = parent->wait_pid == p->pid && parent->wait_kind == (p->is_thread ? WAIT_THREAD : WAIT_CHILD);
+    bool posix =
+        parent->wait_kind == WAIT_POSIX_CHILD && !p->is_thread && (!parent->wait_pid || parent->wait_pid == p->pid);
+    if (!legacy && !posix) { return; }
+    /* POSIX wait restarts in the parent to copy status before reaping. */
+    if (legacy) {
         parent->frame.rax = p->exit_status;
-        parent->wait_kind = WAIT_NONE;
-        parent->wait_pid = 0;
-        parent->state = PROC_RUNNABLE;
         memset(p, 0, sizeof(*p));
-        x86_wakeup_idle_cpu_locked(parent->affinity);
     }
+    parent->wait_kind = WAIT_NONE;
+    parent->wait_pid = 0;
+    parent->state = PROC_RUNNABLE;
+    x86_wakeup_idle_cpu_locked(parent->affinity);
 }
 
 static void namespace_close_locked(struct process *root)
@@ -993,7 +998,7 @@ static void reap_namespaces_locked(void)
     }
 }
 
-void x86_terminate_current(struct exception_frame *frame, unsigned status, bool faulted)
+void x86_terminate_current(struct exception_frame *frame, unsigned status, unsigned signal)
 {
     struct cpu_local *cpu = x86_this_cpu();
     struct process *p = cpu->active;
@@ -1086,7 +1091,8 @@ void x86_terminate_current(struct exception_frame *frame, unsigned status, bool 
     struct x86_lock_guard sg = x86_lock(&x86_sched_lock);
     pi_cleanup_locked(p);
     p->exit_status = status;
-    p->faulted = faulted;
+    p->faulted = signal == UOS_SIGSEGV;
+    p->stop_signal = signal;
     p->state = PROC_ZOMBIE;
     if (p->namespace_root) {
         namespace_close_locked(p);
@@ -1457,6 +1463,47 @@ int64_t x86_block_wait_locked(
     x86_unlock(sg);
     if (!x86_switch_to_next_in_trap(frame)) { x86_enter_idle(cpu->sched_rsp); }
     *switched = true;
+    return 0;
+}
+
+int64_t x86_waitpid(struct process *parent, struct exception_frame *frame, bool *switched)
+{
+    uint64_t pid = frame->rdi, status_address = frame->rsi, options = frame->rdx;
+    bool any_child = pid == UINT64_MAX;
+    if ((!any_child && (int64_t)pid <= 0) || options > UOS_WNOHANG) { return UOS_ERROR; }
+    if (status_address && !x86_check_user_range(parent->mm, status_address, sizeof(int32_t), true)) {
+        return UOS_EFAULT;
+    }
+
+    struct x86_lock_guard guard = x86_lock(&x86_sched_lock);
+    uint64_t matching_pid = 0;
+    for (unsigned i = 0; i < PROCESS_SLOTS; ++i) {
+        struct process *child = &x86_processes[i];
+        if (child->state == PROC_FREE || child->parent_pid != parent->pid || child->is_thread || child->pipe_stage ||
+            (!any_child && child->parent_view_pid != pid)) {
+            continue;
+        }
+        matching_pid = child->pid;
+        if (child->state != PROC_ZOMBIE || child->namespace_closing) { continue; }
+        int32_t status = child->stop_signal ? (int32_t)child->stop_signal : (int32_t)((child->exit_status & 255u) << 8);
+        uint64_t visible_pid = child->parent_view_pid;
+        /* Only this running parent can reap its zombie. Copyout may send a TLB shootdown. */
+        x86_unlock(guard);
+        if (status_address && !x86_copy_to_user(parent->mm, status_address, &status, sizeof(status))) {
+            return UOS_EFAULT;
+        }
+        guard = x86_lock(&x86_sched_lock);
+        memset(child, 0, sizeof(*child));
+        x86_unlock(guard);
+        return (int64_t)visible_pid;
+    }
+    if (!matching_pid || options == UOS_WNOHANG) {
+        x86_unlock(guard);
+        return matching_pid ? 0 : UOS_ECHILD;
+    }
+    parent->wait_pid = any_child ? 0 : matching_pid;
+    frame->rip -= 2;
+    x86_park_current_locked(parent, frame, WAIT_POSIX_CHILD, guard, switched);
     return 0;
 }
 

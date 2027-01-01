@@ -269,8 +269,12 @@ what is still open.
   four-level page tables and checks user and write permissions at every level.
   Existing core-dump register ordering is preserved. The x86 QEMU suite,
   cross-architecture contract, architecture interface check, 20 four-CPU
-  boots and 61,206 syscall fuzz inputs passed. Moving the remaining bespoke
-  process and scheduler policy to the shared core remains open.
+  boots and 61,206 syscall fuzz inputs passed. x86-64 `waitpid` now keeps
+  a child collectable when status copyout fails, handles nonblocking and
+  namespace-local waits, and distinguishes signal termination from an
+  ordinary exit. The four-CPU QEMU suite covers cancellation while blocked
+  in `waitpid`. Moving process and scheduler policy to the shared core
+  remains open.
 
 - **573 (2026-12-31), partial.** Compressed v7 volumes now have per-file
   compression policy inherited from directories. `datacompress` reports

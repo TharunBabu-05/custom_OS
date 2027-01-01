@@ -72,7 +72,8 @@ enum wait_kind {
     WAIT_PIPE_READ,
     WAIT_PIPE_WRITE,
     WAIT_EVENT,
-    WAIT_RECORD
+    WAIT_RECORD,
+    WAIT_POSIX_CHILD
 };
 
 struct vm_region {
@@ -125,7 +126,7 @@ struct process {
     size_t pipe_wait_bytes;
     uint32_t affinity, cpuset, visited_mask, last_cpu, slice_left;
     unsigned quantum_ticks;
-    unsigned exit_status;
+    unsigned exit_status, stop_signal;
     bool is_thread, cancel_pending, faulted, record_interrupted;
     /* Sandbox permissions and syscall filter; zero allows everything. */
     struct syscall_policy policy;
@@ -210,7 +211,7 @@ bool x86_switch_to_next_in_trap(struct exception_frame *frame);
 void x86_park_current_locked(
     struct process *p, struct exception_frame *frame, enum wait_kind wait, struct x86_lock_guard guard, bool *switched);
 void x86_stop_all_timers(void);
-void x86_terminate_current(struct exception_frame *frame, unsigned status, bool faulted);
+void x86_terminate_current(struct exception_frame *frame, unsigned status, unsigned signal);
 int64_t x86_start_child(struct process *active, const struct exception_frame *frame, bool fork, bool new_namespace);
 int64_t x86_create_thread(struct process *active, const struct exception_frame *frame);
 int64_t x86_replace_process(struct process *active, struct exception_frame *frame);
@@ -218,6 +219,7 @@ int64_t x86_replace_process(struct process *active, struct exception_frame *fram
 int64_t x86_policy_call(struct process *p, const struct exception_frame *frame);
 int64_t x86_block_wait_locked(
     struct process *active, struct exception_frame *frame, uint64_t target_pid, bool thread, bool *switched);
+int64_t x86_waitpid(struct process *parent, struct exception_frame *frame, bool *switched);
 void x86_yield_to_scheduler(struct process *active, struct exception_frame *frame, bool *switched);
 struct byte_pipe *x86_stage_pipe(const struct process *p, bool reading);
 void x86_wake_pipe_waiters_locked(uint64_t now);

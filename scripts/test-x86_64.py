@@ -304,7 +304,8 @@ def boot_with_network(image, disk, network, check, firmware, intel=False, usb_ke
                     print("PASS: x86_64 hardware-entropy PIE and library placement varied across launches.")
                 else:
                     print("x86_64 RDRAND unavailable in this QEMU CPU profile; fixed layout exercised.")
-            print(guest.check("run /boot/FORKCHK.ELF", "PASS: x86_64 PID namespace IDs, nested visibility and teardown.", 45))
+            print(guest.check("run /boot/FORKCHK.ELF", "PASS: x86_64 waitpid reports child status", 45))
+            print(guest.wait("PASS: x86_64 PID namespace IDs, nested visibility and teardown.", 45))
             print(guest.wait("PASS: x86_64 fork resumed a child", 45))
             print(guest.wait("PASS: x86_64 exec replaced a child image", 45))
             guest.wait("child exit=0", 45)
