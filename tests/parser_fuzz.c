@@ -34,9 +34,21 @@
 #include "../user/runtime/encode.h"
 #elif FUZZ_KIND == 16
 #include "../user/runtime/filesplit.h"
+#elif FUZZ_KIND == 17
+#include "../user/runtime/filetype.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 17
+static bool fuzz_strings_count(void *context, const char *data, size_t bytes)
+{
+    size_t *written = context;
+    (void)data;
+    *written += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 16
 struct fuzz_split {
@@ -701,6 +713,17 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             fs_csplit_free(&patterns);
         }
     }
+#elif FUZZ_KIND == 17
+    /* file magic and strings (task 664). */
+    char kind[160];
+    ft_identify(data, size < FT_PROBE_BYTES ? size : FT_PROBE_BYTES, kind, sizeof(kind));
+    assert(strlen(kind) < sizeof(kind));
+    struct ft_strings s;
+    ft_strings_init(&s, size ? 1 + data[0] % 8 : 4, "dox"[size % 3]);
+    size_t written = 0;
+    assert(
+        ft_strings_feed(&s, data, size, fuzz_strings_count, &written) &&
+        ft_strings_end(&s, fuzz_strings_count, &written));
 #endif
     return 0;
 }

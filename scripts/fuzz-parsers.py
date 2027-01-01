@@ -31,6 +31,7 @@ TARGETS = {
     "printf": ["user/runtime/shutil.c"],
     "encode": ["user/runtime/encode.c"],
     "split": ["-iquote", "user/runtime/posix", "user/runtime/filesplit.c", "user/runtime/regex.c"],
+    "filetype": ["user/runtime/filetype.c"],
 }
 
 
@@ -177,6 +178,10 @@ def seeds(name):
     elif name == "split":
         yield "lines", b"3\0{2}"
         yield "patterns", b"/alpha/+1\0%beta%\0/gamma/"
+    elif name == "filetype":
+        yield "elf", b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x02\x00\xb7\x00" + bytes(44) + b"hello strings\0"
+        yield "png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\x80\0\0\x01\xe0"
+        yield "text", "#!/bin/sh\nh\u00e9llo\r\n".encode()
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)
