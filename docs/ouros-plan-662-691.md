@@ -92,8 +92,22 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 10 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 11 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **672 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/markdown.c` renders a CommonMark subset to HTML or
+  terminal text. Blocks: ATX and setext headings, paragraphs, thematic
+  breaks, fenced code with an info string, indented code, block quotes
+  with lazy continuation, and bullet and ordered lists (start numbers,
+  tight or loose, nested by indentation). Inlines: code spans, `*`/`_`
+  emphasis with CommonMark's flanking rules (nested openers skipped to
+  at most 32 levels), links with titles, autolinks, backslash escapes,
+  hard breaks and HTML escaping. `umd` prints text, or HTML with `-H`.
+  45 examples from the CommonMark 0.30 specification pass, also under
+  ASan and UBSan. Fuzz target `markdown` ran 20,000 sanitized documents,
+  and QEMU renders a document both ways. Open: raw HTML, reference
+  links, entities, tables and URL percent-encoding.
 
 - **671 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `user/runtime/life.c` runs Life-like automata with any `B/S` rule on

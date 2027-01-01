@@ -42,9 +42,21 @@
 #include "../user/runtime/dc_engine.h"
 #elif FUZZ_KIND == 20
 #include "../user/runtime/life.h"
+#elif FUZZ_KIND == 21
+#include "../user/runtime/markdown.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 21
+static bool fuzz_markdown_count(void *context, const char *data, size_t bytes)
+{
+    size_t *written = context;
+    (void)data;
+    *written += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 19
 static bool fuzz_dc_count(void *context, const char *data, size_t bytes)
@@ -779,6 +791,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         for (int g = 0; g < 4; ++g) { life_step(&board); }
         assert(life_population(&board) <= 40 * 40);
     }
+#elif FUZZ_KIND == 21
+    /* Markdown documents (task 672), rendered both ways. */
+    size_t written = 0;
+    assert(md_render((const char *)data, size, MD_HTML, fuzz_markdown_count, &written) || size > 65536);
+    assert(md_render((const char *)data, size, MD_TEXT, fuzz_markdown_count, &written) || size > 65536);
 #endif
     return 0;
 }

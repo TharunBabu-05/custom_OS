@@ -35,6 +35,7 @@ TARGETS = {
     "iconv": ["user/runtime/charconv.c"],
     "dc": ["-iquote", "user/runtime", "user/runtime/dc_engine.c", "lib/bigint.c"],
     "life": ["user/runtime/life.c"],
+    "markdown": ["user/runtime/markdown.c"],
 }
 
 
@@ -197,6 +198,9 @@ def seeds(name):
     elif name == "life":
         yield "glider", b"#N Glider\nx = 3, y = 3, rule = B3/S23\nbo$2bo$3o!"
         yield "highlife", b"x = 3, y = 3, rule = B36/S23\n3o$o$bo!"
+    elif name == "markdown":
+        yield "document", b"# Title\n\nSome *text* and **more** `code` [a](/b \"t\") <http://x.y>\n\n> quote\n> - a\n\n1. one\n2. two\n   - nested\n\n```c\nint x;\n```\n---\n"
+        yield "emphasis", b"***a** b* _c_d_ **e*f*g** \\*h*\n"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

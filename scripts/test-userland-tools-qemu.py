@@ -302,10 +302,21 @@ def check_life(guest):
     print("PASS: ulife glider travel, blinker phase and rule errors.", flush=True)
 
 
+def check_markdown(guest):
+    """Task 672: umd renders Markdown as HTML and as terminal text."""
+    write(guest, "/tmp/d.md", ["'# Title'", "''", "'Some *text* and `code`.'", "''", "'- one'", "'- two'"])
+    run(guest, "umd -H /tmp/d.md", [r"^<h1>Title</h1>$", r"^<p>Some <em>text</em> and <code>code</code>\.</p>$",
+                                    r"^<ul>$", r"^<li>one</li>$", r"^<li>two</li>$", r"^</ul>$"])
+    run(guest, "umd /tmp/d.md", [r"^Title$", r"^=====$", r"^Some text and code\.$", r"^\* one$"])
+    guest.send("rm /tmp/d.md")
+    print("PASS: umd HTML and terminal rendering.", flush=True)
+
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
-            "shuf": check_shuf, "look": check_look, "dc": check_dc, "life": check_life}
+            "shuf": check_shuf, "look": check_look, "dc": check_dc, "life": check_life,
+            "markdown": check_markdown}
 
 
 def main():
