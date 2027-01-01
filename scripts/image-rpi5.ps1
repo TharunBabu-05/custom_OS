@@ -230,7 +230,8 @@ $fatDate=(($stamp.Year-1980) -shl 9) -bor ($stamp.Month -shl 5) -bor $stamp.Day
 $fatTime=($stamp.Hour -shl 11) -bor ($stamp.Minute -shl 5) -bor ($stamp.Second -shr 1)
 # Volume label, two directories, files and the explicit end marker.
 $rootClusters=[int][Math]::Ceiling(($entries.Count+4)/16.0)
-if ($rootClusters -lt 1 -or $rootClusters -gt 32) { throw 'Root directory capacity exceeded' }
+# 128 one-sector clusters hold 2,044 entries; the kernel follows a root chain of up to 32,768.
+if ($rootClusters -lt 1 -or $rootClusters -gt 128) { throw 'Root directory capacity exceeded' }
 
 # The boot partition has the same geometry on all data formats.
 $sector=512; $start=2048; $dataStart=260096; $total=$dataStart-$start
