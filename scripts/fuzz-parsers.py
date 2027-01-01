@@ -32,6 +32,7 @@ TARGETS = {
     "encode": ["user/runtime/encode.c"],
     "split": ["-iquote", "user/runtime/posix", "user/runtime/filesplit.c", "user/runtime/regex.c"],
     "filetype": ["user/runtime/filetype.c"],
+    "iconv": ["user/runtime/charconv.c"],
 }
 
 
@@ -182,6 +183,10 @@ def seeds(name):
         yield "elf", b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x02\x00\xb7\x00" + bytes(44) + b"hello strings\0"
         yield "png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\x80\0\0\x01\xe0"
         yield "text", "#!/bin/sh\nh\u00e9llo\r\n".encode()
+    elif name == "iconv":
+        yield "utf8", "h\u00e9\u20ac\U0001F600 text".encode()
+        yield "utf16", "h\u00e9\U0001F600".encode("utf-16-le")
+        yield "invalid", b"a\xff\xe2\x82"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

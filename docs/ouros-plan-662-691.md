@@ -92,8 +92,21 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 3 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 4 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **665 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/charconv.c` converts between UTF-8, UTF-16LE/BE,
+  UTF-32LE/BE, ISO-8859-1 and ASCII, and carries a character split
+  across reads. Decoding is strict: it refuses overlong UTF-8,
+  surrogates in UTF-8 or UTF-32, unpaired UTF-16 surrogates and code
+  points past U+10FFFF. `iconv -f -t` reports the byte offset of invalid
+  input or of a character the target lacks; `-c` drops both. 18 cases,
+  each fed whole and in 1- to 3-byte pieces (71 runs), match Python's
+  codecs. Fuzz target `iconv` converts each input between all 49 pairs.
+  QEMU round-trips `café` through UTF-16LE and checks its bytes with
+  `od`. Open: BOM-detecting `UTF-16` and `UTF-32`, `//TRANSLIT`, and the
+  legacy code pages.
 
 - **664 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `user/runtime/filetype.c` names 29 kinds of file by their magic bytes:

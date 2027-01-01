@@ -36,9 +36,21 @@
 #include "../user/runtime/filesplit.h"
 #elif FUZZ_KIND == 17
 #include "../user/runtime/filetype.h"
+#elif FUZZ_KIND == 18
+#include "../user/runtime/charconv.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 18
+static bool fuzz_iconv_count(void *context, const void *data, size_t bytes)
+{
+    size_t *written = context;
+    (void)data;
+    *written += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 17
 static bool fuzz_strings_count(void *context, const char *data, size_t bytes)
@@ -724,6 +736,19 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     assert(
         ft_strings_feed(&s, data, size, fuzz_strings_count, &written) &&
         ft_strings_end(&s, fuzz_strings_count, &written));
+#elif FUZZ_KIND == 18
+    /* iconv (task 665): every pair of encodings, the input split at a byte chosen from it. */
+    for (int from = CC_UTF8; from < CC_NONE; ++from) {
+        for (int to = CC_UTF8; to < CC_NONE; ++to) {
+            struct cc_state s;
+            cc_init(&s, (enum cc_encoding)from, (enum cc_encoding)to, size && data[0] & 1);
+            size_t cut = size ? data[size - 1] % (size + 1) : 0, written = 0;
+            int status = cc_convert(&s, data, cut, fuzz_iconv_count, &written);
+            if (!status) { status = cc_convert(&s, data + cut, size - cut, fuzz_iconv_count, &written); }
+            if (!status) { status = cc_finish(&s); }
+            assert(status <= CC_UNENCODABLE && s.offset <= size && written <= 4 * size);
+        }
+    }
 #endif
     return 0;
 }

@@ -207,9 +207,24 @@ def check_filetype(guest):
     print("PASS: file on ELF and text, strings with -n and -t on program images.", flush=True)
 
 
+def check_iconv(guest):
+    """Task 665: UTF-8 to UTF-16LE and back, and the error paths."""
+    run(guest, r"printf 'caf\\303\\251\\n' > /tmp/i1")
+    run(guest, "iconv -f UTF-8 -t UTF-16LE /tmp/i1 > /tmp/i2")
+    run(guest, "od -t x1 /tmp/i2", [r"^0000000 63 00 61 00 66 00 e9 00 0a 00$"])
+    run(guest, "iconv -f UTF-16LE -t UTF-8 /tmp/i2 > /tmp/i3")
+    run(guest, "cmp /tmp/i1 /tmp/i3")
+    run(guest, "iconv -f UTF-8 -t ASCII /tmp/i1", [r"iconv: cannot convert at byte 3$"], status=1)
+    run(guest, "iconv -c -f UTF-8 -t ASCII /tmp/i1", [r"^caf$"])
+    run(guest, "iconv -f UTF-8 -t KLINGON /tmp/i1", [r"^iconv: unknown encoding KLINGON$"], status=2)
+    for i in range(1, 4):
+        guest.send(f"rm /tmp/i{i}")
+    print("PASS: iconv UTF-8 and UTF-16LE round trip, unencodable input and -c.", flush=True)
+
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
-            "filetype": check_filetype}
+            "filetype": check_filetype, "iconv": check_iconv}
 
 
 def main():
