@@ -1,0 +1,95 @@
+# OurOS plan · tasks 662–691
+
+Thirty more user-space tasks, separate from [plan 622–661](ouros-plan-622-661.md)
+(whose unfinished tasks stay open there), from the kernel work of
+[plan 562–621](ouros-plan-562-621.md) and from the tasks reserved for an
+outside contributor (599, 600, 603, 604). Each task is a library in `lib/` or
+`user/runtime/` with a program in `user/applications/`, marked **New** or
+**Upgrade**.
+
+## Rules for every task
+
+The rules of plan 622–661 apply:
+
+- a host test that fails before the task and passes after it, and a section
+  in `scripts/test-userland-tools-qemu.py` (CI group `userland-tools`);
+- the library first, so host tests can drive it;
+- portable code (no `strlen` and friends in RV64 freestanding code);
+- a fuzz target for every parser;
+- reference data from a standard or from an independent host
+  implementation;
+- no ABI change;
+- updated program counts;
+- commits that pass `check-commit-scope.py`.
+
+OurOS constraints found in that plan also apply:
+
+- Program names are at most 8 characters (FAT 8.3).
+- Arguments share 512 bytes, with at most 8 of them.
+- One read call moves at most 512 bytes.
+- A pipeline stage cannot start programs.
+- The shell treats `\` as an escape inside single quotes.
+
+## Batch 33 · File utilities
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 662 | New | `split` and `csplit` | `split` by lines (`-l`) or bytes (`-b`) with `-a` suffix length and a prefix. `csplit` at line numbers and `/RE/` with `{N}` repeats and `-f`/`-n`. The pieces concatenate back to the input. |
+| 663 | New | `cksum` and `sum` | POSIX `cksum` CRC and length, and `sum` in the BSD (`-r`) and System V (`-s`) algorithms, matching GNU coreutils on test files. |
+| 664 | New | `strings` and `file` | `strings` with `-n` and `-t d|o|x`. `file` identifies at least 20 formats by their magic bytes (ELF with class and machine, PNG, JPEG, GIF, gzip, zip, tar, PDF, WAV, OurOS packages, UTF-8, ASCII and more). |
+| 665 | New | `iconv` | Converts between UTF-8, UTF-16LE/BE, UTF-32LE/BE, ISO-8859-1 and ASCII. Invalid input reports its byte offset, or is skipped with `-c`. It round-trips against Python's codecs. |
+| 666 | New | `column` and `tsort` | `column -t` aligns tables (`-s` input separators, `-o` output separator), and fill mode packs a list into columns. `tsort` orders a graph topologically and reports a cycle. |
+
+## Batch 34 · Numbers and algorithms
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 667 | New | `factor` | Factors any 64-bit number with deterministic Miller–Rabin and Pollard's rho. A thousand random numbers match Python's factorisation. |
+| 668 | New | `shuf` | A Fisher–Yates permutation of lines, `-e` arguments or an `-i LO-HI` range, with `-n`. `-s SEED` makes the order reproducible, and the output is a permutation of the input. |
+| 669 | New | `look` | Binary search of a sorted file for lines with a prefix, with `-f` (fold case) and `-d` (dictionary order), matching a linear scan. |
+| 670 | New | Big integers and `dc` | `lib/bigint.c` with add, subtract, multiply, divide, modular power, gcd and base conversion. `dc` is an RPN calculator with registers and `i`/`o` radix. A thousand random operations match Python. |
+| 671 | New | `ulife` | A Life-like cellular automaton with any B/S rule, RLE pattern files, and wrapping or bounded boards. A glider returns shifted after 4 generations, and known oscillators keep their periods. |
+
+## Batch 35 · Documents and images
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 672 | New | Markdown `umd` | A CommonMark subset (ATX and setext headings, paragraphs, emphasis, code spans and blocks, lists, block quotes, links, thematic breaks) rendered to HTML or terminal text. Forty spec examples match. |
+| 673 | New | PNG writing and `uimg` | A PNG encoder (`lib/png_write.c`, zlib stored or deflate blocks, CRCs) and `uimg` to convert between PNG and Netpbm, scale (nearest and bilinear) and crop. Python checks the PNG chunks and pixels with `zlib`. |
+| 674 | New | Netpbm and BMP | Readers and writers for PBM, PGM and PPM (plain and raw) and uncompressed BMP (24 and 32 bit), in `lib/image_pnm.c`. Round trips are exact. |
+| 675 | Upgrade | JSON Pointer and Patch | RFC 6901 pointers, RFC 6902 patches and RFC 7386 merge patches in `lib/json_patch.c`, with `ujq` gaining `patch` and `merge`. The RFC examples pass. |
+| 676 | New | `xxd` | Hex dumps with `-c`, `-g`, `-s` and `-l`, plain `-p` and C include `-i` output, and `-r` to reverse a dump. Dump and reverse round-trip. |
+
+## Batch 36 · Cryptographic tools
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 677 | New | BLAKE2b and `b2sum` | RFC 7693 BLAKE2b with keys and output lengths, and `b2sum` with `-l` and `-c`. The RFC test vector and Python's `hashlib.blake2b` agree. |
+| 678 | New | PBKDF2 and scrypt | PBKDF2-HMAC-SHA-256 and RFC 7914 scrypt, with the RFC 7914 test vectors, and `ukdf` to derive keys. |
+| 679 | New | `uhmac` | HMAC-SHA-256 and HMAC-SHA-512 and RFC 5869 HKDF as a program. The RFC 4231 and RFC 5869 vectors pass. |
+| 680 | New | `ushamir` | Shamir secret sharing over GF(2^8): `split` into N shares with threshold K, and `combine`. Any K shares recover the secret, and K−1 give a different one. |
+| 681 | New | `ucert` | Prints an X.509 certificate's subject, issuer, validity, serial, SANs, key type, basic constraints and SHA-256 fingerprint, matching OpenSSL's output for the same certificates. |
+
+## Batch 37 · Network programs
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 682 | New | `udig` | DNS queries (A, AAAA, MX, TXT, CNAME, NS, SOA and PTR) over UDP, retried over TCP when truncated. The answers match a host DNS peer's records. |
+| 683 | New | `rfcsvc` | The small RFC services echo (862), discard (863), daytime (867) and quote of the day (865) over TCP and UDP, and a whois client (3912). Host peers check each one. |
+| 684 | New | `ukvd` | A Redis-protocol (RESP2) server on the `ukv` database with PING, GET, SET, DEL, EXISTS, KEYS and INCR. A host client's commands persist across a restart. |
+| 685 | New | `uws` | A WebSocket client (RFC 6455): handshake, masked text and binary frames, ping and pong, fragmentation and close. It exchanges messages with a host server. |
+| 686 | New | `untpd` | An SNTP server (RFC 4330) that answers from OurOS's clock with stratum, reference and the four timestamps. A host client gets a consistent offset. |
+
+## Batch 38 · Developer tools and quality
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 687 | New | `utags` | A ctags-format index of C functions, structures, unions, enumerations, typedefs and macros. Its tags for chosen OurOS sources match an expected list. |
+| 688 | New | `uloc` | Counts code, comment and blank lines per language (C, assembly, Python, PowerShell, shell, Markdown) across a directory tree. |
+| 689 | New | `utest` | A unit test library for user programs (checks, fixtures, TAP output) and a runner. Tests of three libraries from this plan run on OurOS under it. |
+| 690 | New | `umaze` | Seeded maze generation (recursive backtracker and Prim's) with a BFS shortest-path solver. Every maze is perfect, with one path between any two cells. |
+| 691 | Upgrade | Fuzz and check the new parsers | Every parser of this plan runs in the CI fuzz job, and a longer scheduled run reaches one million inputs per target without a finding. |
+
+## Progress
+
+Tasks done: 0 of 30.
