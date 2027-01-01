@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import queue
 import runpy
 import shutil
 import ssl
@@ -38,26 +39,27 @@ def pem(pki, name):
     return str(pki.dir / f"{name}.pem")
 
 
-def converse(peer_args, env, context, server_side, timeout=30):
+def converse(peer_args, env, context, server_side, timeout=30, *, read_size=65536):
     """Run the peer and the Python end of one connection; return (ok, peer stderr)."""
     process = subprocess.Popen(peer_args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                env={**os.environ, **env})
     incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
     tls = context.wrap_bio(incoming, outgoing, server_side=server_side,
                            server_hostname=None if server_side else "fixture.test")
-    done = threading.Event()
+    messages = queue.Queue()
 
     def reader():
-        while True:
-            data = os.read(process.stdout.fileno(), 65536)
-            if not data:
-                incoming.write_eof()
-                done.set()
-                return
-            incoming.write(data)
-            done.set()
+        try:
+            while True:
+                data = os.read(process.stdout.fileno(), read_size)
+                if not data:
+                    return
+                messages.put(data)
+        finally:
+            messages.put(None)
 
-    threading.Thread(target=reader, daemon=True).start()
+    receiver = threading.Thread(target=reader, daemon=True)
+    receiver.start()
 
     def flush():
         data = outgoing.read()
@@ -74,32 +76,45 @@ def converse(peer_args, env, context, server_side, timeout=30):
                 return operation()
             except ssl.SSLWantReadError:
                 flush()
-                if process.poll() is not None and not incoming.pending:
-                    if incoming.eof:
-                        raise
-                if not done.wait(timeout):
-                    raise TimeoutError("peer stalled")
-                done.clear()
+                if incoming.eof:
+                    raise EOFError("peer closed before the TLS operation completed")
+                try:
+                    data = messages.get(timeout=timeout)
+                except queue.Empty as exc:
+                    raise TimeoutError("peer stalled") from exc
+                if data is None:
+                    incoming.write_eof()
+                else:
+                    incoming.write(data)
+
+    def read_request():
+        data = bytearray()
+        while len(data) < len(REQUEST):
+            part = step(lambda: tls.read(len(REQUEST) - len(data)))
+            if not part:
+                raise EOFError("peer closed before the complete application message")
+            data.extend(part)
+        return bytes(data)
 
     ok = True
+    detail = ""
+    timed_out = False
     try:
         step(tls.do_handshake)
         flush()
         if server_side:
-            received = b""
-            while len(received) < len(REQUEST):
-                received += step(lambda: tls.read(len(REQUEST) - len(received)))
+            received = read_request()
+            ok = received == REQUEST
             step(lambda: tls.write(received))
         else:
             step(lambda: tls.write(REQUEST))
             flush()
-            received = b""
-            while len(received) < len(REQUEST):
-                received += step(lambda: tls.read(len(REQUEST) - len(received)))
-            ok = received == REQUEST
+            ok = read_request() == REQUEST
         flush()
-    except (ssl.SSLError, TimeoutError, OSError):
+    except (ssl.SSLError, TimeoutError, OSError, EOFError) as exc:
         ok = False
+        timed_out = isinstance(exc, TimeoutError)
+        detail = f"Python TLS peer: {type(exc).__name__}: {exc}\n"
     flush()
     try:
         process.stdin.close()
@@ -109,9 +124,14 @@ def converse(peer_args, env, context, server_side, timeout=30):
         code = process.wait(timeout)
     except subprocess.TimeoutExpired:
         process.kill()
+        process.wait()
         code = -1
+        timed_out = True
+    receiver.join(timeout)
     stderr = process.stderr.read().decode(errors="replace")
-    return ok and code == 0, stderr
+    if timed_out:
+        raise RuntimeError(f"TLS fixture stalled. {detail}Peer exit code={code}\n{stderr}")
+    return ok and code == 0, f"{detail}Peer exit code={code}\n{stderr}"
 
 
 def main():
@@ -179,14 +199,16 @@ def main():
              python_server(True), True, False),
             ("our client with an identity and no request", client_args, identity, python_server(False), True, True),
         ]
-        for title, peer_args, env, context, server_side, wanted in cases:
-            ok, stderr = converse(peer_args, env, context, server_side)
-            authenticated = f"TLS client certificate={expected}" in stderr
-            if ok != wanted or (wanted and peer_args is server_args and env and not authenticated):
-                print(f"FAIL: {title}: ok={ok}\n{stderr.strip()}")
-                failures += 1
-            else:
-                print(f"PASS: {title}")
+        for read_size in (65536, 17):
+            for title, peer_args, env, context, server_side, wanted in cases:
+                ok, stderr = converse(peer_args, env, context, server_side, read_size=read_size)
+                authenticated = f"TLS client certificate={expected}" in stderr
+                description = f"{title} (pipe reads up to {read_size} bytes)"
+                if ok != wanted or (wanted and peer_args is server_args and env and not authenticated):
+                    print(f"FAIL: {description}: ok={ok}\n{stderr.strip()}")
+                    failures += 1
+                else:
+                    print(f"PASS: {description}")
     if failures:
         raise SystemExit(f"{failures} client certificate cases failed")
     print("PASS: TLS 1.3 client certificates in both directions against OpenSSL.")
