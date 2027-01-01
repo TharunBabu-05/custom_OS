@@ -232,9 +232,12 @@ def prior_upgrade(target, candidate, kernel, output, compiler):
             guest.expect("exit", "App resources restored")
             guest.expect("appshell", "OurOS EL0 shell")
 
-        # The immutable previous AArch64 kernel has a short USB flush
-        # deadline. Use durable write-through host I/O throughout migration.
-        transport = {"drive_cache": "writethrough", "serial_socket": True} if target == "aarch64" else {}
+        # The immutable previous AArch64 kernel has a short USB flush deadline.
+        # Keep write-through I/O and use instruction-count time for the
+        # migration correctness check so host scheduling cannot consume that
+        # guest deadline while QEMU is descheduled.
+        transport = ({"drive_cache": "writethrough", "serial_socket": True, "icount_shift": 0}
+                     if target == "aarch64" else {})
         with CROSS["start"](target, disk, output / "prior-boot.log", old_kernel, **transport) as guest:
             CROSS["shell"](guest, target, True)
             guest.expect(f"write /data/{file_name} {content} && echo prior-saved", r"^prior-saved$")
