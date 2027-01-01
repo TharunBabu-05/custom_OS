@@ -115,7 +115,33 @@ def check_shell_utilities(guest):
     print("PASS: printf conversions, seq widths and separators, yes, tee -a and xargs batching and -I.", flush=True)
 
 
-SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities}
+def check_columns(guest):
+    """Task 625: paste, join, comm, fold, nl, expand, rev and tac."""
+    write(guest, "/tmp/c1", ["'1 apple'", "'2 banana'", "'3 cherry'"])
+    write(guest, "/tmp/c2", ["'1 red'", "'3 dark'", "'4 green'"])
+    write(guest, "/tmp/c3", ["a", "b", "d"])
+    write(guest, "/tmp/c4", ["b", "c", "d"])
+    run(guest, "echo abcdefghij > /tmp/c5")
+    run(guest, r"printf 'a\\tb\\n' > /tmp/c6")
+    run(guest, "paste /tmp/c1 /tmp/c2", [r"^1 apple\t1 red$", r"^2 banana\t3 dark$", r"^3 cherry\t4 green$"])
+    run(guest, "paste -s -d , /tmp/c2", [r"^1 red,3 dark,4 green$"])
+    run(guest, "join /tmp/c1 /tmp/c2", [r"^1 apple red$", r"^3 cherry dark$"])
+    run(guest, "join -a 1 /tmp/c1 /tmp/c2", [r"^1 apple red$", r"^2 banana$", r"^3 cherry dark$"])
+    run(guest, "comm -12 /tmp/c3 /tmp/c4", [r"^b$", r"^d$"])
+    run(guest, "comm -3 /tmp/c3 /tmp/c4", [r"^a$", r"^\tc$"])
+    run(guest, "fold -w 5 /tmp/c5", [r"^abcde$", r"^fghij$"])
+    run(guest, "nl /tmp/c3", [r"^     1\ta$", r"^     2\tb$", r"^     3\td$"])
+    run(guest, "expand -t 4 /tmp/c6", [r"^a   b$"])
+    run(guest, "rev /tmp/c5", [r"^jihgfedcba$"])
+    run(guest, "tac /tmp/c3", [r"^d$", r"^b$", r"^a$"])
+    run(guest, "cat /tmp/c3 | tac", [r"^d$", r"^b$", r"^a$"])
+    run(guest, "join /tmp/c1", [r"^Usage: join"], status=2)
+    for i in range(1, 7):
+        guest.send(f"rm /tmp/c{i}")
+    print("PASS: paste, join -a, comm, fold, nl, expand -t, rev and tac on files and pipes.", flush=True)
+
+
+SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns}
 
 
 def main():

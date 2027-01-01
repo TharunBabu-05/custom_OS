@@ -123,8 +123,24 @@ and 657–661 come after the tools they cover.
 
 ## Progress
 
-Tasks done: 3 of 40. Each entry says what changed, how it was tested, and
+Tasks done: 4 of 40. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **625 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/textcols.c` has the engines. `paste` takes `-s` and
+  `-d` lists with `\n \t \\ \0`. `join` takes `-1 -2 -t -a`, pairs
+  equal keys many to many (up to 32 lines of the second file per key)
+  and splits fields on blanks or a character. `comm` takes `-123`.
+  `fold` takes `-w -s`, with tab columns. `nl` takes `-b a|t|n`,
+  `-n ln|rn|rz`, `-w -s -v -i`, and indents unnumbered lines. `expand`
+  takes `-t N` or a list, and a tab past the list is a space. `rev`
+  keeps UTF-8 characters whole. `tac` holds up to 4 MiB in an anonymous
+  mapping. 34 host cases pass against GNU coreutils output, also under
+  ASan and UBSan, and the QEMU section checks 14 command lines. `tac`
+  found two kernel rules a program must follow: one read call moves at
+  most 512 bytes, and the kernel copies only into pages already mapped
+  writable, so `tac` touches each page before reading into it. Open:
+  `join -o` and `-e`, `nl -p` and regex styles, and `unexpand`.
 
 - **624 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `user/runtime/shutil.c` holds the engines. `printf` reuses its format

@@ -28,7 +28,11 @@ int app_main(void)
                 goto usage;
             }
             s.stops[s.count++] = value;
-            if (*p == ',' || *p == ' ') { ++p; } else if (*p) { goto usage; }
+            if (*p == ',' || *p == ' ') {
+                ++p;
+            } else if (*p) {
+                goto usage;
+            }
         }
         if (!s.count) { goto usage; }
         ++at;
