@@ -26,6 +26,7 @@
 #include "libc.h"
 
 enum { CALLS = 6, ARGS = 6, CORPUS = 160, SCRATCH = 4096, TEXT = 512, TIMEOUT_MS = 400 };
+enum input_result { INPUT_EXITED, INPUT_TIMED_OUT, INPUT_UNREAPED };
 enum { K_CONST, K_BUF, K_BAD, K_RESULT, K_PATH, K_LENGTH, KINDS };
 static const char kind_letters[] = "cbxrpl";
 struct arg {
@@ -249,37 +250,71 @@ static void child(const struct input *in, bool report)
     for (;;) {}
 }
 
-/* Run one input in a child; true if it exited by itself in time. */
-static bool execute(const struct input *in, bool report, unsigned *faults)
+/* On runtimes without WAITPID, only call WAIT after observing a finished
+ * child. A blocking wait on a running child would bypass the deadline. */
+static int64_t try_reap(uint64_t pid, int *status, bool *poll_only)
 {
-    int64_t pid = uos_fork();
-    if (pid == 0) { child(in, report); }
-    if (pid < 0) { return false; }
+    if (!*poll_only) {
+        int64_t done = uos_call4(UOS_SYS_WAITPID, pid, (uintptr_t)status, UOS_WNOHANG, 0);
+        if (done != UOS_ERROR) { return done; }
+        *poll_only = true;
+    }
+    struct uos_child_info info;
+    int64_t result = uos_child_poll(pid, &info);
+    if (result || !info.finished) { return result; }
+    result = uos_wait(pid);
+    if (result < 0) { return result; }
+    *status = (int)result;
+    return (int64_t)pid;
+}
+
+static enum input_result wait_for_input(uint64_t pid, unsigned *faults)
+{
     int64_t deadline = uos_time_ms() + TIMEOUT_MS;
     int status = 0;
-    bool stopped = false;
+    bool stopped = false, poll_only = false;
     for (;;) {
-        int64_t done = uos_call4(UOS_SYS_WAITPID, (uint64_t)pid, (uintptr_t)&status, UOS_WNOHANG, 0);
-        if (done == pid) { break; }
-        if (done < 0 && !stopped) { /* no WNOHANG here (x86-64 runtime): wait without a timeout */
-            int64_t code = uos_wait((uint64_t)pid);
-            if (code < 0 && code != UOS_ECHILD) { return false; }
-            status = code > 0 ? (int)code : 0;
-            break;
-        }
-        if (done < 0) { return false; }
+        int64_t done = try_reap(pid, &status, &poll_only);
+        if (done == (int64_t)pid) { break; }
+        if (done < 0) { return INPUT_UNREAPED; }
         if (uos_time_ms() >= deadline && !stopped) {
-            (void)uos_signal_send((uint64_t)pid, UOS_SIGTERM);
-            (void)uos_child_cancel((uint64_t)pid);
+            (void)uos_signal_send(pid, UOS_SIGTERM);
+            (void)uos_child_cancel(pid);
             stopped = true;
             deadline = uos_time_ms() + 2000;
         } else if (stopped && uos_time_ms() >= deadline) {
-            return false;
+            return INPUT_UNREAPED;
         }
         (void)uos_yield();
     }
     if (status) { ++*faults; }
-    return !stopped;
+    return stopped ? INPUT_TIMED_OUT : INPUT_EXITED;
+}
+
+static enum input_result execute(const struct input *in, bool report, unsigned *faults)
+{
+    int64_t pid = uos_fork();
+    if (pid == 0) { child(in, report); }
+    if (pid < 0) { return INPUT_UNREAPED; }
+    return wait_for_input((uint64_t)pid, faults);
+}
+
+static int verify_wait_budget(void)
+{
+    int64_t pid = uos_fork();
+    if (pid == 0) {
+        int64_t until = uos_time_ms() + 4000;
+        while (uos_time_ms() < until) { (void)uos_yield(); }
+        return 0;
+    }
+    unsigned faults = 0;
+    struct uos_child_info info;
+    if (pid < 0 || wait_for_input((uint64_t)pid, &faults) != INPUT_TIMED_OUT || faults != 1 ||
+        uos_child_poll((uint64_t)pid, &info) != UOS_ECHILD) {
+        return 1;
+    }
+    uos_puts("PASS: SYSFUZZ wait budget cancelled and reaped a yielding child.\n");
+    return 0;
 }
 
 /* Blocks reached, from /proc/kcov; -1 without a coverage kernel. */
@@ -331,7 +366,12 @@ static int campaign(unsigned seconds, uint64_t seed)
         while (format_input(&in, text, sizeof(text)) >= sizeof(text) - 1 && in.count > 1) { --in.count; }
         printf("SYSFUZZ exec %s\n", text);
         int64_t before = guided ? kernel_blocks() : 0;
-        if (!execute(&in, false, &faults)) { ++timeouts; }
+        enum input_result result = execute(&in, false, &faults);
+        if (result == INPUT_UNREAPED) {
+            uos_puts("FAIL: SYSFUZZ could not start or reap the child.\n");
+            return 1;
+        }
+        if (result == INPUT_TIMED_OUT) { ++timeouts; }
         ++execs;
         int64_t after = guided ? kernel_blocks() : 0;
         if (guided && after > before) {
@@ -376,10 +416,11 @@ static int replay_console(void)
                 uos_puts("SYSFUZZ no calls to run\n");
                 continue;
             }
-            bool finished = execute(&in, true, &faults);
+            enum input_result result = execute(&in, true, &faults);
+            if (result == INPUT_UNREAPED) { return 1; }
             printf(
                 "SYSFUZZ replayed %u calls; the kernel survived (%s)\n", in.count,
-                finished ? "child exited" : "child stopped");
+                result == INPUT_EXITED ? "child exited" : "child stopped");
             ++runs;
             in.count = 0;
             continue;
@@ -400,6 +441,7 @@ int app_main(void)
 {
     char mode[16], value[TEXT], seed[24] = "0";
     unsigned argc = uos_argc();
+    if (argc == 2 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "check-wait")) { return verify_wait_budget(); }
     build_allowed();
     if (argc >= 3 && uos_arg(1, mode, sizeof(mode)) > 0 && uos_arg(2, value, sizeof(value)) > 0) {
         if (!strcmp(mode, "run") && (argc == 3 || (argc == 4 && uos_arg(3, seed, sizeof(seed)) > 0))) {
@@ -411,10 +453,11 @@ int app_main(void)
         if (!strcmp(mode, "replay") && argc == 3 && parse_input(value, &in)) {
             prepare_tree();
             unsigned faults = 0;
-            bool finished = execute(&in, true, &faults);
+            enum input_result result = execute(&in, true, &faults);
+            if (result == INPUT_UNREAPED) { return 1; }
             printf(
                 "PASS: SYSFUZZ replayed %u calls; the kernel survived (%s)\n", in.count,
-                finished ? (faults ? "child faulted" : "child exited") : "child stopped");
+                result == INPUT_EXITED ? (faults ? "child faulted" : "child exited") : "child stopped");
             return 0;
         }
     }

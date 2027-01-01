@@ -3,7 +3,7 @@
 # user/applications/sysfuzz.c. Add the input a failed campaign saved in
 # build/syscall-fuzz/crash-ARCH.txt here once the bug is fixed.
 
-# No campaign has crashed a kernel yet. These ten are corpus entries that
+# These ten are corpus entries that
 # reached new AArch64 blocks in a guided run (seed 11), kept so every
 # architecture replays them.
 22:bc43,p9,be59,bbe3,l1,c8000000000000000/46:l3,cfffffffffffffffe,c0,l1,r0,c1/68:p3,c1f,x5,p8,c2e4a9925b580809c,r0
@@ -16,3 +16,7 @@
 43:cfffffffffffffffe,c7,c40,l0,p2,b58a/50:cffffffff,p5,p8,p2,x0,l2/95:pa,l6,x5,x4,l7,c7/38:x3,p2,l9,x3,bc1a,c8000000000000000/16:c1,c1f,c8000000000000000,l2,p1,c0/112:l9,b10d,p5,c8,c1,c10000
 42:c1000,p8,bacf,baa2,c1dda5177f5577,l0/6:c2,p9,c3,c2eda3243a582b2c3,r0,c40/97:c1,c3,c8,b4ee,l5,c1/57:x0,c0,r2,b4db,p9,b984/103:p7,p0,pb,beed,cd3b5e286a417c5,x4/4:x5,x2,c1f,bbfc,cffffffffffffffff,p3
 129:x4,c29b242db29c2,c12d9dcad9,l7,c7fffffff,c8000000000000000/5:r0,b5bc,c7fffffff,c7e5b6,cff,b25d/115:r1,c32e08cce72,r0,bb74,c1000,cffffffff/58:l3,cff,b8f4,c7fffffff,c1f,c29bf49c3e/46:x0,cff,c1,c8,r3,r2/43:bf0b,c10,bd53,c10000,c11e3dd43943be7,x0
+
+# Seed 76201, hosted run 372: x86-64 accepted a high-only affinity mask and
+# stranded the calling process with no eligible CPU after truncation.
+58:p8,l3,c8,c2d7,c2,x5/29:b93a,baaf,c0,p4,cc,p9/11:bcc0,b23a,r1,p1,r0,p8/129:r1,r1,c3,b90f,l4,c8000000000000000/129:r2,l8,x5,r0,l6,be62

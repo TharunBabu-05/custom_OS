@@ -384,7 +384,8 @@ static bool schedule_descendant(struct process *peer, struct process *root)
 static int64_t sched_control_call(struct process *p, struct exception_frame *frame, bool *need_resched)
 {
     uint64_t action = frame->rdi, pid = frame->rsi, arg = frame->rdx;
-    unsigned online = x86_cpu_online_mask();
+    /* Reject every bit outside the online CPU mask before narrowing arg. */
+    uint64_t online = x86_cpu_online_mask();
     struct uos_deadline_schedule request;
     if (action == UOS_SCHED_DEADLINE && !x86_copy_from_user(p->mm, &request, arg, sizeof(request))) {
         return UOS_EFAULT;

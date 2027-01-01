@@ -86,6 +86,7 @@ def replay_session(guest, arch, inputs):
 def campaign(guest, arch, seconds, seed):
     guest.send(f"run -t {seconds + 120} /boot/SYSFUZZ.ELF run {seconds} {seed}")
     last, corpus, summary = None, [], None
+    failure = "the campaign did not finish"
     deadline = time.monotonic() + seconds + 150
     while time.monotonic() < deadline:
         try:
@@ -96,6 +97,9 @@ def campaign(guest, arch, seconds, seed):
             last = line[len("SYSFUZZ exec "):]
         elif line.startswith("SYSFUZZ corpus "):
             corpus.append(line[len("SYSFUZZ corpus "):])
+        elif line.startswith("FAIL: SYSFUZZ "):
+            failure = line.removeprefix("FAIL: ")
+            break
         elif FAILURE.search(line):
             break
         elif "PASS: SYSFUZZ ran" in line:
@@ -104,10 +108,12 @@ def campaign(guest, arch, seconds, seed):
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / f"corpus-{arch}.txt").write_text("".join(f"{entry}\n" for entry in corpus), encoding="utf-8")
     if summary is None:
+        detail = f"{arch}: {failure}"
         if last:
-            (OUT / f"crash-{arch}.txt").write_text(last + "\n", encoding="utf-8")
-        raise RuntimeError(f"{arch}: the campaign did not finish; last input saved to "
-                           f"{OUT / f'crash-{arch}.txt'}: {last}")
+            artifact = OUT / f"crash-{arch}.txt"
+            artifact.write_text(last + "\n", encoding="utf-8")
+            detail += f"; last input saved to {artifact}: {last}"
+        raise RuntimeError(detail)
     guest.wait(r"^child exit=0$", 60)
     check_alive(guest, arch, "the campaign")
     return summary
@@ -122,6 +128,9 @@ def run_arch(arch, image, seconds, seed, work):
         kernel = coverage
     with CROSS["start"](arch, disk, work / f"{arch}-fuzz.log", kernel) as guest:
         CROSS["shell"](guest, arch)
+        if arch == "x86_64":
+            guest.app("run -t 10 /boot/SYSFUZZ.ELF check-wait",
+                      "PASS: SYSFUZZ wait budget cancelled and reaped a yielding child.", timeout=15)
         regressions = entries(CORPUS / "regressions.txt")
         checks = []
         for line in entries(CORPUS / "conformance.txt"):
