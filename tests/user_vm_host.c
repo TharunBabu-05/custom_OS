@@ -546,7 +546,9 @@ static void transparent_blocks(void)
     assert(user_vm_thp_stats().fallbacks == before.fallbacks + 1);
     reclaim_free = 1u << 20;
     /* munmap refuses a range with a hole (it syncs first), so unmap around the page removed above. */
+    unsigned runs = freed_runs;
     assert(!user_vm_unmap(&vm, root, 1, base, 256 * PAGE_SIZE));
+    assert(freed_runs == runs + 1);
     assert(!user_vm_unmap(&vm, root, 1, base + 257 * PAGE_SIZE, 2 * UOS_HUGE_PAGE_SIZE - 257 * PAGE_SIZE));
     assert(!user_vm_unmap(&child, child_root, 2, base, 2 * UOS_HUGE_PAGE_SIZE) && user_vm_destroy(&child, false));
     user_vm_set_thp(false);

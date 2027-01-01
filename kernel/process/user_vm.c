@@ -55,6 +55,7 @@ struct vm_page {
 struct user_vm_leaf {
     struct user_vm_leaf *next, *cache_next;
     uint64_t *entries;
+    uint64_t split_physical;
     unsigned index, used;
     struct vm_page *pages[LEAF_PAGES];
 };
@@ -67,8 +68,8 @@ struct user_vm_block {
 /* Transparent large pages (task 541): with the policy on, the first fault in
  * a 2 MiB slot that an ordinary private anonymous read-write area covers
  * whole, with nothing mapped there yet, maps one 2 MiB block. That saves
- * the L3 table and 511 faults. A block splits back into 512 pages when a
- * munmap or mprotect covers only part of it. */
+ * the L3 table and 511 faults. Partial munmap or mprotect splits a block
+ * into individual pages for the addresses that stay mapped. */
 /* On by default (task 567): reclaim and fork split blocks back into pages,
  * and an idle-time pass collapses fully populated slots into blocks. */
 static bool thp_enabled = true;
@@ -1348,6 +1349,7 @@ static struct user_vm_leaf *prepare_split_leaf(
 {
     struct user_vm_leaf *leaf = new_leaf(block->index, NULL);
     if (!leaf) { return NULL; }
+    leaf->split_physical = block->physical;
     const struct user_vma *area = area_at(vm, block_base(block));
     unsigned protection = area ? area->protection : 0;
     for (unsigned i = 0; i < LEAF_PAGES; ++i) {
@@ -1401,6 +1403,12 @@ static bool split_partial_blocks(struct user_vm_space *vm, uint16_t asid, uint64
     return true;
 }
 
+static bool free_user_run(uint64_t physical, unsigned pages)
+{
+    for (unsigned i = 0; i < pages; ++i) { (void)page_zero(physical + (uint64_t)i * PAGE_SIZE); }
+    return page_free_run(physical, pages);
+}
+
 /* Only the two range boundaries can cut through a block. Prepare both
  * survivor tables and the VMA splits before removing any translations. */
 static bool split_unmap_range(struct user_vm_space *vm, uint16_t asid, uint64_t first, uint64_t end, bool *clean)
@@ -1430,13 +1438,47 @@ static bool split_unmap_range(struct user_vm_space *vm, uint16_t asid, uint64_t 
         unsigned pages = split->high - split->low;
         *clean = replace_block_with_leaf(vm, asid, split->block, split->leaf) && *clean;
         vm->resident -= pages;
-        for (unsigned j = 0; j < pages; ++j) { (void)page_zero(physical + (uint64_t)j * PAGE_SIZE); }
-        *clean = page_free_run(physical, pages) && *clean;
+        *clean = free_user_run(physical, pages) && *clean;
     }
     return true;
 fail:
     for (unsigned i = 0; i < count; ++i) { discard_split_leaf(splits[i].leaf); }
     return false;
+}
+
+/* Only coalesce pages at their original positions in one huge allocation.
+ * A fault, swap-in or CoW can replace a survivor with an unrelated frame. */
+static bool private_split_page(const struct user_vm_leaf *leaf, unsigned slot)
+{
+    const struct vm_page *page = leaf->pages[slot];
+    return page && page->refs == 1 && !page->swap && !page->identity && !page->image &&
+        page->physical == leaf->split_physical + (uint64_t)slot * PAGE_SIZE;
+}
+
+static bool release_unmapped_pages(struct user_vm_leaf *leaf, unsigned low, unsigned high)
+{
+    bool clean = true;
+    for (unsigned i = low; i < high;) {
+        if (!leaf->pages[i]) {
+            ++i;
+            continue;
+        }
+        unsigned end = i;
+        if (leaf->split_physical) {
+            while (end < high && private_split_page(leaf, end)) { ++end; }
+        }
+        if (end - i < 2) {
+            clean = put_page(leaf->pages[i]) && clean;
+            leaf->pages[i++] = NULL;
+            continue;
+        }
+        clean = free_user_run(leaf->pages[i]->physical, end - i) && clean;
+        for (; i < end; ++i) {
+            clean = kfree(leaf->pages[i]) && clean;
+            leaf->pages[i] = NULL;
+        }
+    }
+    return clean;
 }
 
 void user_vm_set_thp(bool enabled) { thp_enabled = enabled; }
@@ -1675,14 +1717,7 @@ int64_t user_vm_unmap(struct user_vm_space *vm, uint64_t *root, uint16_t asid, u
     while (*leaf_link) {
         struct user_vm_leaf *leaf = *leaf_link;
         unsigned low, high;
-        if (leaf_range(leaf, first, end, &low, &high)) {
-            for (unsigned i = low; i < high; ++i) {
-                if (leaf->pages[i]) {
-                    clean = put_page(leaf->pages[i]) && clean;
-                    leaf->pages[i] = NULL;
-                }
-            }
-        }
+        if (leaf_range(leaf, first, end, &low, &high)) { clean = release_unmapped_pages(leaf, low, high) && clean; }
         if (!leaf->used) {
             *leaf_link = leaf->next;
             clean = free_leaf(leaf) && clean;
