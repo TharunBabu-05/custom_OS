@@ -418,13 +418,38 @@ def check_b2sum(guest):
     print("PASS: b2sum 512, 256 and 160 bits against hashlib, and -c before and after a change.", flush=True)
 
 
+
+def check_ukdf(guest):
+    """Task 678: ukdf PBKDF2-HMAC-SHA-256 and scrypt against RFC 7914 and Python's hashlib."""
+    run(guest, "ukdf pbkdf2 passwd salt 1 64",
+        [r"^55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"
+         r"49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783$"])
+    run(guest, "ukdf pbkdf2 Password NaCl 80000 64",
+        [r"^4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56"
+         r"a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d$"], timeout=180)
+    # BYTES defaults to 32.
+    run(guest, "ukdf pbkdf2 OurOS qemu 1000", [rf"^{hashlib.pbkdf2_hmac('sha256', b'OurOS', b'qemu', 1000).hex()}$"])
+    run(guest, "ukdf scrypt '' '' 16 1 1 64",
+        [r"^77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442"
+         r"fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906$"])
+    run(guest, "ukdf scrypt password NaCl 1024 8 16 64",
+        [r"^fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b373162"
+         r"2eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640$"], timeout=180)
+    want = hashlib.scrypt(b"OurOS", salt=b"ukdf", n=32, r=2, p=3, dklen=17).hex()
+    run(guest, "ukdf scrypt OurOS ukdf 32 2 3 17", [rf"^{want}$"])
+    run(guest, "ukdf scrypt a b 24 1 1", [r"^ukdf: N must be a power of two"], status=2)
+    run(guest, "ukdf scrypt a b 65536 8 1", [r"^ukdf: scrypt needs more than 32 MiB"], status=1)
+    run(guest, "ukdf pbkdf2 a b 0", [r"^Usage: ukdf"], status=2)
+    print("PASS: ukdf PBKDF2 and scrypt RFC 7914 vectors, hashlib values, and parameter errors.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
             "shuf": check_shuf, "look": check_look, "dc": check_dc, "life": check_life,
             "markdown": check_markdown,
             "images": check_images, "json": check_json,
-            "xxd": check_xxd, "b2sum": check_b2sum}
+            "xxd": check_xxd, "b2sum": check_b2sum,
+            "ukdf": check_ukdf}
 
 
 def main():

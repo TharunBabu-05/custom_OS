@@ -92,8 +92,17 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 16 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 17 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **678 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `lib/kdf.c` is PBKDF2-HMAC-SHA-256, which keeps HMAC's keyed states and
+  hashes the salt once, and RFC 7914 scrypt over a work area the caller
+  supplies and the library wipes. `ukdf pbkdf2|scrypt` prints the key in
+  hex and maps at most 32 MiB. Host cases (47): RFC 7914 sections 11 and
+  12 (three scrypt vectors), Python hashlib values (a 100-byte password,
+  33- and 40-byte keys, r=2 p=3) and parameter checks. QEMU checks the RFC
+  and hashlib vectors and the errors. Open: N=2^20 (1 GiB) and hex input.
 
 - **691 (2027-01-01): in progress; the fuzz job covers this plan, the
   first long run is pending.** New fuzz targets `tabulate` (column and
