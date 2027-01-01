@@ -40,6 +40,8 @@
 #include "../user/runtime/charconv.h"
 #elif FUZZ_KIND == 19
 #include "../user/runtime/dc_engine.h"
+#elif FUZZ_KIND == 20
+#include "../user/runtime/life.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
@@ -768,6 +770,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     dc_init(&calc, fuzz_dc_count, fuzz_dc_count, &written);
     assert(dc_run(&calc, (const char *)data, size) && dc_end(&calc));
     assert(calc.depth <= DC_STACK);
+#elif FUZZ_KIND == 20
+    /* Life RLE patterns and rules (task 671). */
+    static struct life board;
+    board.birth = board.survive = 0;
+    life_init(&board, 40, 40, size & 1);
+    if (life_load_rle(&board, (const char *)data, size, size % 7, size % 5)) {
+        for (int g = 0; g < 4; ++g) { life_step(&board); }
+        assert(life_population(&board) <= 40 * 40);
+    }
 #endif
     return 0;
 }

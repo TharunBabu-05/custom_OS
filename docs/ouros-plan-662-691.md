@@ -92,8 +92,21 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 9 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 10 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **671 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/life.c` runs Life-like automata with any `B/S` rule on
+  boards of up to 256 x 256, wrapping or bounded, and loads RLE patterns
+  (comments, a header with a rule, runs of `b o $`, ending in `!`).
+  `ulife` takes `-r -g -s WxH -b` and prints the board and population.
+  Host cases: on a torus a glider moves one cell diagonally in 4
+  generations and returns after 64. The blinker, toad, beacon, pulsar,
+  block and pentadecathlon keep their periods of 2, 2, 2, 3, 1 and 15,
+  and on a bounded board a glider ends as a block. Malformed rules and
+  RLE are refused. Fuzz target `life` ran 20,000 sanitized patterns.
+  QEMU checks the glider's position after four generations. Open:
+  larger boards, HashLife, and other neighbourhoods.
 
 - **670 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `lib/bigint.c` has signed integers of up to 5,120 bits in 32-bit limbs

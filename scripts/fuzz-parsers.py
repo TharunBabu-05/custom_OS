@@ -34,6 +34,7 @@ TARGETS = {
     "filetype": ["user/runtime/filetype.c"],
     "iconv": ["user/runtime/charconv.c"],
     "dc": ["-iquote", "user/runtime", "user/runtime/dc_engine.c", "lib/bigint.c"],
+    "life": ["user/runtime/life.c"],
 }
 
 
@@ -193,6 +194,9 @@ def seeds(name):
     elif name == "dc":
         yield "arithmetic", b"2 300^ 7 ~ f 16o p 4 13 497|p"
         yield "registers", b"42 sa la la * v p _17 5/p 16i FFp"
+    elif name == "life":
+        yield "glider", b"#N Glider\nx = 3, y = 3, rule = B3/S23\nbo$2bo$3o!"
+        yield "highlife", b"x = 3, y = 3, rule = B36/S23\n3o$o$bo!"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

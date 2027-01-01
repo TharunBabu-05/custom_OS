@@ -289,10 +289,23 @@ def check_dc(guest):
     print("PASS: dc powers, remainders, modular powers, radix and errors.", flush=True)
 
 
+def check_life(guest):
+    """Task 671: a glider travels one cell diagonally every four generations."""
+    run(guest, "echo 'bo$2bo$3o!' > /tmp/g.rle")
+    run(guest, "ulife -s 6x6 -g 4 /tmp/g.rle",
+        [r"^\.\.\.\.\.\.$", r"^\.\.O\.\.\.$", r"^\.\.\.O\.\.$", r"^\.OOO\.\.$",
+         r"^generation 4 population 5$"])
+    run(guest, "echo '$3o!' | ulife -s 3x3 -g 1 -b", [r"^\.O\.$", r"^\.O\.$", r"^\.O\.$",
+                                                     r"^generation 1 population 3$"])
+    run(guest, "ulife -r B9/S2 /tmp/g.rle", [r"^ulife: bad rule"], status=2)
+    guest.send("rm /tmp/g.rle")
+    print("PASS: ulife glider travel, blinker phase and rule errors.", flush=True)
+
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
-            "shuf": check_shuf, "look": check_look, "dc": check_dc}
+            "shuf": check_shuf, "look": check_look, "dc": check_dc, "life": check_life}
 
 
 def main():
