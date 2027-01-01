@@ -1,0 +1,51 @@
+# OurOS plan · tasks 692–711
+
+Twenty more user-space tasks, after [plan 662–691](ouros-plan-662-691.md) and
+[plan 622–661](ouros-plan-622-661.md). They are written to be built in
+parallel: each task is a library in `lib/` or `user/runtime/`, a host test and
+a program, with no shared state between tasks. The rules and OurOS constraints
+of plan 662–691 apply.
+
+## Batch 39 · Text and data
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 692 | New | `jfmt` | Pretty-prints, compacts (`-c`) or sorts the keys of (`-s`) JSON with a chosen indent, and validates it, reporting the line and column of the first error. The output matches Python's `json.dumps` for 30 documents. |
+| 693 | New | `units` | Converts between about 100 units of length, mass, time, volume, speed, data and temperature, including prefixes. Conversions match reference values to 10 significant digits. |
+| 694 | New | `numfmt` | Converts numbers to and from SI and IEC suffixes (`--to`, `--from`), with padding, rounding and a suffix, matching GNU numfmt for 40 cases. |
+| 695 | Upgrade | `sort` and `uniq` options | `sort` gains `-n`, `-k` key fields, `-t`, `-f`, `-b` and a stable merge sort; `uniq` gains `-i`, `-f` and `-s`. 40 cases match GNU coreutils. |
+| 696 | New | `bech32` | Bech32 and Bech32m (BIP-173, BIP-350) and Base58Check encoding and decoding. The BIPs' valid and invalid test vectors pass. |
+
+## Batch 40 · Encodings and firmware formats
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 697 | New | `uuencode` and `uudecode` | POSIX uuencode, with the traditional and base64 (`-m`) forms. Output matches Python's `binascii` and round-trips. |
+| 698 | New | `qprint` | RFC 2045 quoted-printable encoding (soft line breaks at 76, trailing whitespace) and decoding. Matches Python's `quopri` for 30 inputs. |
+| 699 | New | `uihex` | Intel HEX and Motorola S-record to binary and back, with record checksums, address records and gaps. Round trips are exact and bad checksums are refused. |
+| 700 | New | `crcsum` | A parametric (Rocksoft-model) CRC with 20 named CRC-8/16/32/64 variants from the CRC catalogue. Every variant gives its catalogue check value for `123456789`. |
+| 701 | New | `primes` | A segmented sieve printing primes in a range (BSD `primes`), with counts to 10^9 that match the known values of π(x). |
+
+## Batch 41 · Algorithms
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 702 | New | `usudoku` | Solves and checks Sudoku puzzles by constraint propagation and backtracking, and reports whether a solution is unique. 20 known puzzles, including hard ones, solve correctly. |
+| 703 | New | `ugraph` | Dijkstra shortest paths, minimum spanning trees (Kruskal), connected components and cycle detection on edge lists. Results match brute force on random graphs. |
+| 704 | New | `uhuff` | Canonical Huffman compression and decompression of files, with the code table in the header. Round trips are exact, and known distributions compress to their entropy bound within one bit per symbol. |
+| 705 | New | `ustats` | Count, mean, median, mode, variance, standard deviation and percentiles of numeric input, in fixed point, matching Python's `statistics` to the printed precision. |
+| 706 | New | `ucdecl` | Explains C declarations in English (`char *(*f)(int)` is "f as pointer to function (int) returning pointer to char") and the reverse. 30 declarations round-trip. |
+
+## Batch 42 · Files and system tools
+
+| ID | Type | Task | Acceptance |
+| --- | --- | --- | --- |
+| 707 | New | `rgrep` | Recursive grep over a directory tree with `-n`, `-l`, `-c`, `-i` and `--include` globs, on the POSIX regex engine. Results match a reference walk on a test tree. |
+| 708 | New | `tree` | Directory trees with depth limits (`-L`), hidden files (`-a`), directories only (`-d`), sizes (`-s`) and a summary line, in the layout of the Unix `tree` command. |
+| 709 | New | `usync` | One-way directory synchronisation: it copies new and changed files (by size and hash), optionally deletes extras (`--delete`) and has a dry run (`-n`). A second run copies nothing. |
+| 710 | New | `upwgen` | Password and passphrase generation from the system random source, with character classes, lengths and an entropy estimate in bits, with no modulo bias. |
+| 711 | Upgrade | Fuzz and check the new parsers | Every parser of this plan runs in the CI fuzz job, and every program has a section in the userland tools QEMU suite. |
+
+## Progress
+
+Tasks done: 0 of 20.

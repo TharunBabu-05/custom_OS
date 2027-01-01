@@ -38,6 +38,7 @@ Forward-looking plans; check os-status.md for what is done.
 - [OurOS plan · tasks 562–621](ouros-plan-562-621.md)
 - [OurOS plan · tasks 622–661](ouros-plan-622-661.md)
 - [OurOS plan · tasks 662–691](ouros-plan-662-691.md)
+- [OurOS plan · tasks 692–711](ouros-plan-692-711.md)
 - [OurOS Pi 5 platform driver plan](platform-driver-plan.md)
 - [Remaining operating-system work](remaining-os-roadmap.md)
 
