@@ -153,6 +153,132 @@ static void wide_file_recovery(void)
     printf("PASS: 8 GiB sparse bounds, 4 GiB crossing, wide reflink, scrub, trim, and %u journal cuts.\n", cuts);
 }
 
+enum { LAYOUT_BLOCKS = 256 };
+struct layout {
+    uint64_t physical[LAYOUT_BLOCKS];
+    unsigned blocks;
+};
+
+static void record_layout(unsigned inode, uint64_t physical, uint64_t logical, bool data, void *context)
+{
+    (void)inode;
+    struct layout *l = context;
+    if (!data) { return; }
+    assert(logical < LAYOUT_BLOCKS);
+    l->physical[logical] = physical;
+    if (logical + 1 > l->blocks) { l->blocks = (unsigned)logical + 1; }
+}
+
+/* Physical runs in logical order, after checking that each full leaf is one run. */
+static unsigned layout_runs(struct ourfs_v7_volume *v, const char *path, unsigned blocks, bool leaves_contiguous)
+{
+    unsigned id, failed;
+    struct layout l = {0};
+    assert(ourfs_v7_file_id(v, path, &id) == FS_OK);
+    assert(ourfs_v7_inspect(v, id, record_layout, &l, &failed) == FS_OK && l.blocks == blocks);
+    unsigned runs = 1, scattered = 0;
+    for (unsigned i = 1; i < blocks; ++i) {
+        bool next = l.physical[i] == l.physical[i - 1] + 1;
+        runs += !next;
+        scattered += !next && i % OURFS_V7_LEAF_ROWS;
+    }
+    assert(leaves_contiguous ? !scattered : scattered != 0);
+    return runs;
+}
+
+static void fill_pattern(unsigned char *bytes, size_t size, unsigned seed)
+{
+    for (size_t i = 0; i < size; ++i) { bytes[i] = (unsigned char)(1 + (i * 7 + seed) % 251); }
+}
+
+static void check_contents(struct ourfs_v7_volume *v, const char *path, const unsigned char *expected, size_t size)
+{
+    static unsigned char observed[LAYOUT_BLOCKS * 4096];
+    size_t count;
+    assert(size <= sizeof(observed));
+    assert(ourfs_v7_read(v, path, 0, observed, size, &count) == FS_OK && count == size);
+    assert(!memcmp(observed, expected, size));
+}
+
+/* Task 568: on a wide volume a dense write reserves each fresh leaf's data
+ * blocks as one run, so one-block holes left by deletions do not scatter a
+ * large file, and appends continue after the file's previous root. */
+static void dense_leaves_stay_contiguous(void)
+{
+    enum { HOLES = 12, DENSE = 128, APPENDS = 8, CHUNK_BLOCKS = 16 };
+    const unsigned wide = OURFS_V7_CHECKED | OURFS_V7_PATH_COW | OURFS_V7_WIDE_FILES;
+    struct media m;
+    struct block_device d;
+    struct ourfs_v7_volume v;
+    prepare(&m, &d, &v, SMALL_BYTES, wide);
+    unsigned char small[4096];
+    char name[16];
+    for (unsigned i = 0; i < HOLES * 2; ++i) {
+        fill_pattern(small, sizeof(small), i);
+        snprintf(name, sizeof(name), "/h%02u", i);
+        assert(ourfs_v7_replace(&v, &work, name, sizeof(small), 0, small, sizeof(small), false) == FS_OK);
+    }
+    for (unsigned i = 0; i < HOLES * 2; i += 2) {
+        snprintf(name, sizeof(name), "/h%02u", i);
+        assert(ourfs_v7_unlink(&v, &work, name, false) == FS_OK);
+    }
+    static unsigned char dense[DENSE * 4096];
+    fill_pattern(dense, sizeof(dense), 1);
+    assert(ourfs_v7_replace(&v, &work, "/dense", sizeof(dense), 0, dense, sizeof(dense), false) == FS_OK);
+    unsigned dense_runs = layout_runs(&v, "/dense", DENSE, true);
+
+    /* The kernel's writeback appends in chunks: each fresh leaf is a run too. */
+    static unsigned char appended[APPENDS * CHUNK_BLOCKS * 4096];
+    fill_pattern(appended, sizeof(appended), 2);
+    const size_t chunk = CHUNK_BLOCKS * 4096;
+    assert(ourfs_v7_replace(&v, &work, "/append", 0, 0, NULL, 0, false) == FS_OK);
+    for (unsigned i = 0; i < APPENDS; ++i) {
+        assert(
+            ourfs_v7_replace(&v, &work, "/append", (i + 1) * chunk, i * chunk, appended + i * chunk, chunk, true) ==
+            FS_OK);
+    }
+    unsigned append_runs = layout_runs(&v, "/append", APPENDS * CHUNK_BLOCKS, true);
+    validate(&v);
+    reopen(&m, &d, &v);
+    validate(&v);
+    check_contents(&v, "/dense", dense, sizeof(dense));
+    check_contents(&v, "/append", appended, sizeof(appended));
+    free(m.bytes);
+
+    /* Fill a small volume with 3-block files, then free every other one: no
+     * free range is a whole leaf long, yet a dense leaf still fits block by block. */
+    prepare(&m, &d, &v, 512 * 1024, wide);
+    static unsigned char filler[3 * 4096];
+    unsigned files = 0;
+    enum fs_result r;
+    for (;;) {
+        fill_pattern(filler, sizeof(filler), files);
+        snprintf(name, sizeof(name), "/f%03u", files);
+        r = ourfs_v7_replace(&v, &work, name, sizeof(filler), 0, filler, sizeof(filler), false);
+        if (r != FS_OK) { break; }
+        ++files;
+    }
+    assert(r == FS_NO_SPACE && files > 8);
+    for (unsigned i = 0; i < files; i += 2) {
+        snprintf(name, sizeof(name), "/f%03u", i);
+        assert(ourfs_v7_unlink(&v, &work, name, false) == FS_OK);
+    }
+    fill_pattern(dense, OURFS_V7_LEAF_ROWS * 4096, 3);
+    assert(
+        ourfs_v7_replace(&v, &work, "/last", OURFS_V7_LEAF_ROWS * 4096, 0, dense, OURFS_V7_LEAF_ROWS * 4096, false) ==
+        FS_OK);
+    (void)layout_runs(&v, "/last", OURFS_V7_LEAF_ROWS, false);
+    validate(&v);
+    reopen(&m, &d, &v);
+    check_contents(&v, "/last", dense, OURFS_V7_LEAF_ROWS * 4096);
+    validate(&v);
+    free(m.bytes);
+    printf(
+        "PASS: wide dense writes kept every 8-block leaf contiguous: %u KiB in %u runs past %u holes, %u KiB of "
+        "appends in %u runs; a full volume still stored a leaf in holes shorter than a leaf.\n",
+        DENSE * 4, dense_runs, HOLES, APPENDS * CHUNK_BLOCKS * 4, append_runs);
+}
+
 static void count_entry(const char *name, bool directory, size_t bytes, void *ctx)
 {
     assert(name[0] == 'n' && !directory && !bytes);
@@ -686,6 +812,7 @@ static void compressed_trim(void)
 
 int main(void)
 {
+    dense_leaves_stay_contiguous();
     wide_file_recovery();
     sparse_growth_uses_current_quota_state();
     fourth_inode_group();

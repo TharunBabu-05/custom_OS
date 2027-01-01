@@ -1,7 +1,8 @@
-static enum fs_result allocate_block(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,uint64_t *result)
+static enum fs_result allocate_range(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,
+                                     uint64_t start,uint64_t end,unsigned count,uint64_t *result)
 {
     const uint64_t bits=OURFS_V7_SECTOR*8;
-    for (uint64_t base=work->allocation_next/bits*bits;base<v->blocks;base+=bits) {
+    for (uint64_t base=start/bits*bits;base<end;base+=bits) {
         uint64_t lba=block_lba(v,v->bitmap)+base/bits;
         unsigned char sector[OURFS_V7_SECTOR];
         enum fs_result r=read_sector_staged(v,work,lba,sector);
@@ -10,19 +11,41 @@ static enum fs_result allocate_block(const struct ourfs_v7_volume *v,struct ourf
         /* Staged clears cannot feed allocations until publication. The old
          * root must remain readable if the transaction is interrupted. */
         if (work->released && block_read(v->device,lba,committed)!=BLOCK_OK) { return FS_IO; }
-        uint64_t first=base<work->allocation_next ? work->allocation_next-base : 0;
-        for (uint64_t i=first;i<bits && i<v->blocks-base;++i) {
+        uint64_t first=base<start ? start-base : 0;
+        unsigned run=0;
+        for (uint64_t i=first;i<bits && i<end-base;++i) {
             unsigned char mask=(unsigned char)(1u<<(i%8));
-            if (!(sector[i/8]&mask) && (!work->released || !(committed[i/8]&mask))) {
-                sector[i/8]|=mask;
-                *result=base+i;
-                work->allocation_next=*result+1;
-                return stage(work,lba,sector);
+            if ((sector[i/8]&mask) || (work->released && (committed[i/8]&mask))) {
+                run=0;
+                continue;
             }
+            if (++run!=count) { continue; }
+            uint64_t begin=i+1-count;
+            for (uint64_t b=begin;b<=i;++b) { sector[b/8]|=(unsigned char)(1u<<(b%8)); }
+            enum fs_result result_code=stage(work,lba,sector);
+            if (result_code!=FS_OK) { return result_code; }
+            *result=base+begin;
+            work->allocation_next=base+i+1;
+            return FS_OK;
         }
     }
     return FS_NO_SPACE;
 }
+
+/* Wide writes use a locality hint. Always fall back to the lower free range. */
+static enum fs_result allocate_run(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,
+                                   unsigned count,uint64_t *result)
+{
+    uint64_t start=work->allocation_next;
+    enum fs_result r=allocate_range(v,work,start,v->blocks,count,result);
+    if (r==FS_NO_SPACE && start>v->data && (v->features&OURFS_V7_WIDE_FILES)) {
+        r=allocate_range(v,work,v->data,start,count,result);
+    }
+    return r;
+}
+
+static enum fs_result allocate_block(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,uint64_t *result)
+{ return allocate_run(v,work,1,result); }
 
 static enum fs_result free_block(const struct ourfs_v7_volume *v,struct ourfs_v7_mutation *work,uint64_t block)
 {

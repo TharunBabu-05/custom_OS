@@ -133,7 +133,7 @@
     },
     "Local filesystems and package management": {
       "maturity": "works",
-      "source_sha256": "433d672b558efb007360dcd9e1045e5f8521281404cd7d66b2ba268ea7d882a3",
+      "source_sha256": "c12d65376afb080408b33d210634c65f5aa60e5fb4b20dce22f26ae5b5807216",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-storage-migration-power-cut-2026-11-27.txt",
@@ -144,7 +144,7 @@
     },
     "OurFS v7": {
       "maturity": "partial",
-      "source_sha256": "2b56fa70b298e811aaddd2247b92eb1f55f058a5bd7277d33dd5c3603f81ec45",
+      "source_sha256": "9d9587af3283da451638385c80bb5b8f30c927ec6ec733f53d460358b097869d",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",

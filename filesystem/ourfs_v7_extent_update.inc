@@ -22,6 +22,22 @@ static enum fs_result edit_leaf(const struct extent_update *edit,const unsigned 
     const struct ourfs_v7_volume *v=edit->volume;
     struct ourfs_v7_mutation *work=edit->work;
     unsigned entries=old ? (unsigned)get64(old+8) : 0, index=0;
+    uint64_t batch=0, leaf_base=first*V7_BLOCK_BYTES, leaf_end=leaf_base+OURFS_V7_LEAF_ROWS*V7_BLOCK_BYTES;
+    /* A fresh leaf that the write fills with nonzero blocks reserves its
+     * data blocks as one contiguous run. Every reserved block is then
+     * stored below, so the run never leaves an unreferenced bitmap bit. */
+    if ((v->features&OURFS_V7_WIDE_FILES) && !old && !edit->backing_inode && !edit->compress &&
+        edit->offset<=leaf_base && edit->end>=leaf_end && edit->size>=leaf_end) {
+        const unsigned char *input=edit->payload+(leaf_base-edit->offset);
+        bool dense=true;
+        for (unsigned i=0;i<OURFS_V7_LEAF_ROWS;++i) {
+            if (zero_block(input+i*V7_BLOCK_BYTES)) { dense=false;break; }
+        }
+        if (dense) {
+            enum fs_result r=allocate_run(v,work,OURFS_V7_LEAF_ROWS,&batch);
+            if (r!=FS_OK && r!=FS_NO_SPACE) { return r; }
+        }
+    }
     for (unsigned i=0;i<OURFS_V7_LEAF_ROWS;++i) {
         uint64_t logical=first+i,at=logical*V7_BLOCK_BYTES;
         uint64_t end=at+V7_BLOCK_BYTES;
@@ -62,9 +78,11 @@ static enum fs_result edit_leaf(const struct extent_update *edit,const unsigned 
                     ++*count;
                     continue;
                 }
-                uint64_t block;
-                r=allocate_block(v,work,&block);
-                if (r!=FS_OK) { return r; }
+                uint64_t block=batch+i;
+                if (!batch) {
+                    r=allocate_block(v,work,&block);
+                    if (r!=FS_OK) { return r; }
+                }
                 unsigned sectors=OURFS_V7_BLOCK_SECTORS;
                 unsigned char packed[V7_BLOCK_BYTES];
                 const unsigned char *stored=work->block;
@@ -188,6 +206,10 @@ static enum fs_result replace_inode_data(const struct ourfs_v7_volume *v,struct 
         before=(struct extent_ref){.block=root,.first=extent_first(sector,before_level)};
         hash_sector(sector,before.digest);
         level=before_level;
+        /* The previous root was written after its data and child metadata. */
+        if ((v->features&OURFS_V7_WIDE_FILES) && bytes && offset>=old_size) {
+            work->allocation_next=root+1;
+        }
     }
     uint64_t span_bytes=size;
     if (reuse && old_size>span_bytes) { span_bytes=old_size; }

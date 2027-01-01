@@ -79,6 +79,15 @@ extent paths and wide files, then checks it again before publishing it.
 Keep the source image for rollback. An upgrade requires an empty journal
 and a new destination path.
 
+On a wide-file volume, a write that fills a fresh eight-block extent leaf
+with nonzero data reserves the leaf's data blocks as one contiguous run,
+so one-block holes left by deleted files do not scatter a large file. An
+append starts its search after the file's previous root, which is written
+after its data. When no free run is long enough, the write falls back to
+single blocks. On a fragmented test volume, 512 KiB written in one call or
+in 64 KiB appends takes 16 runs (one per leaf) instead of 26 and 22.
+Volumes without the wide-file bit allocate as before.
+
 ## Large indexed volumes
 
 On the writable AArch64 v7 mount, `dataquota /data/DIR INODES BLOCKS`

@@ -287,8 +287,17 @@ what is still open.
   8 GiB logical size. Host checks exercised 25 journal interruptions, shared
   extent isolation, scrub and reclamation. A four-CPU VirtIO QEMU guest
   wrote across 4 GiB and at the last byte of an 8 GiB sparse file, rebooted,
-  and passed offline `fsck-v7`. Existing-volume upgrade, extent
-  preallocation and a dense 4 GiB write and recovery run remain open.
+  and passed offline `fsck-v7`. Existing volumes upgrade offline with
+  `recover-pi5.py upgrade-wide-files`: it checks a copy before and after
+  setting the feature bits and changes only the feature word
+  (`test-v7-offline.py`). On wide volumes a dense write reserves each fresh
+  eight-block leaf as one contiguous run, and appends continue after the
+  file's previous root. On a test volume with 12 one-block holes, 512 KiB
+  written at once took 16 physical runs instead of 26, and 512 KiB of
+  64 KiB appends took 16 instead of 22; a volume with only short holes
+  still stores a dense leaf block by block (`ourfs_v7_scale_host.c`).
+  Metadata still sits between leaves, so a file is contiguous in 32 KiB
+  runs. A dense 4 GiB write and recovery run remains open.
 
 - **573 (2026-12-31), partial.** Compressed v7 volumes now have per-file
   compression policy inherited from directories. `datacompress` reports
