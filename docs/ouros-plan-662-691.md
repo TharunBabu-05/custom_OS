@@ -92,8 +92,23 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 12 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 13 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **673 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `lib/png_write.c` writes 8-bit RGBA PNGs: filter None, one IDAT chunk,
+  and a CRC-32 per chunk. `gzip_pack`'s DEFLATE is rewrapped as zlib
+  with an Adler-32 checksum. `uimg` reads PNG, Netpbm and BMP by magic
+  bytes, writes by extension, and does `info`, `convert`, `scale W H
+  [-b]` (nearest, or bilinear in 16.16 fixed point) and `crop`, on
+  images of up to 512 x 512 held in touched anonymous mappings. The
+  host test decodes a 37 x 23 PNG back to the same pixels with the
+  in-tree decoder, and `scripts/png-check.py` checks every CRC, the
+  IHDR, the zlib stream and all 851 pixels with Python's zlib. QEMU
+  converts a PPM to PNG, prints it with `base64` and checks its pixels
+  and CRCs with Python, then scales to BMP, scales to PGM with `-b`,
+  and crops. Open: palette and grey PNG output, filters, interlacing
+  and images over 512 x 512.
 
 - **674 (2027-01-01): done; host verified locally, CI pending.**
   `lib/image_pnm.c` reads and writes PBM, PGM and PPM (plain P1–P3 and

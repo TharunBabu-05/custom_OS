@@ -8,12 +8,14 @@ library in depth; this suite proves the programs work on OurOS itself.
     python scripts/test-userland-tools-qemu.py --image IMAGE [--only NAME ...]
 """
 import argparse
+import base64
 import hashlib
 from pathlib import Path
 import runpy
 import shutil
 import socket
 import tempfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build/handoff-test"
@@ -26,6 +28,21 @@ def run(guest, command, lines=(), status=0, timeout=30):
     for line in lines:
         guest.wait(line, timeout)
     guest.wait(rf"^(child|pipeline) exit={status}$", timeout)
+
+
+def output_lines(guest, command, timeout=30):
+    """Sends a command and returns its output lines up to its exit line."""
+    guest.send(command)
+    lines = []
+    while True:
+        match = guest.wait(r"^(.*)$", timeout)
+        if match[1] == command or match[1].endswith("$ " + command):
+            continue
+        if match[1] in ("child exit=0", "pipeline exit=0"):
+            return lines
+        if " exit=" in match[1] and match[1].split(" exit=")[0] in ("child", "pipeline"):
+            raise RuntimeError(f"{command} failed: {match[1]}")
+        lines.append(match[1])
 
 
 def write(guest, path, lines):
@@ -312,11 +329,50 @@ def check_markdown(guest):
     print("PASS: umd HTML and terminal rendering.", flush=True)
 
 
+def png_pixels(data):
+    """Decodes an 8-bit RGBA PNG written by uimg with Python's zlib, checking every CRC."""
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    at, chunks = 8, {}
+    while at < len(data):
+        length = int.from_bytes(data[at:at + 4], "big")
+        kind, body = data[at + 4:at + 8], data[at + 8:at + 8 + length]
+        assert zlib.crc32(kind + body) == int.from_bytes(data[at + 8 + length:at + 12 + length], "big"), kind
+        chunks[kind] = body
+        at += 12 + length
+    width, height = int.from_bytes(chunks[b"IHDR"][:4], "big"), int.from_bytes(chunks[b"IHDR"][4:8], "big")
+    raw = zlib.decompress(chunks[b"IDAT"])
+    stride = 1 + 4 * width
+    return width, height, [tuple(raw[y * stride + 1 + 4 * x:y * stride + 5 + 4 * x]) for y in range(height)
+                           for x in range(width)]
+
+
+def check_images(guest):
+    """Tasks 673 and 674: uimg converts PPM to PNG (checked with Python), scales and crops."""
+    run(guest, r"printf 'P3 2 2 255 255 0 0 0 255 0 0 0 255 255 255 255\\n' > /tmp/a.ppm")
+    run(guest, "uimg info /tmp/a.ppm", [r"^2 x 2$"])
+    run(guest, "uimg convert /tmp/a.ppm /tmp/a.png")
+    width, height, pixels = png_pixels(base64.b64decode("".join(output_lines(guest, "base64 /tmp/a.png"))))
+    expected = [(255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255), (255, 255, 255, 255)]
+    if (width, height, pixels) != (2, 2, expected):
+        raise RuntimeError(f"PNG from uimg decoded to {width}x{height} {pixels}")
+    run(guest, "uimg scale 4 4 /tmp/a.png /tmp/b.bmp")
+    run(guest, "uimg info /tmp/b.bmp", [r"^4 x 4$"])
+    run(guest, "uimg scale 3 3 -b /tmp/a.png /tmp/c.pgm")
+    run(guest, "uimg crop 1 0 1 2 /tmp/a.ppm /tmp/d.png")
+    run(guest, "uimg info /tmp/d.png", [r"^1 x 2$"])
+    run(guest, "uimg crop 1 1 2 2 /tmp/a.ppm /tmp/e.png", [r"^uimg: crop rectangle outside the image$"], status=1)
+    for name in ("a.ppm", "a.png", "b.bmp", "c.pgm", "d.png"):
+        guest.send(f"rm /tmp/{name}")
+    print("PASS: uimg PPM to PNG (pixels and CRCs checked with Python's zlib), BMP scaling, bilinear PGM, crop.",
+          flush=True)
+
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
             "shuf": check_shuf, "look": check_look, "dc": check_dc, "life": check_life,
-            "markdown": check_markdown}
+            "markdown": check_markdown,
+            "images": check_images}
 
 
 def main():
