@@ -44,6 +44,8 @@
 #include "../user/runtime/life.h"
 #elif FUZZ_KIND == 21
 #include "../user/runtime/markdown.h"
+#elif FUZZ_KIND == 22
+#include "image_pnm.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
@@ -796,6 +798,19 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     size_t written = 0;
     assert(md_render((const char *)data, size, MD_HTML, fuzz_markdown_count, &written) || size > 65536);
     assert(md_render((const char *)data, size, MD_TEXT, fuzz_markdown_count, &written) || size > 65536);
+#elif FUZZ_KIND == 22
+    /* Netpbm and BMP readers (task 674), and a write of what they read. */
+    static uint32_t pixels[65536];
+    static unsigned char out[65536 * 4 + 64];
+    uint32_t width, height;
+    if (pnm_read(data, size, pixels, 65536, &width, &height)) {
+        assert((uint64_t)width * height <= 65536);
+        (void)pnm_write((char)('1' + size % 6), pixels, width, height, out, sizeof(out));
+    }
+    if (bmp_read(data, size, pixels, 65536, &width, &height)) {
+        assert((uint64_t)width * height <= 65536);
+        (void)bmp_write(pixels, width, height, out, sizeof(out));
+    }
 #endif
     return 0;
 }

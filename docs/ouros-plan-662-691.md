@@ -92,8 +92,19 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 11 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 12 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **674 (2027-01-01): done; host verified locally, CI pending.**
+  `lib/image_pnm.c` reads and writes PBM, PGM and PPM (plain P1–P3 and
+  raw P4–P6, with comments, any maxval up to 65,535 scaled to 8 bits,
+  and 16-bit raw samples), and reads 24- and 32-bit BMPs (bottom-up or
+  top-down, `BI_RGB` or `BI_BITFIELDS`) and writes 24-bit ones. The 15
+  host cases round-trip all seven formats exactly on an odd width (BMP
+  row padding and PBM bit packing), decode hand-made files and refuse
+  malformed ones, also under ASan and UBSan. Fuzz target `netpbm` ran
+  20,000 sanitized inputs. The formats reach QEMU through `uimg`
+  (task 673). Open: palette and RLE BMPs, and PAM (P7).
 
 - **672 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `user/runtime/markdown.c` renders a CommonMark subset to HTML or

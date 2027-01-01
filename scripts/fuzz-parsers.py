@@ -36,6 +36,7 @@ TARGETS = {
     "dc": ["-iquote", "user/runtime", "user/runtime/dc_engine.c", "lib/bigint.c"],
     "life": ["user/runtime/life.c"],
     "markdown": ["user/runtime/markdown.c"],
+    "netpbm": ["lib/image_pnm.c"],
 }
 
 
@@ -201,6 +202,13 @@ def seeds(name):
     elif name == "markdown":
         yield "document", b"# Title\n\nSome *text* and **more** `code` [a](/b \"t\") <http://x.y>\n\n> quote\n> - a\n\n1. one\n2. two\n   - nested\n\n```c\nint x;\n```\n---\n"
         yield "emphasis", b"***a** b* _c_d_ **e*f*g** \\*h*\n"
+    elif name == "netpbm":
+        yield "p3", b"P3\n# comment\n2 2\n255\n255 0 0 0 255 0 0 0 255 255 255 255\n"
+        yield "p6", b"P6 2 1 65535\n" + bytes(12)
+        bmp = bytearray(54 + 8)
+        bmp[0:2] = b"BM"
+        bmp[10], bmp[14], bmp[18], bmp[22], bmp[26], bmp[28] = 54, 40, 2, 1, 1, 24
+        yield "bmp", bytes(bmp)
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)
