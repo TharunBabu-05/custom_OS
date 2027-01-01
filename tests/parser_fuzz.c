@@ -48,9 +48,29 @@
 #include "image_pnm.h"
 #elif FUZZ_KIND == 23
 #include "json_patch.h"
+#elif FUZZ_KIND == 24
+#include "../user/runtime/xxd_engine.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 24
+struct fuzz_xxd {
+    char data[1 << 20];
+    size_t used;
+};
+static bool fuzz_xxd_collect(void *context, const void *data, size_t bytes)
+{
+    struct fuzz_xxd *s = context;
+    if (bytes > sizeof(s->data) - s->used) {
+        s->used = sizeof(s->data);
+        return true;
+    }
+    memcpy(s->data + s->used, data, bytes);
+    s->used += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 21
 static bool fuzz_markdown_count(void *context, const char *data, size_t bytes)
@@ -828,6 +848,25 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         assert(merged < 0 || merged < (int)JP_NODES);
         assert(jp_equal(&doc, root, root));
     }
+#elif FUZZ_KIND == 24
+    /* xxd dumps and their reverse (task 676): the input is dumped, reversed back and compared. */
+    static struct xx_dump dump;
+    static struct xx_reverse back;
+    static struct fuzz_xxd sink, bytes; /* a megabyte each: not on the stack */
+    sink.used = bytes.used = 0;
+    xx_dump_init(
+        &dump, size && data[0] & 1 ? XX_PLAIN : XX_DUMP, size ? data[0] % 40 : 0, size > 1 ? data[1] % 9 : 2, false, 0,
+        NULL);
+    assert(xx_dump_feed(&dump, data, size, fuzz_xxd_collect, &sink) && xx_dump_end(&dump, fuzz_xxd_collect, &sink));
+    xx_reverse_init(&back, size && data[0] & 1);
+    assert(
+        xx_reverse_feed(&back, sink.data, sink.used, fuzz_xxd_collect, &bytes) &&
+        xx_reverse_end(&back, fuzz_xxd_collect, &bytes));
+    assert(sink.used == sizeof(sink.data) || (bytes.used == size && !memcmp(bytes.data, data, size)));
+    /* Reversing arbitrary text must not fail either. */
+    xx_reverse_init(&back, false);
+    bytes.used = 0;
+    assert(xx_reverse_feed(&back, (const char *)data, size, fuzz_xxd_collect, &bytes));
 #endif
     return 0;
 }

@@ -92,8 +92,24 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 14 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 15 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **676 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/xxd_engine.c` writes xxd's layout: an 8-digit offset,
+  grouped hex padded to its full width, and the text column. It also
+  writes plain hex (`-p`, 30 bytes a line) and C include output (`-i`,
+  with the file name made an identifier and a `_len` line). It reverses
+  a dump or plain hex. Output is a stream, so a dump whose offsets go
+  backwards or jump more than 16 MiB ahead has those lines skipped and
+  reported: the fuzzer found that `ffffffff:` would otherwise pad 4 GiB.
+  `xxd` takes `-p -i -r -u -c -g -s -l`. 9 host cases pass, including a
+  700-byte round trip in both styles with input split mid-line, and fuzz
+  target `xxd` dumps, reverses and compares each input (20,000
+  sanitized runs). QEMU checks the layouts, and a dump of `TSORT.ELF`
+  reversed back byte for byte. That round trip found that a shell
+  redirect holds far less than SED.ELF's 115 KiB dump. Open: `-b` (bits)
+  and `-e` (little-endian groups).
 
 - **675 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `lib/json_patch.c` builds JSON trees from `lib/json.c`'s events,

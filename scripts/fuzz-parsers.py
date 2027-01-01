@@ -38,6 +38,7 @@ TARGETS = {
     "markdown": ["user/runtime/markdown.c"],
     "netpbm": ["lib/image_pnm.c"],
     "json_patch": ["lib/json_patch.c", "lib/json.c"],
+    "xxd": ["user/runtime/xxd_engine.c"],
 }
 
 
@@ -213,6 +214,9 @@ def seeds(name):
     elif name == "json_patch":
         yield "patch", b'{"foo":{"bar":"baz","waldo":"fred"},"qux":[1,2]}\0[{"op":"move","from":"/foo/waldo","path":"/qux/-"},{"op":"test","path":"/qux/2","value":"fred"},{"op":"copy","from":"/foo","path":"/x"}]'
         yield "merge", b'{"a":{"b":"c"},"l":[1]}\0{"a":{"b":null,"d":"\\u00e9"},"l":null}'
+    elif name == "xxd":
+        yield "binary", bytes(range(256))
+        yield "dump", b"00000000: 6865 6c6c 6f0a                           hello.\n00000010: 41  A\n"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

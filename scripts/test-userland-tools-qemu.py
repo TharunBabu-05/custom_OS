@@ -381,12 +381,32 @@ def check_json(guest):
     print("PASS: ujq RFC 6902 patch, RFC 7386 merge and a failing test operation.", flush=True)
 
 
+def check_xxd(guest):
+    """Task 676: xxd dumps, plain and include output, and the reverse."""
+    run(guest, "echo hello > /tmp/x1")
+    run(guest, "xxd /tmp/x1", [r"^00000000: 6865 6c6c 6f0a                           hello\.$"])
+    run(guest, "xxd -p /tmp/x1", [r"^68656c6c6f0a$"])
+    run(guest, "xxd -i /tmp/x1", [r"^unsigned char _tmp_x1\[\] = \{$", r"^  0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x0a$",
+                                   r"^unsigned int _tmp_x1_len = 6;$"])
+    run(guest, "xxd -s 1 -l 3 /tmp/x1", [r"^00000001: 656c 6c   +ell$"])
+    # A dump is about four times its input: /tmp files hold 4 KiB and a shell
+    # redirect far less than SED.ELF's 115 KiB dump, so TSORT.ELF goes to /data.
+    run(guest, "xxd /boot/TSORT.ELF > /data/x2")
+    run(guest, "xxd -r /data/x2 > /data/x3")
+    run(guest, "cmp /boot/TSORT.ELF /data/x3")
+    guest.send("rm /tmp/x1")
+    guest.send("rm /data/x2")
+    guest.send("rm /data/x3")
+    print("PASS: xxd layout, -p, -i, -s/-l, and a dump of TSORT.ELF reversed back byte for byte.", flush=True)
+
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
             "shuf": check_shuf, "look": check_look, "dc": check_dc, "life": check_life,
             "markdown": check_markdown,
-            "images": check_images, "json": check_json}
+            "images": check_images, "json": check_json,
+            "xxd": check_xxd}
 
 
 def main():
