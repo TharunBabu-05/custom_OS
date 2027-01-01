@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 import re
 import runpy
+import socket
 import subprocess
 import sys
 import tempfile
@@ -51,17 +52,77 @@ def enable_area(guest, index, virtio_storage):
     raise RuntimeError(f"{command!r} did not complete:\n" + "\n".join(guest.recent))
 
 
-def boot(kernel, disk, virtio_storage=False):
+def boot(kernel, disk, virtio_storage=False, *, qmp_port=None):
     args = [str(DIAG["QEMU"]), "-M", "virt-9.2,virtualization=on,secure=off", "-cpu", "cortex-a76", "-smp", "1",
             "-m", "256", "-display", "none", "-monitor", "none", "-net", "none", "-serial", "stdio", "-kernel",
             str(kernel), "-append", "ouros.startup=monitor", "-global", "virtio-mmio.force-legacy=false", "-device",
-            "virtio-rng-device", "-drive", f"file={disk},if=none,format=raw,id=media"]
+            "virtio-rng-device"]
+    if qmp_port is None:
+        args.extend(["-drive", f"file={disk},if=none,format=raw,id=media"])
+    else:
+        filename = disk.as_posix().replace(",", ",,")
+        args.extend(["-drive", f"file=blkdebug::{filename},if=none,format=qcow2,id=media",
+                     "-qmp", f"tcp:127.0.0.1:{qmp_port}"])
     if virtio_storage:
         args.extend(["-device", "virtio-blk-device,drive=media"])
     else:
         args.extend(["-device", "qemu-xhci,id=xhci,p3=0", "-device", "usb-storage,bus=xhci.0,drive=media"])
     return subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def mount_data(guest):
+    guest.wait("Kernel monitor ready")
+    time.sleep(0.3)
+    guest.check("irqinit", "GICv2 initialization")
+    guest.check("timerstart", "Periodic physical timer started")
+    guest.check("storageinit", "/boot: FAT32")
+    guest.check("datainit", "/data: OurFS v7", 180)
+    guest.check("datawrite on", "/data: OurFS v7 writable")
+
+
+def flush_deadline(kernel, image):
+    """Pause a real VirtIO durability operation beyond the ordinary I/O deadline."""
+    qmp = runpy.run_path(str(ROOT / "scripts/test-x86_64.py"))["qmp_request"]
+    with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory, socket.socket() as listener:
+        raw = Path(directory) / "flush.img"
+        disk = Path(directory) / "flush.qcow2"
+        subprocess.run([sys.executable, str(ROOT / "scripts/mkfs-v7.py"), str(image), str(raw),
+                        "--data-mib", "32", "--large-index"], check=True, stdout=subprocess.DEVNULL)
+        qemu_img = DIAG["QEMU"].with_name("qemu-img" + DIAG["QEMU"].suffix)
+        subprocess.run([str(qemu_img), "convert", "-f", "raw", "-O", "qcow2", str(raw), str(disk)], check=True)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(15)
+        with boot(kernel, disk, True, qmp_port=listener.getsockname()[1]) as process:
+            try:
+                connection, _ = listener.accept()
+                with connection, connection.makefile("rwb") as channel:
+                    connection.settimeout(15)
+                    assert "QMP" in json.loads(channel.readline())
+                    qmp(channel, "qmp_capabilities")
+
+                    def block_command(command):
+                        result = qmp(channel, "human-monitor-command",
+                                     {"command-line": f'qemu-io media "{command}"'})
+                        if result:
+                            raise RuntimeError(f"QEMU block command {command!r}: {result}")
+
+                    guest = Console(process)
+                    mount_data(guest)
+                    block_command("break flush_to_os delayed")
+                    guest.send("swapon /data/delayed-swap 1")
+                    guest.wait("blkdebug: Suspended request 'delayed'")
+                    time.sleep(3)
+                    block_command("resume delayed")
+                    result = guest.wait("Disk swap enabled.", 15)
+                    assert result == "Disk swap enabled.", result
+                    guest.check("swapoff", "Disk swap disabled.", 30)
+                    guest.check("datacheck", "PASS: OurFS v7 inode reachability", 60)
+            finally:
+                process.kill()
+                process.wait()
+    print("PASS: VirtIO swap creation waited for a deliberately delayed durability flush.", flush=True)
 
 
 def run(kernel, image, mib, virtio_storage=False):
@@ -72,13 +133,7 @@ def run(kernel, image, mib, virtio_storage=False):
         with boot(kernel, disk, virtio_storage) as process:
             guest = Console(process)
             try:
-                guest.wait("Kernel monitor ready")
-                time.sleep(0.3)
-                guest.check("irqinit", "GICv2 initialization")
-                guest.check("timerstart", "Periodic physical timer started")
-                guest.check("storageinit", "/boot: FAT32")
-                guest.check("datainit", "/data: OurFS v7", 180)
-                guest.check("datawrite on", "/data")
+                mount_data(guest)
                 for i in range(AREAS):
                     enable_area(guest, i, virtio_storage)
                 if virtio_storage:
@@ -122,5 +177,10 @@ if __name__ == "__main__":
     parser.add_argument("--kernel", type=Path, default=ROOT / "build/handoff-test/kernel.bin")
     parser.add_argument("--mib", type=int, default=768)
     parser.add_argument("--virtio-storage", action="store_true")
+    parser.add_argument("--flush-only", action="store_true", help="only verify delayed VirtIO flush completion")
     options = parser.parse_args()
-    run(options.kernel.resolve(), options.image.resolve(), options.mib, options.virtio_storage)
+    kernel, image = options.kernel.resolve(), options.image.resolve()
+    if options.virtio_storage or options.flush_only:
+        flush_deadline(kernel, image)
+    if not options.flush_only:
+        run(kernel, image, options.mib, options.virtio_storage)

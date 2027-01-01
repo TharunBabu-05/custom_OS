@@ -175,8 +175,11 @@ transfer_once(unsigned type, uint64_t lba, const unsigned char *input, unsigned 
     io_barrier();
     wr(0x50, 0);
     uint64_t start = timer_ticks(), hz = timer_frequency();
+    /* A flush may drain dirty host storage, as with USB SYNCHRONIZE CACHE.
+     * Keep the ordinary transfer deadline and bound flushes separately. */
+    uint64_t wait = hz * (type == BLK_FLUSH ? 30 : 2);
     while (used.index == previous) {
-        if (timer_ticks() - start >= hz * 2) {
+        if (timer_ticks() - start >= wait) {
             ready = false;
             wr(0x70, rd(0x70) | 128);
 #if !defined(__riscv)
@@ -185,7 +188,7 @@ transfer_once(unsigned type, uint64_t lba, const unsigned char *input, unsigned 
             return BLOCK_TIMEOUT;
         }
 #if !defined(__riscv)
-        if (interrupt_wait) { irq_idle_wait(flags, start + hz * 2, true); }
+        if (interrupt_wait) { irq_idle_wait(flags, start + wait, true); }
 #endif
     }
     io_barrier();

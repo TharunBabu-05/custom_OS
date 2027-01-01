@@ -188,7 +188,7 @@
     },
     "WPA3 Wi-Fi, DNS and ping": {
       "maturity": "works",
-      "source_sha256": "b83c77897d7dd43a761ae7cd212dd7bca2cbaa09d485163b87339375f48a600d",
+      "source_sha256": "187059f0d839ca3eab047e71af0a69259c2f840a0007b7828eccd754a01332eb",
       "physical_captures": 3,
       "documentation_links": 0,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
