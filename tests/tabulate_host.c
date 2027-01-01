@@ -84,6 +84,24 @@ int main(void)
         ++failed;
     }
     used = 0;
+    /* A loop is broken at one of its own nodes: c, which only follows a, must not come first. */
+    static const char *const p4[] = {"a", "b", "b", "a", "a", "c"};
+    ++total;
+    if (tsort(p4, 6) != 1 || strcmp(output, "a\nb\nc\n") ||
+        strcmp(errors, "tsort: input contains a loop:\ntsort: a\ntsort: b\n")) {
+        printf("FAIL tsort loop exit: [%s] [%s]\n", output, errors);
+        ++failed;
+    }
+    used = 0;
+    /* A longer loop is reported in edge order. */
+    static const char *const p5[] = {"x", "a", "a", "b", "b", "c", "c", "a"};
+    ++total;
+    if (tsort(p5, 8) != 1 || strcmp(output, "x\na\nb\nc\n") ||
+        strcmp(errors, "tsort: input contains a loop:\ntsort: a\ntsort: b\ntsort: c\n")) {
+        printf("FAIL tsort three-loop: [%s] [%s]\n", output, errors);
+        ++failed;
+    }
+    used = 0;
     /* Every edge of a larger graph is respected. */
     static const char *const p3[] = {"shirt", "tie",  "tie",  "jacket", "socks", "shoes", "pants",       "shoes",
                                      "pants", "belt", "belt", "jacket", "shirt", "belt",  "undershorts", "pants"};

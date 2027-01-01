@@ -165,28 +165,38 @@ int tb_tsort(struct tb_graph *g, tb_write out, tb_write diagnostics, void *conte
             if (!g->done[i] && !g->indegree[i]) { pick = i; }
         }
         if (pick == g->nodes) {
-            /* A loop: walk predecessors-free edges from the first remaining node until one repeats. */
+            /* A loop: every remaining node has a remaining predecessor, so walking
+             * predecessors from the first remaining node must repeat a node, and the
+             * repeat lies on a loop. (Successors may lead out of the loop to a node
+             * that only follows it.) */
             unsigned start = 0;
             while (g->done[start]) { ++start; }
-            unsigned walk[TB_NODES], steps = 0, at = start;
+            static unsigned walk[TB_NODES], predecessor[TB_NODES];
             static bool seen[TB_NODES];
-            for (unsigned i = 0; i < g->nodes; ++i) { seen[i] = false; }
+            /* One pass over the edges: each node's first remaining predecessor in order of appearance. */
+            for (unsigned i = 0; i < g->nodes; ++i) {
+                seen[i] = false;
+                predecessor[i] = TB_NODES;
+            }
+            for (unsigned p = 0; p < g->nodes; ++p) {
+                if (g->done[p]) { continue; }
+                for (unsigned e = g->first_edge[p]; e != TB_EDGES; e = g->edge_next[e]) {
+                    if (predecessor[g->edge_to[e]] == TB_NODES) { predecessor[g->edge_to[e]] = p; }
+                }
+            }
+            unsigned steps = 0, at = start;
             while (!seen[at]) {
                 seen[at] = true;
                 walk[steps++] = at;
-                unsigned next = at;
-                for (unsigned e = g->first_edge[at]; e != TB_EDGES; e = g->edge_next[e]) {
-                    if (!g->done[g->edge_to[e]]) {
-                        next = g->edge_to[e];
-                        break;
-                    }
-                }
-                at = next;
+                /* indegree counts remaining predecessors only, so one exists. */
+                at = predecessor[at] == TB_NODES ? at : predecessor[at];
             }
             unsigned first = 0;
             while (walk[first] != at) { ++first; }
+            /* The walk ran against the edges: report the loop from at along them. */
             if (diagnostics && diagnostics(context, "tsort: input contains a loop:\n", 30)) {
-                for (unsigned i = first; i < steps; ++i) {
+                (void)write_name(g, at, "tsort: ", diagnostics, context);
+                for (unsigned i = steps - 1; i > first; --i) {
                     (void)write_name(g, walk[i], "tsort: ", diagnostics, context);
                 }
             }
