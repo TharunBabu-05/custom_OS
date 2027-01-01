@@ -614,6 +614,25 @@ static bool receive(unsigned socket, int canvas)
     if (msg.fd >= 0) { (void)uos_nfd_close((unsigned)msg.fd); }
     return true;
 }
+static int window_at(int x, int y)
+{
+    int slot = -1;
+    for (unsigned i = 0; i < GUI_WINDOWS; ++i) {
+        const struct window *win = &desktop.windows[i];
+        if (in_workspace(win) && !win->minimized && ui_contains(win->rect, x, y) &&
+            (slot < 0 || win->order > desktop.windows[slot].order)) {
+            slot = (int)i;
+        }
+    }
+    return slot;
+}
+
+static struct ui_rect window_content(const struct window *win)
+{
+    const struct ui_rect r = win->rect;
+    return (struct ui_rect){r.x + 1, r.y + TITLE, r.w - 2, r.h - TITLE - 1};
+}
+
 static bool input(unsigned socket, int canvas, struct canvas_input event)
 {
     bool repaint = false;
@@ -740,14 +759,7 @@ static bool input(unsigned socket, int canvas, struct canvas_input event)
                 desktop.buttons = event.buttons;
                 return render(canvas, screen);
             }
-            int slot = -1;
-            for (unsigned i = 0; i < GUI_WINDOWS; ++i) {
-                struct window *win = &desktop.windows[i];
-                if (in_workspace(win) && !win->minimized && ui_contains(win->rect, event.x, event.y) &&
-                    (slot < 0 || win->order > desktop.windows[slot].order)) {
-                    slot = (int)i;
-                }
-            }
+            int slot = window_at(event.x, event.y);
             desktop.focus = slot;
             if (slot >= 0) {
                 struct window *win = &desktop.windows[slot];
@@ -806,20 +818,23 @@ static bool input(unsigned socket, int canvas, struct canvas_input event)
         }
         desktop.buttons = event.buttons;
     }
+    bool gesture = event.kind == CANVAS_SCROLL || event.kind == CANVAS_ZOOM;
     int target = event.kind == CANVAS_POINTER ? desktop.capture : desktop.focus;
+    if (gesture) {
+        if (desktop.launcher || desktop.open_file || event.y >= WORK_HEIGHT) { return true; }
+        target = window_at(event.x, event.y);
+        if (target < 0 || !ui_contains(window_content(&desktop.windows[target]), event.x, event.y)) { return true; }
+    }
     if (event.kind == CANVAS_POINTER && target < 0 && !event.buttons && desktop.focus >= 0) {
-        const struct ui_rect r = desktop.windows[desktop.focus].rect;
-        if (ui_contains((struct ui_rect){r.x + 1, r.y + TITLE, r.w - 2, r.h - TITLE - 1}, event.x, event.y)) {
-            target = desktop.focus;
-        }
+        if (ui_contains(window_content(&desktop.windows[desktop.focus]), event.x, event.y)) { target = desktop.focus; }
     }
     if (event.kind == CANVAS_POINTER && !(event.buttons & 1)) { desktop.capture = -1; }
     if (target >= 0 && desktop.drag < 0) {
         struct window *win = &desktop.windows[target];
-        if (event.kind == CANVAS_POINTER) {
-            event.x = clamp((event.x - win->rect.x - 1) * GUI_WIDTH / (win->rect.w - 2), 0, GUI_WIDTH - 1);
-            event.y =
-                clamp((event.y - win->rect.y - TITLE) * GUI_HEIGHT / (win->rect.h - TITLE - 1), 0, GUI_HEIGHT - 1);
+        if (gesture || event.kind == CANVAS_POINTER) {
+            const struct ui_rect content = window_content(win);
+            event.x = clamp((event.x - content.x) * GUI_WIDTH / content.w, 0, GUI_WIDTH - 1);
+            event.y = clamp((event.y - content.y) * GUI_HEIGHT / content.h, 0, GUI_HEIGHT - 1);
         }
         struct gui_message message = {.version = GUI_VERSION, .op = GUI_INPUT, .event = event};
         reply(socket, win->peer, &message);

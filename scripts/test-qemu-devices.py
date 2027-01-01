@@ -147,6 +147,18 @@ class Guest:
         ])
         time.sleep(0.25)
 
+    def touch(self, kind, contacts):
+        events = []
+        for slot, x, y in contacts:
+            contact = {"slot": slot, "tracking-id": -1 if kind == "end" else slot + 1}
+            events.append({"type": "mtt", "data": dict(contact, type=kind, axis="x", value=0)})
+            if kind != "end":
+                for axis, coordinate, limit in (("x", x, self.width), ("y", y, self.height)):
+                    events.append({"type": "mtt", "data": dict(contact, type="data", axis=axis,
+                                                                 value=coordinate * 32767 // (limit - 1))})
+        self.rpc("input-send-event", events=events)
+        time.sleep(0.15)
+
     def close(self):
         self.qmp.close()
         while True:
@@ -481,8 +493,28 @@ def ourgui(guest):
     guest.await_screen("ourgui-viewer-open",
                        lambda screen: pixel(screen,886,420)==bytes((40,86,154)),
                        "The text viewer did not appear")
-    guest.pointer(910,450,True)
-    guest.pointer(910,450,False)
+    guest.pointer(930,450,True)
+    guest.pointer(930,450,False)
+
+    def text_region(view):
+        return region(view, 887, 430, 916, 484)
+
+    baseline = text_region(guest.screenshot("ourgui-viewer-baseline"))
+    contacts = [(0, 885, 445), (1, 975, 445)]
+    guest.touch("begin", contacts)
+    guest.touch("update", [(0, 885, 472), (1, 975, 472)])
+    guest.await_screen("ourgui-viewer-scroll", lambda view: text_region(view) != baseline,
+                       "Two-finger scroll did not reach the document viewer")
+    guest.touch("update", contacts)
+    guest.await_screen("ourgui-viewer-scroll-back", lambda view: text_region(view) == baseline,
+                       "Reverse scroll did not restore the document view")
+    guest.touch("update", [(0, 795, 445), (1, 1065, 445)])
+    guest.await_screen("ourgui-viewer-zoom", lambda view: text_region(view) != baseline,
+                       "Pinch did not reach the document viewer")
+    guest.touch("update", contacts)
+    guest.await_screen("ourgui-viewer-zoom-back", lambda view: text_region(view) == baseline,
+                       "Reverse pinch did not restore the document scale")
+    guest.touch("end", contacts)
     guest.keyboard(["q"])
     guest.await_screen("ourgui-viewer-closed",
                        lambda screen: pixel(screen,886,420)==bytes((20,32,44)),
@@ -497,7 +529,7 @@ def ourgui(guest):
     guest.wait("App resources restored")
     guest.send("fileinfo")
     guest.wait("Open files: 0/16")
-    print("PASS: the asynchronous text viewer rendered and closed.")
+    print("PASS: the asynchronous text viewer scrolled and zoomed with multitouch, then closed.")
 
 
 def desktop_v2(guest):
@@ -1273,6 +1305,8 @@ def run(image, focus, mode=(1280, 800), *, recover=False, block_debug=None):
                           "-device", f"usb-storage,bus=xhci.0,port={disk_port},drive=boot"])
     else:
         arguments.extend(["-device", "virtio-keyboard-device", "-device", "virtio-tablet-device"])
+    if focus == "ourgui":
+        arguments.extend(["-device", "virtio-multitouch-device"])
     if focus=="desktop-daily":
         arguments.extend(["-device","virtio-rng-device"])
     if focus in ("desktop-development", "desktop-daily", "desktop-files"):

@@ -188,6 +188,25 @@ static void show_document(
     }
 }
 
+static void scroll_document(const struct document *doc, int steps, size_t *line, unsigned *y)
+{
+    if (!doc->text) {
+        const int next = (int)*y - steps * 4;
+        *y = next < 0 ? 0 : next > 4096 ? 4096 : (unsigned)next;
+        return;
+    }
+    while (steps < 0) {
+        *line = next_line(doc, *line);
+        ++steps;
+    }
+    const unsigned char *text = doc->raw;
+    while (steps > 0 && *line) {
+        --*line;
+        while (*line && text[*line - 1] != '\n') { --*line; }
+        --steps;
+    }
+}
+
 static int view_document(const char *path, bool check)
 {
     struct gui_client window;
@@ -254,41 +273,38 @@ static int view_document(const char *path, bool check)
             if (check && state == DOC_FAILED) { break; }
         }
         struct canvas_input event;
-        if (!gui_next(&window, &event, 50) || event.kind != CANVAS_KEY) { continue; }
-        if (event.key == 'q' || event.key == 27 || event.key == CANVAS_CLOSE) {
+        if (!gui_next(&window, &event, 50)) { continue; }
+        if (event.kind == CANVAS_KEY && (event.key == 'q' || event.key == 27 || event.key == CANVAS_CLOSE)) {
             cancelled = true;
             break;
         }
         if (state != DOC_READY) { continue; }
-        switch (event.key) {
-            case '+':
-            case '=':
-                if (zoom < 4) { ++zoom; }
-                break;
-            case '-':
-                if (zoom > 1) { --zoom; }
-                break;
-            case UOS_KEY_LEFT: x = x > 4 ? x - 4 : 0; break;
-            case UOS_KEY_RIGHT:
-                if (x < 4096) { x += 4; }
-                break;
-            case UOS_KEY_DOWN:
-                if (doc.text) {
-                    line = next_line(&doc, line);
-                } else if (y < 4096) {
-                    y += 4;
-                }
-                break;
-            case UOS_KEY_UP:
-                if (!doc.text) {
-                    y = y > 4 ? y - 4 : 0;
-                } else if (line) {
-                    const unsigned char *p = doc.raw;
-                    --line;
-                    while (line && p[line - 1] != '\n') { --line; }
-                }
-                break;
-            default: continue;
+        if (event.kind == CANVAS_SCROLL) {
+            if (event.key < -127 || event.key > 127 || !event.key) { continue; }
+            scroll_document(&doc, event.key, &line, &y);
+        } else {
+            int key = event.key;
+            if (event.kind == CANVAS_ZOOM && key) {
+                key = key > 0 ? '+' : '-';
+            } else if (event.kind != CANVAS_KEY) {
+                continue;
+            }
+            switch (key) {
+                case '+':
+                case '=':
+                    if (zoom < 4) { ++zoom; }
+                    break;
+                case '-':
+                    if (zoom > 1) { --zoom; }
+                    break;
+                case UOS_KEY_LEFT: x = x > 4 ? x - 4 : 0; break;
+                case UOS_KEY_RIGHT:
+                    if (x < 4096) { x += 4; }
+                    break;
+                case UOS_KEY_DOWN: scroll_document(&doc, -1, &line, &y); break;
+                case UOS_KEY_UP: scroll_document(&doc, 1, &line, &y); break;
+                default: continue;
+            }
         }
         show_document(&window, &doc, zoom, x, y, line);
         ok = gui_present(&window, full);

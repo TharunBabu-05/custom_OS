@@ -209,7 +209,7 @@ what is still open.
   rebooted the host and restored four vCPUs with working guest SGIs, disk
   contents and networking. The standard two-vCPU suite passed as well.
 
-- **602 (2026-12-31), partial.** The VirtIO GPU negotiates EDID support,
+- **602 (2027-01-01), partial.** The VirtIO GPU negotiates EDID support,
   validates the declared EDID blocks and reports every configured output
   with `gpu outputs`. `gpu display WIDTH HEIGHT OUTPUT` selects a single
   output; `gpu display 400 256 span` presents an 800×256 desktop through
@@ -227,8 +227,12 @@ what is still open.
   split reports, drag cancellation, scroll and both pinch directions.
   QEMU injected a tap, two-contact scroll and pinch through the VirtIO
   multitouch device and verified all three gesture counters and cursor
-  teardown. A live display disconnect/reconnect test, user-space gesture
-  routing and physical HDMI capture remain open.
+  teardown. The canvas also delivers signed scroll and zoom steps to
+  OurGUI. The compositor routes them to the visible window under the
+  gesture center. The document viewer handles both events, and QEMU
+  verified that reversing each gesture restores the original pixels.
+  A live display disconnect/reconnect test and physical HDMI capture
+  remain open.
 
 - **586 (2026-12-31), partial.** The AArch64 `tcpscale` profile expands the
   four-slot TCP table on demand to a ceiling of 1,024 stable slots, retaining

@@ -1275,7 +1275,7 @@ bool fb_desktop_key(int key)
     return consumed;
 }
 
-static void desktop_pointer(int x, int y, bool absolute, unsigned buttons, int wheel)
+static void desktop_pointer(int x, int y, bool absolute, unsigned buttons, int wheel, int zoom)
 {
     if (lock.active) {
         desktop.buttons = buttons;
@@ -1307,6 +1307,10 @@ static void desktop_pointer(int x, int y, bool absolute, unsigned buttons, int w
         bool inside = cx >= 0 && cx < CANVAS_WIDTH && cy >= 0 && cy < CANVAS_HEIGHT;
         if (down && (changed & 1)) { canvas.focus = inside; }
         if (canvas.focus && (inside || desktop.pressed)) {
+            if (inside && (wheel || zoom)) {
+                canvas_event((struct canvas_input){
+                    .kind = zoom ? CANVAS_ZOOM : CANVAS_SCROLL, .x = cx, .y = cy, .key = zoom ? zoom : wheel});
+            }
             canvas_event((struct canvas_input){
                 .kind = CANVAS_POINTER,
                 .buttons = buttons,
@@ -1315,6 +1319,10 @@ static void desktop_pointer(int x, int y, bool absolute, unsigned buttons, int w
             desktop.pressed = down;
             return;
         }
+    }
+    if (zoom && desktop.large_text != (zoom > 0)) {
+        desktop.large_text = zoom > 0;
+        damage(screen());
     }
     if (wheel && browser.open && browser.listing && ui_contains(files_rect, x, y)) {
         (void)browser_key(wheel < 0 ? CONSOLE_KEY_RIGHT : CONSOLE_KEY_LEFT);
@@ -1383,27 +1391,22 @@ void fb_desktop_pointer(int x, int y, bool absolute, unsigned buttons, int wheel
 {
     if (!desktop.active) { return; }
     struct desktop_identity previous = desktop_fs_enter();
-    desktop_pointer(x, y, absolute, buttons, wheel);
+    desktop_pointer(x, y, absolute, buttons, wheel, 0);
     vfs_identity(previous.uid, previous.gid);
 }
 
 void fb_desktop_gesture(const struct input_gesture *gesture)
 {
     if (!desktop.active || lock.active) { return; }
+    struct desktop_identity previous = desktop_fs_enter();
     if (gesture->tap) {
         ++desktop.touch_taps;
-        fb_desktop_pointer(gesture->x, gesture->y, true, 1, 0);
+        desktop_pointer(gesture->x, gesture->y, true, 1, 0, 0);
     }
     if (gesture->wheel) { ++desktop.touch_scrolls; }
-    if (gesture->zoom) {
-        ++desktop.touch_pinches;
-        bool large = gesture->zoom > 0;
-        if (large != desktop.large_text) {
-            desktop.large_text = large;
-            damage(screen());
-        }
-    }
-    fb_desktop_pointer(gesture->x, gesture->y, true, 0, gesture->wheel);
+    if (gesture->zoom) { ++desktop.touch_pinches; }
+    desktop_pointer(gesture->x, gesture->y, true, 0, gesture->wheel, gesture->zoom);
+    vfs_identity(previous.uid, previous.gid);
 }
 
 int fb_desktop_focus_key(void)
