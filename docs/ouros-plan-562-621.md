@@ -407,8 +407,14 @@ what is still open.
   check, AArch64 tickless and fair scheduling, and Pi 5 header build
   also passed. RV64 replayed ten syscall regression inputs and matched
   all 25 existing conformance verdicts, then ran 16,841 fuzz inputs
-  without timeouts or child faults. The existing per-architecture
-  conformance differences still need the runtime migration to close.
+  without timeouts or child faults. The RV64 runtime now implements
+  `waitpid` for a named child or any child, including `WNOHANG` and
+  encoded exit and fault status. Invalid result addresses leave the
+  child available for collection. QEMU exercised those cases and
+  verified that `WNOHANG` returns while a child's file-lock wait is
+  pending, and that a normal wait collects it after the lock timeout.
+  The remaining conformance differences and shared-core migration
+  are still open.
 
 - **581 (2026-12-30), done on AArch64 QEMU.** A single eligible fair task on the boot
   CPU uses an absolute deadline instead of the periodic timer. The

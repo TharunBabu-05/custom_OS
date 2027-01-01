@@ -89,6 +89,7 @@ def volume_check(qemu, kernel, disk, work, compiler):
         guest.expect("cat /data/docs/replay.txt", r"^v7-replayed-payload$")
         guest.app("run /boot/RVMAP.ELF", "PASS: RV64 shared anonymous fork and private COW.")
         guest.app("run /boot/RVV7.ELF", r"^PASS: RV64 v7 descriptor")
+        guest.app("run /boot/RVV7.ELF pending", r"^PASS: RV64 waitpid leaves a pending child alone")
         guest.expect("mkdir /data/docs/test && echo created", r"^created$")
         guest.app("echo rv64-v7-durable > /data/docs/test/incoming")
         guest.expect("mv /data/docs/test/incoming /data/docs/test/final && echo published", r"^published$")

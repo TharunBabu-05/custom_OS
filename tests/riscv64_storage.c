@@ -39,12 +39,32 @@ static int stream_check(const char *mode)
     return 0;
 }
 
+static int waitpid_pending(void)
+{
+    int64_t fd = uos_nfd_open("/data/docs/replay.txt", UOS_READ);
+    struct uos_file_lock lock = {.length = 1, .mode = UOS_LOCK_EXCLUSIVE};
+    if (fd < 0 || uos_nfd_lock((unsigned)fd, &lock)) { return 12; }
+    int64_t child = uos_fork();
+    if (!child) {
+        lock.timeout_ms = 1000;
+        return uos_nfd_lock((unsigned)fd, &lock) == UOS_ETIMEDOUT ? 42 : 13;
+    }
+    int status = -1;
+    if (child < 0 || uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, UOS_WNOHANG, 0) || status != -1 ||
+        uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, 0, 0) != child || status != 42 << 8 ||
+        uos_nfd_close((unsigned)fd)) {
+        return 14;
+    }
+    uos_puts("PASS: RV64 waitpid leaves a pending child alone with WNOHANG and reaps it after a blocking wait.\n");
+    return 0;
+}
+
 int app_main(void)
 {
     if (uos_argc() == 2) {
         char mode[8];
         if (uos_arg(1, mode, sizeof(mode)) <= 0) { return 2; }
-        return stream_check(mode);
+        return mode[0] == 'p' ? waitpid_pending() : stream_check(mode);
     }
     const char path[] = "/data/docs/descriptor";
     int64_t file = uos_open(path, UOS_READ | UOS_WRITE | UOS_CREATE | UOS_TRUNC);

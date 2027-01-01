@@ -271,6 +271,29 @@ static int64_t policy_restrict(struct app *p, uint64_t a, uint64_t b, uint64_t c
     return 0;
 }
 
+static void refresh_wait_child(struct app *p)
+{
+    if (p->child_pending && rv_time() >= (p + 1)->record_until) { rv_resume_record_child(p, false); }
+}
+
+static int64_t rv_waitpid(struct app *p, uint64_t pid, uint64_t address, uint64_t options)
+{
+    if (options > UOS_WNOHANG || (!pid || (pid > INT64_MAX && pid != UINT64_MAX))) { return UOS_ERROR; }
+    if (address && !rv_check_user_range(p, address, sizeof(int), USER_R | USER_W)) { return UOS_EFAULT; }
+    if (!p->child || (pid != p->child && pid != UINT64_MAX)) { return UOS_ECHILD; }
+    if (options & UOS_WNOHANG) {
+        refresh_wait_child(p);
+        if (p->child_pending) { return 0; }
+    } else {
+        rv_resume_record_child(p, true);
+    }
+    int status = p->child_fault.fault.reason == UOS_STOP_FAULT ? UOS_SIGSEGV : (p->child_status & 255) << 8;
+    if (address && !rv_copy_to_user(p, address, &status, sizeof(status))) { return UOS_EFAULT; }
+    int64_t collected = (int64_t)p->child;
+    p->child = 0;
+    return collected;
+}
+
 int64_t rv_syscall(struct app *p, struct exception_frame *frame)
 {
     uint64_t *regs = frame->regs;
@@ -613,6 +636,7 @@ int64_t rv_syscall(struct app *p, struct exception_frame *frame)
             rv_resume_record_child(p, true);
             p->child = 0;
             return p->child_status;
+        case UOS_SYS_WAITPID: return rv_waitpid(p, a, b, c);
         case UOS_SYS_CHILD_FAULT:
         case UOS_SYS_CHILD_CORE: {
             if (!a || a != p->child) { return UOS_ECHILD; }
@@ -632,7 +656,7 @@ int64_t rv_syscall(struct app *p, struct exception_frame *frame)
         }
         case UOS_SYS_CHILD_POLL: {
             if (!a || a != p->child) { return UOS_ECHILD; }
-            if (p->child_pending && rv_time() >= (p + 1)->record_until) { rv_resume_record_child(p, false); }
+            refresh_wait_child(p);
             struct uos_child_info info = {
                 .pid = a,
                 .state = p->child_pending ? UOS_PROCESS_FILE_LOCK_WAIT : UOS_PROCESS_EXITED,

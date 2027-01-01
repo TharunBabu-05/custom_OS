@@ -4,6 +4,30 @@
 static volatile unsigned initialized = 17;
 static volatile unsigned zeroed;
 #if defined(__riscv)
+static int rv_waitpid_check(void)
+{
+    int status = -1;
+    int64_t child = uos_fork();
+    if (!child) { exit(42); }
+    if (child < 0 || uos_call4(UOS_SYS_WAITPID, (uint64_t)child, 1, 0, 0) != UOS_EFAULT ||
+        uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, 2, 0) != UOS_ERROR ||
+        uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, UOS_WNOHANG, 0) != child || status != 42 << 8 ||
+        uos_wait((uint64_t)child) != UOS_ECHILD) {
+        return 19;
+    }
+    child = uos_fork();
+    if (!child) {
+        __asm__ volatile("unimp");
+        exit(1);
+    }
+    if (child < 0 || uos_call4(UOS_SYS_WAITPID, UINT64_MAX, (uintptr_t)&status, 0, 0) != child ||
+        status != UOS_SIGSEGV || uos_call4(UOS_SYS_WAITPID, UINT64_MAX, 0, UOS_WNOHANG, 0) != UOS_ECHILD) {
+        return 20;
+    }
+    uos_puts("PASS: RV64 waitpid status, any-child selection and failed copyout preserve reaping rules.\n");
+    return 0;
+}
+
 static int rv_cow_check(void)
 {
     enum { PAGE = 4096 };
@@ -127,6 +151,8 @@ int app_main(void)
         uos_puts("FAIL: RV64 PID namespace lifecycle\n");
         return 18;
     }
+    result = rv_waitpid_check();
+    if (result) { return result; }
     uos_puts("PASS: RV64 PID namespace IDs, nested visibility and teardown.\n");
     uos_puts("PASS: RV64 fork resumed a child with private stack and writable ELF data.\n");
 #endif
