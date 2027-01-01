@@ -27,8 +27,8 @@ struct description {
     struct vfs_mount_ref *mount;
     void *snapshot;
     unsigned char *checked_page;
-    uint64_t checked_revision;
-    uint32_t checked_offset, checked_bytes;
+    uint64_t checked_revision, checked_offset;
+    uint32_t checked_bytes;
     unsigned kind, v7_inode;
     bool plan_attempted, writeback_failed;
 };
@@ -510,12 +510,14 @@ kfile_open_in(uint64_t owner, const char *root, const char *cwd, const char *pat
         r = FS_BUSY;
         goto out;
     }
-    uint32_t bytes = 0;
+    uint64_t bytes = 0;
     void *snapshot = NULL;
     if (ops) {
         if (virtual_node.kind == VFS_SNAPSHOT_FILE) {
-            r = ops->snapshot(absolute, &snapshot, &bytes);
+            uint32_t snapshot_bytes;
+            r = ops->snapshot(absolute, &snapshot, &snapshot_bytes);
             if (r != FS_OK) { goto out; }
+            bytes = snapshot_bytes;
         } else {
             if (virtual_node.bytes > UINT32_MAX) {
                 r = FS_FILE_TOO_LARGE;
@@ -524,8 +526,12 @@ kfile_open_in(uint64_t owner, const char *root, const char *cwd, const char *pat
             bytes = (uint32_t)virtual_node.bytes;
         }
     } else if (!missing) {
-        r = vfs_file_size(absolute, &bytes);
+        r = vfs_file_bytes(absolute, &bytes);
         if (r != FS_OK) { goto out; }
+        if (bytes > UINT32_MAX && !vfs_on_v7(absolute)) {
+            r = FS_FILE_TOO_LARGE;
+            goto out;
+        }
     }
     uint32_t read_limit = vfs_on_boot(absolute) ? VFS_BOOT_FILE_MAX : 65536;
     if (!ops &&
@@ -714,7 +720,7 @@ static bool checked_read(const struct description *file, uint64_t offset, void *
 static void warm_checked_page(struct description *file, uint64_t offset, size_t bytes)
 {
     if (!file->v7_inode || vfs_data_failed()) { return; }
-    uint32_t base = (uint32_t)(offset & ~(PAGE_SIZE - 1));
+    uint64_t base = offset & ~(uint64_t)(PAGE_SIZE - 1);
     if (file->checked_page && file->checked_revision == vfs_v7_revision() && offset >= file->checked_offset &&
         offset - file->checked_offset <= file->checked_bytes &&
         bytes <= file->checked_bytes - (offset - file->checked_offset)) {
@@ -724,8 +730,8 @@ static void warm_checked_page(struct description *file, uint64_t offset, size_t 
     if (!file->checked_page) { return; }
     size_t count = 0;
     file->checked_revision = 0;
-    count = file->length > base ? file->length - base : 0;
-    if (count > READ_AHEAD_BYTES) { count = READ_AHEAD_BYTES; }
+    uint64_t available = file->length > base ? file->length - base : 0;
+    count = available > READ_AHEAD_BYTES ? READ_AHEAD_BYTES : (size_t)available;
     if (count && !page_cache_read(file->v7_inode, file->length, base, file->checked_page, count) &&
         vfs_v7_read_inode(file->v7_inode, base, file->checked_page, READ_AHEAD_BYTES, &count) != FS_OK) {
         count = 0;
@@ -761,8 +767,8 @@ read_at(uint64_t owner, uint64_t handle, void *buffer, size_t capacity, uint64_t
         return r;
     }
     if (!capacity || offset >= f->length) { return FS_OK; }
-    size_t n = f->length - (size_t)offset;
-    if (n > capacity) { n = capacity; }
+    uint64_t available = f->length - offset;
+    size_t n = available > capacity ? capacity : (size_t)available;
     size_t actual = 0;
     if (f->kind == VFS_SNAPSHOT_FILE) {
         copy(buffer, (const unsigned char *)f->snapshot + offset, n);
@@ -777,7 +783,7 @@ read_at(uint64_t owner, uint64_t handle, void *buffer, size_t capacity, uint64_t
     if (!mapped && !direct && n <= PAGE_SIZE) { warm_checked_page(f, offset, n); }
     enum fs_result r = FS_OK;
     while (actual < n) {
-        uint64_t at = offset + actual, base = at & ~(PAGE_SIZE - 1);
+        uint64_t at = offset + actual, base = at & ~(uint64_t)(PAGE_SIZE - 1);
         bool dirty;
         const unsigned char *cached = mapped ? resident_page(mapped, base, &dirty) : NULL;
         size_t part = n - actual, got;
@@ -797,7 +803,7 @@ read_at(uint64_t owner, uint64_t handle, void *buffer, size_t capacity, uint64_t
                 if (!direct && page_cache_read(f->v7_inode, f->length, at, out, part)) {
                     got = part;
                 } else {
-                    r = vfs_v7_read_inode(f->v7_inode, (uint32_t)at, out, part, &got);
+                    r = vfs_v7_read_inode(f->v7_inode, at, out, part, &got);
                 }
             } else {
                 r = vfs_read(f->path, (uint32_t)at, out, part, &got);
@@ -812,7 +818,7 @@ read_at(uint64_t owner, uint64_t handle, void *buffer, size_t capacity, uint64_t
      * Unexpected shortening must not silently advance the application's cursor. */
     if (r != FS_OK) { return r; }
     if (actual != n) { return FS_IO; }
-    if (!positioned) { f->offset += (uint32_t)actual; }
+    if (!positioned) { f->offset += actual; }
     *count = actual;
     return FS_OK;
 }
@@ -938,8 +944,8 @@ bool kfile_cached_read(
     bool ok = true;
     unsigned miss = LOCAL_WINDOW;
     if (offset < file->length && capacity) {
-        size_t available = file->length - (uint32_t)offset;
-        if (capacity > available) { capacity = available; }
+        uint64_t available = file->length - offset;
+        if (capacity > available) { capacity = (size_t)available; }
         if (file->snapshot) {
             copy(buffer, (const unsigned char *)file->snapshot + offset, capacity);
             *count = capacity;
@@ -968,7 +974,7 @@ bool kfile_cached_read(
             if (ok) { *count = capacity; }
         }
     }
-    if (ok && !positioned) { file->offset += (uint32_t)*count; }
+    if (ok && !positioned) { file->offset += *count; }
     cursor_leave(file);
     return local_outcome(ok ? LOCAL_HIT : miss);
 }
@@ -1285,7 +1291,8 @@ enum fs_result kfile_truncate(uint64_t owner, uint64_t handle, uint64_t bytes)
     if (r == FS_OK && !f->v7_inode && f->offset > f->length) { f->offset = f->length; }
     return r;
 }
-enum fs_result kfile_seek(uint64_t owner, uint64_t handle, int64_t delta, enum kfile_whence whence, uint32_t *position)
+static enum fs_result seek_position(
+    uint64_t owner, uint64_t handle, int64_t delta, enum kfile_whence whence, uint64_t max, uint64_t *position)
 {
     if (!position || (whence != KFILE_SET && whence != KFILE_CUR && whence != KFILE_END)) { return FS_BAD_ARGUMENT; }
     if (operating) { return FS_BUSY; }
@@ -1304,10 +1311,22 @@ enum fs_result kfile_seek(uint64_t owner, uint64_t handle, int64_t delta, enum k
         if (base > limit || (uint64_t)delta > limit - base) { return FS_BAD_ARGUMENT; }
         next = base + (uint64_t)delta;
     }
-    f->offset = (uint32_t)next;
+    if (next > max) { return FS_FILE_TOO_LARGE; }
+    f->offset = next;
     *position = f->offset;
     return FS_OK;
 }
+enum fs_result kfile_seek(uint64_t owner, uint64_t handle, int64_t delta, enum kfile_whence whence, uint32_t *position)
+{
+    if (!position) { return FS_BAD_ARGUMENT; }
+    uint64_t next;
+    enum fs_result r = seek_position(owner, handle, delta, whence, UINT32_MAX, &next);
+    if (r == FS_OK) { *position = (uint32_t)next; }
+    return r;
+}
+enum fs_result
+kfile_seek64(uint64_t owner, uint64_t handle, int64_t delta, enum kfile_whence whence, uint64_t *position)
+{ return seek_position(owner, handle, delta, whence, INT64_MAX, position); }
 enum fs_result kfile_close(uint64_t owner, uint64_t handle)
 {
     if (operating) { return FS_BUSY; }

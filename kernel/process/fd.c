@@ -887,8 +887,8 @@ int64_t proc_numbered_control(struct process *p, const struct exception_frame *f
             if (flags > UOS_SEEK_END) { return UOS_ERROR; }
             uint64_t owner, token = proc_descriptor_file(p, fd, &owner);
             if (!token) { return UOS_ERROR; }
-            uint32_t offset;
-            enum fs_result r = kfile_seek(owner, token, (int64_t)arg, (enum kfile_whence)flags, &offset);
+            uint64_t offset;
+            enum fs_result r = kfile_seek64(owner, token, (int64_t)arg, (enum kfile_whence)flags, &offset);
             return r == FS_OK ? (int64_t)offset : proc_numbered_error(r);
         }
         default: return UOS_ERROR;

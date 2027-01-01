@@ -276,6 +276,15 @@ what is still open.
   in `waitpid`. Moving process and scheduler policy to the shared core
   remains open.
 
+- **568 (2027-01-01), partial.** The shared file-descriptor layer now
+  opens and reads existing sparse v7 files with 64-bit offsets. Raw and
+  numbered seeks, process checkpoint restoration, and cached and direct
+  reads preserve those offsets. The host fixture validates a checked v7
+  file and exercises data, holes and EOF across the 4 GiB boundary. An
+  AArch64 QEMU guest verified raw and numbered descriptors on a sparse
+  file above that boundary. The writable format upgrade, extent
+  preallocation and 4 GiB write and recovery verification remain open.
+
 - **573 (2026-12-31), partial.** Compressed v7 volumes now have per-file
   compression policy inherited from directories. `datacompress` reports
   and updates the policy. Host tests verified inheritance, raw and compressed

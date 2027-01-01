@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "kfile.h"
+#include "ourfs_v7.h"
 #include "user_abi.h"
 #include "vfs.h"
 #include "persist.h"
@@ -856,6 +857,62 @@ static void v7_image_cache(void)
     puts("PASS: V7 executable cache transfer verifies source revision, bytes and segment tail without rereading disk.");
 }
 
+static void put_v7_field(unsigned char *field, uint64_t value)
+{
+    for (unsigned i = 0; i < 8; ++i) { field[i] = (unsigned char)(value >> (i * 8)); }
+}
+
+static void v7_large_read(void)
+{
+    const uint64_t first = 260096, high = UINT64_C(1) << 32;
+    struct ourfs_v7_volume volume;
+    assert(ourfs_v7_volume_open(&volume, &disk, first) == FS_OK);
+    if (volume.features & OURFS_V7_PATH_COW) { return; }
+    const char path[] = "/data/sparse-large";
+    static struct ourfs_v7_mutation work;
+    unsigned id;
+    assert(ourfs_v7_replace(&volume, &work, path + 5, 6, 0, "DEEP4G", 6, false) == FS_OK);
+    assert(ourfs_v7_file_id(&volume, path + 5, &id) == FS_OK && id > 1 && id <= volume.inode_count);
+
+    /* The legacy checked leaf can already describe a high sparse coordinate. */
+    unsigned char *inode = media + (first + (volume.inodes + id - 1) * OURFS_V7_BLOCK_SECTORS) * OURFS_V7_SECTOR;
+    uint64_t root = 0;
+    for (unsigned i = 0; i < 8; ++i) { root |= (uint64_t)inode[24 + i] << (i * 8); }
+    assert(root >= volume.data && root < volume.blocks);
+    unsigned char *leaf = media + (first + root * OURFS_V7_BLOCK_SECTORS) * OURFS_V7_SECTOR;
+    put_v7_field(inode + 16, high + 6);
+    put_v7_field(inode + 144, 0); /* Standalone leaf, no radix parent. */
+    put_v7_field(leaf + 16, high / PAGE_SIZE);
+    assert(vfs_data_v7_check() == FS_OK);
+
+    const unsigned modes[] = {0, KFILE_DIRECT};
+    for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); ++i) {
+        uint64_t file, offset;
+        uint32_t short_offset = 91;
+        struct kfile_status status;
+        unsigned char bytes[16];
+        size_t got = 0;
+        assert(kfile_open(1, "/", path, KFILE_READ | modes[i], &file) == FS_OK);
+        assert(kfile_stat(1, file, &status) == FS_OK && status.bytes == high + 6 && !status.offset);
+        assert(kfile_pread(1, file, bytes, sizeof(bytes), high - 2, &got) == FS_OK && got == 8);
+        assert(!memcmp(bytes, "\0\0DEEP4G", 8));
+        if (!modes[i]) {
+            assert(kfile_cached_read(1, file, bytes, sizeof(bytes), high, true, false, &got) && got == 6);
+            assert(!memcmp(bytes, "DEEP4G", got));
+        }
+        assert(kfile_seek(1, file, 0, KFILE_END, &short_offset) == FS_FILE_TOO_LARGE && short_offset == 91);
+        assert(kfile_stat(1, file, &status) == FS_OK && !status.offset);
+        assert(kfile_seek64(1, file, -6, KFILE_END, &offset) == FS_OK && offset == high);
+        assert(kfile_read(1, file, bytes, sizeof(bytes), &got) == FS_OK && got == 6 && !memcmp(bytes, "DEEP4G", got));
+        assert(kfile_seek64(1, file, 0, KFILE_CUR, &offset) == FS_OK && offset == high + 6);
+        assert(kfile_read(1, file, bytes, sizeof(bytes), &got) == FS_OK && !got);
+        assert(kfile_close(1, file) == FS_OK);
+    }
+    uint64_t file;
+    assert(kfile_open(1, "/", path, KFILE_WRITE, &file) == FS_FILE_TOO_LARGE && !kfile_count());
+    puts("PASS: checked v7 reads, seeks, cache hits, and EOF retain offsets across 4 GiB.");
+}
+
 int main(int argc, char **argv)
 {
     static _Alignas(
@@ -897,6 +954,7 @@ int main(int argc, char **argv)
     if (is_v7) {
         v7_name_cache();
         v7_image_cache();
+        v7_large_read();
         free(media);
         return 0;
     }

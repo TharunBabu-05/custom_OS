@@ -636,9 +636,9 @@ int64_t syscall_file(struct process *p, struct exception_frame *f)
         }
         case UOS_SYS_FTRUNCATE: r = kfile_truncate(p->owner, a, b); return r == FS_OK ? 0 : proc_file_error(r, true);
         case UOS_SYS_SEEK: {
-            uint32_t offset;
+            uint64_t offset;
             if (c > 2) { return UOS_ERROR; }
-            r = kfile_seek(p->owner, a, (int64_t)b, (enum kfile_whence)c, &offset);
+            r = kfile_seek64(p->owner, a, (int64_t)b, (enum kfile_whence)c, &offset);
             return r == FS_OK ? (int64_t)offset : UOS_ERROR;
         }
         case UOS_SYS_CLOSE: return kfile_close(p->owner, a) == FS_OK ? 0 : UOS_ERROR;

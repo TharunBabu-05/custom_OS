@@ -827,7 +827,7 @@ unsigned vfs_v7_file_id(const char *path)
     struct ourfs_v7_volume volume = v7_request();
     return local && vfs_data_v7() && !v7_failed && ourfs_v7_file_id(&volume, local, &id) == FS_OK ? id : 0;
 }
-enum fs_result vfs_v7_read_inode(unsigned id, uint32_t offset, void *buffer, size_t bytes, size_t *count)
+enum fs_result vfs_v7_read_inode(unsigned id, uint64_t offset, void *buffer, size_t bytes, size_t *count)
 { return v7_failed ? FS_IO : ourfs_v7_read_inode(&v7, id, offset, buffer, bytes, count); }
 enum fs_result
 vfs_v7_patch_inode(unsigned id, const char *path, uint32_t size, uint32_t offset, const void *data, size_t length)

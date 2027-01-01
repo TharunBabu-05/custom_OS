@@ -425,8 +425,7 @@ static int64_t restore_descriptors(struct process *child, const struct ck_fd *ro
             child->numbered[row->slot] = (struct numbered_fd){.kind = (uint8_t)row->standard};
         } else if (row->kind == CK_FILE) {
             unsigned access = row->access & (KFILE_READ | KFILE_WRITE | KFILE_APPEND);
-            uint64_t handle;
-            uint32_t position;
+            uint64_t handle, position;
             if (!terminated(row->path, sizeof(row->path)) || row->path[0] != '/' ||
                 !(access & (KFILE_READ | KFILE_WRITE))) {
                 return UOS_EIO;
@@ -438,7 +437,7 @@ static int64_t restore_descriptors(struct process *child, const struct ck_fd *ro
             enum fs_result r = kfile_open_in(owner, process_root(child), "/", row->path, access, &handle);
             if (r != FS_OK) { return r == FS_NOT_FOUND ? UOS_ENOENT : proc_file_error(r, false); }
             if (row->offset > INT64_MAX ||
-                kfile_seek(owner, handle, (int64_t)row->offset, KFILE_SET, &position) != FS_OK ||
+                kfile_seek64(owner, handle, (int64_t)row->offset, KFILE_SET, &position) != FS_OK ||
                 proc_numbered_restore(child, row->slot, FD_FILE, handle, flags) < 0) {
                 (void)kfile_close(owner, handle);
                 return UOS_EIO;

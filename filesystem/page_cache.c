@@ -137,7 +137,7 @@ static bool fill(unsigned inode, uint64_t file_bytes, uint32_t index, uint64_t r
 {
     uint64_t first = (uint64_t)index * PAGE_SIZE;
     unsigned run = 0;
-    while (run < PAGE_CACHE_READ_AHEAD && first + (uint64_t)run * PAGE_SIZE < file_bytes) {
+    while (run < PAGE_CACHE_READ_AHEAD && run <= UINT32_MAX - index && first + (uint64_t)run * PAGE_SIZE < file_bytes) {
         const struct cache_entry *present = find(inode, index + run);
         if (run && present && present->revision == revision) { break; }
         ++run;
@@ -145,7 +145,7 @@ static bool fill(unsigned inode, uint64_t file_bytes, uint32_t index, uint64_t r
     uint64_t span = (uint64_t)run * PAGE_SIZE;
     if (span > file_bytes - first) { span = file_bytes - first; }
     size_t got = 0;
-    if (!run || vfs_v7_read_inode(inode, (uint32_t)first, staging, (size_t)span, &got) != FS_OK || got != span) {
+    if (!run || vfs_v7_read_inode(inode, first, staging, (size_t)span, &got) != FS_OK || got != span) {
         ++stats.failures;
         return false;
     }
@@ -196,6 +196,7 @@ static bool read_pages(unsigned inode, uint64_t file_bytes, uint64_t offset, voi
 bool page_cache_read(unsigned inode, uint64_t file_bytes, uint64_t offset, void *buffer, size_t bytes)
 {
     if (!inode || offset > file_bytes || bytes > file_bytes - offset || busy || !ready()) { return false; }
+    if (bytes && (offset + bytes - 1) / PAGE_SIZE > UINT32_MAX) { return false; }
     /* Allocating a page may run reclaim, which must not shrink a cache
      * that is in the middle of filling. */
     busy = true;

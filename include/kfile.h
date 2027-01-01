@@ -30,10 +30,10 @@ struct kfile_entry {
  * called from IRQ context. Owners identify kernel tasks, not EL0 principals.
  * Tokens are opaque, generation checked, and owned by one nonzero owner.
  * Shared readers or one writer pin a canonical file until close/owner cleanup.
- * Writable files follow their mount's bound. Read-only extent files use the
- * 32-bit descriptor size range; other reads are bounded at 64 KiB. Seek stays within
- * [0,length]; no sparse files. Deferred v6 descriptor writes commit at sync
- * or cache pressure. Close releases the handle without additional I/O. */
+ * Writable files follow their mount's bound. Read-only v7 files use 64-bit
+ * cursors. Other read limits depend on the backend. Deferred v6 descriptor
+ * writes commit at sync or cache pressure. Close releases the handle without
+ * additional I/O. */
 enum fs_result kfile_open(uint64_t owner, const char *cwd, const char *path, unsigned flags, uint64_t *handle);
 enum fs_result kfile_snapshot(uint64_t owner, const void *data, uint32_t bytes, uint64_t *handle);
 enum fs_result
@@ -70,6 +70,8 @@ void kfile_lock_cancel(uint64_t owner);
 enum fs_result kfile_truncate(uint64_t owner, uint64_t handle, uint64_t bytes);
 enum fs_result
 kfile_seek(uint64_t owner, uint64_t handle, int64_t displacement, enum kfile_whence whence, uint32_t *position);
+enum fs_result
+kfile_seek64(uint64_t owner, uint64_t handle, int64_t displacement, enum kfile_whence whence, uint64_t *position);
 enum fs_result kfile_close(uint64_t owner, uint64_t handle);
 unsigned kfile_close_owner(uint64_t owner);
 unsigned kfile_close_writers(uint64_t owner);
