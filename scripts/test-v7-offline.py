@@ -75,6 +75,29 @@ def verify(source, compiler, work):
     assert not grown.exists() and digest(image) == original
     assert grow(image, grown, 4, compiler) == {"old_blocks": 256, "grown_blocks": 1024}
     assert transfer(helper, "export", image) == transfer(helper, "export", grown)
+
+    upgrade = TOOLS["upgrade_wide_files"]
+    path_cow_copy = work / "wide.img"
+    with patch.dict(upgrade.__globals__, {"publish": interrupt}):
+        rejects(lambda: upgrade(image, path_cow_copy, compiler), InterruptedError)
+    assert not path_cow_copy.exists() and digest(image) == original
+    assert upgrade(image, path_cow_copy, compiler) == {"previous_features": 7, "features": 39, "volume_lba": first}
+    expected_hash = digest(path_cow_copy)
+    rejects(lambda: upgrade(image, path_cow_copy, compiler), ValueError)
+    rejects(lambda: upgrade(path_cow_copy, work / "already-wide.img", compiler), ValueError)
+    assert digest(path_cow_copy) == expected_hash and digest(image) == original
+    change(path_cow_copy, first * 512 + 64, struct.pack("<Q", 7))
+    assert digest(path_cow_copy) == original
+    plain, plain_wide = work / "checked.img", work / "checked-wide.img"
+    TOOLS["FORMAT"]["format_copy"](source, plain, 32, (b"sentinel", b"older checked v7"), data_mib=1)
+    assert upgrade(plain, plain_wide, compiler)["features"] == 39
+    assert transfer(helper, "export", plain) == transfer(helper, "export", plain_wide)
+    change(plain, first * 512 + 8 * 512, b"invalid journal")
+    damaged_hash = digest(plain)
+    rejected = work / "invalid-wide.img"
+    rejects(lambda: upgrade(plain, rejected, compiler), subprocess.CalledProcessError)
+    assert not rejected.exists() and digest(plain) == damaged_hash
+    print("PASS: checked v7 upgrade preserves all bytes except the feature word and publishes only a verified copy.")
     payload = bytes(range(256))*4608
     records = file_records("/large", 0o600, payload)
     transfer(helper, "import", grown, records=records)

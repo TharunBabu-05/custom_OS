@@ -72,6 +72,13 @@ size. Actual data and index blocks consume space from the partition. The
 current RV64 and x86-64 runtimes reject this volume before journal replay.
 Memory mapping still has a 32-bit file size limit.
 
+To upgrade a checked v7 volume from a shut-down guest or device, run
+`python scripts/recover-pi5.py upgrade-wide-files source.img wide.img --host-compiler PATH`.
+This checks the copied image with its original features, enables shared
+extent paths and wide files, then checks it again before publishing it.
+Keep the source image for rollback. An upgrade requires an empty journal
+and a new destination path.
+
 ## Large indexed volumes
 
 On the writable AArch64 v7 mount, `dataquota /data/DIR INODES BLOCKS`

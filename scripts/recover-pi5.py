@@ -267,6 +267,51 @@ def grow(source, destination, data_mib, compiler):
     return {"old_blocks": blocks, "grown_blocks": new_blocks}
 
 
+def upgrade_wide_files(source, destination, compiler):
+    checked, path_cow, wide_files = 1, 4, 32
+    if os.path.lexists(destination):
+        raise ValueError("destination already exists")
+    backup_tools = runpy.run_path(str(ROOT / "scripts/backup-v7.py"))
+    checker = backup_tools["verify_image"]
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        staged = Path(tmp) / "wide.img"
+        with open_image(source) as original, staged.open("xb") as disk:
+            before = os.fstat(original.fileno())
+            first, _ = FORMAT["data_partition"](original.read(512), before.st_size // 512)
+            if before.st_size % 512:
+                raise ValueError("expected a sector-aligned source image")
+            original.seek(first * 512)
+            header = original.read(512)
+            if len(header) != 512 or header[:8] != b"OUROSFV7":
+                raise ValueError("expected an OurFS v7 data partition")
+            features = struct.unpack_from("<Q", header, 64)[0]
+            if not features & checked or features & wide_files:
+                raise ValueError("upgrade requires a checked v7 volume without wide-file support")
+            backup_tools["sparse"](disk)
+            original.seek(0)
+            for chunk in backup_tools["chunks"](original):
+                if chunk.count(0) == len(chunk):
+                    disk.seek(len(chunk), os.SEEK_CUR)
+                else:
+                    disk.write(chunk)
+            size = disk.tell()
+            disk.truncate()
+            after = os.fstat(original.fileno())
+            if size != before.st_size or (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                    after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                raise ValueError("source image changed during upgrade")
+        checker(staged, compiler)
+        upgraded = features | path_cow | wide_files
+        with staged.open("r+b") as disk:
+            disk.seek(first * 512 + 64)
+            disk.write(struct.pack("<Q", upgraded))
+            disk.flush()
+            os.fsync(disk.fileno())
+        checker(staged, compiler)
+        publish(staged, destination)
+    return {"previous_features": features, "features": upgraded, "volume_lba": first}
+
+
 def logical_members(zipped):
     if sorted(zipped.namelist()) != ["files.v7", "manifest.json"] or zipped.getinfo("manifest.json").file_size > 8192:
         raise ValueError("unexpected logical archive members")
@@ -490,6 +535,10 @@ def main():
     growth.add_argument("destination", type=Path)
     growth.add_argument("--data-mib", type=int, required=True)
     growth.add_argument("--host-compiler", type=Path, required=True)
+    upgrade = commands.add_parser("upgrade-wide-files", help="Copy and upgrade a checked v7 disk image")
+    upgrade.add_argument("source", type=Path)
+    upgrade.add_argument("destination", type=Path)
+    upgrade.add_argument("--host-compiler", type=Path, required=True)
     blank = commands.add_parser("rebuild")
     for name in ("archive", "template", "destination"):
         blank.add_argument(name, type=Path)
@@ -515,6 +564,8 @@ def main():
                                    args.backup, args.destination, args.host_compiler)
         elif args.action == "grow":
             result = grow(args.source,args.destination,args.data_mib,args.host_compiler)
+        elif args.action == "upgrade-wide-files":
+            result = upgrade_wide_files(args.source, args.destination, args.host_compiler)
         else:
             result = rebuild(args.archive, args.template, args.destination, args.host_compiler, args.data_mib)
     except (OSError, ValueError, KeyError, BadZipFile, subprocess.CalledProcessError) as error:
