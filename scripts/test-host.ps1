@@ -8,7 +8,7 @@ $suites=@('app-args','app-env','app-profile','arch-fault','block-queue','brcm-au
     'desktop-graphics','dhcp','dns','enterprise','heap','installer','ktest','memory','mmu','netprobe','network-session','p256','package','package-trust','persist-v4','persist-v5','pl011-tx',
     'pi5-health','process-state','ramfs','resources','rp1','sae-h2e','sae-hunt','sae-session',
     'syscall-policy','tasks','terminal','tick','trust-time','usb','user-allocator','user-heap','user-mmu','user-tools','ustar',
-    'wifi','wpa-keys','net-protocols','native-media','gpio-bus','sdhci','watchdog-nvme','bt-hci','media-phase70','dwarf','x509-path','regex')
+    'wifi','wpa-keys','net-protocols','native-media','gpio-bus','sdhci','watchdog-nvme','bt-hci','media-phase70','dwarf','x509-path','regex','sed')
 if ($Image) {
     $Image=(Resolve-Path -LiteralPath $Image).Path
     $suites+=@('elf-app','fdt','files','framebuffer','gic','reboot','storage','tls-live','tls13-stream')

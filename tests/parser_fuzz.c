@@ -25,9 +25,36 @@
 #elif FUZZ_KIND == 12
 #include "../user/runtime/posix/regex.h"
 #include <stdlib.h>
+#elif FUZZ_KIND == 13
+#include "../user/runtime/sed_engine.h"
+#include <stdlib.h>
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 13
+struct fuzz_sed_input {
+    unsigned line;
+    size_t written;
+};
+static int fuzz_sed_read(void *context, char *line, size_t *bytes)
+{
+    static const char *const lines[] = {"alpha beta", "", "gamma\tdelta 42"};
+    struct fuzz_sed_input *in = context;
+    if (in->line == 3) { return 0; }
+    const char *text = lines[in->line++];
+    *bytes = strlen(text);
+    memcpy(line, text, *bytes);
+    return 1;
+}
+static bool fuzz_sed_write(void *context, const char *data, size_t bytes)
+{
+    struct fuzz_sed_input *in = context;
+    (void)data;
+    in->written += bytes;
+    return in->written < (1u << 22);
+}
+#endif
 
 #if FUZZ_KIND == 7 || FUZZ_KIND == 8
 /* The input is a list of frames, each prefixed by a big-endian 16-bit length,
@@ -528,6 +555,21 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             regfree(&re);
         }
         free(copy);
+    }
+#elif FUZZ_KIND == 13
+    /* sed scripts (task 622): the input is a script, run over three lines. */
+    static struct sed editor;
+    if (size <= 4096) {
+        char script[4097];
+        memcpy(script, data, size);
+        script[size] = 0;
+        if (sed_compile(&editor, script, size && data[0] & 1 ? SED_EXTENDED : 0)) {
+            struct fuzz_sed_input input = {0};
+            editor.step_limit = 100000;
+            int status = sed_run(&editor, fuzz_sed_read, fuzz_sed_write, &input);
+            assert(status >= 0 && status <= 2);
+        }
+        sed_free(&editor);
     }
 #endif
     return 0;

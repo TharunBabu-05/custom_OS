@@ -27,6 +27,7 @@ TARGETS = {
     "ourfs_v7": ["filesystem/ourfs_v7.c", "drivers/storage/block.c", "lib/sha256.c", "lib/compress.c"],
     "x509": CRYPTO,
     "regex": ["-iquote", "user/runtime/posix", "user/runtime/regex.c"],
+    "sed": ["-iquote", "user/runtime/posix", "user/runtime/sed_engine.c", "user/runtime/regex.c"],
 }
 
 
@@ -158,6 +159,10 @@ def seeds(name):
         yield "bre-backref", b"\x00\\(a*\\)*\\1b\0aaaab"
         yield "brackets", b"\x03[[:alpha:][.-.]]{2,5}|x*\0ab-cd"
         yield "newline", b"\x19^b.$\0a\nbc\nb"
+    elif name == "sed":
+        yield "substitute", rb"s/\(a\)l/\1L/g;2d;$a end"
+        yield "hold", rb":a;N;$!ba;s/\n/,/g;h;G;x"
+        yield "ranges", rb"/alpha/,/gamma/{s/[[:digit:]]\+/<&>/;y/abc/xyz/};=;1i head"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)
