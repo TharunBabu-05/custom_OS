@@ -103,8 +103,9 @@ int app_main(void)
             if (i >= argc) { break; }
         }
         if (failures) {
-            printf("shasum: WARNING: %u computed checksum%s did NOT match (%u unreadable)\n", failures,
-                   failures == 1 ? "" : "s", unreadable);
+            printf(
+                "shasum: WARNING: %u computed checksum%s did NOT match (%u unreadable)\n", failures,
+                failures == 1 ? "" : "s", unreadable);
             result = 1;
         }
         return result;

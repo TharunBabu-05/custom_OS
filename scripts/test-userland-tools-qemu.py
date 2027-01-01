@@ -141,7 +141,33 @@ def check_columns(guest):
     print("PASS: paste, join -a, comm, fold, nl, expand -t, rev and tac on files and pipes.", flush=True)
 
 
-SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns}
+def check_encodings(guest):
+    """Task 626: base64, base32, od and shasum, checked against Python."""
+    run(guest, "echo foobar > /tmp/e1")
+    data = b"foobar\n"
+    run(guest, "base64 /tmp/e1", [r"^Zm9vYmFyCg==$"])
+    run(guest, "base64 /tmp/e1 > /tmp/e2")
+    run(guest, "base64 -d /tmp/e2", [r"^foobar$"])
+    run(guest, "base32 /tmp/e1", [r"^MZXW6YTBOIFA====$"])
+    run(guest, "echo 'Zm9v!' | base64 -d", [r"base64: invalid input$"], status=1)
+    run(guest, "od -t x1 /tmp/e1", [r"^0000000 66 6f 6f 62 61 72 0a$", r"^0000007$"])
+    run(guest, "od -t c /tmp/e1", [r"^0000000   f   o   o   b   a   r  \\n$"])
+    run(guest, "od /tmp/e1", [r"^0000000 067546 061157 071141 000012$"])
+    run(guest, "shasum /tmp/e1", [rf"^{hashlib.sha256(data).hexdigest()}  /tmp/e1$"])
+    run(guest, "shasum -a 512 /tmp/e1", [rf"^{hashlib.sha512(data).hexdigest()}  /tmp/e1$"])
+    run(guest, "shasum /tmp/e1 > /tmp/e3")
+    run(guest, "shasum -c /tmp/e3", [r"^/tmp/e1: OK$"])
+    guest.send("rm /tmp/e1")  # the shell refuses to redirect onto an existing file
+    run(guest, "echo changed > /tmp/e1")
+    run(guest, "shasum -c /tmp/e3",
+        [r"^/tmp/e1: FAILED$", r"^shasum: WARNING: 1 computed checksum did NOT match \(0 unreadable\)$"], status=1)
+    for i in range(1, 4):
+        guest.send(f"rm /tmp/e{i}")
+    print("PASS: base64 and base32 both ways, od types, and shasum -a 256/512 with -c.", flush=True)
+
+
+SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
+            "encodings": check_encodings}
 
 
 def main():

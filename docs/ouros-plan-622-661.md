@@ -43,7 +43,7 @@ existing feature taken further).
 | 623 | New | `awk` | Patterns, `BEGIN`/`END`, fields, `NF`, `NR`, `FS`, `OFS`, variables, associative arrays, arithmetic, comparisons, regex matches, `if`/`while`/`for`/`for-in`, `print`/`printf`, and `length`, `substr`, `index`, `split`, `sub`, `gsub`, `sprintf`, `tolower`, `toupper`. Forty host cases and a QEMU report pass. |
 | 624 | New | `xargs`, `tee`, `seq`, `printf` and `yes` | `xargs` with `-n`, `-I` and `-0`; `tee -a`; `seq` with first, step and last and `-w`; `printf` with POSIX conversions and escapes. Host cases and QEMU pipelines pass. |
 | 625 | New | Column and line tools | `paste` (`-d`, `-s`), `join` (`-1`, `-2`, `-t`), `comm` (`-123`), `fold` (`-w`, `-s`), `nl`, `expand`, `rev` and `tac`, each matching the POSIX examples. |
-| 626 | New | Encodings and checksums | `base64` and `base32` (RFC 4648 vectors, `-d`, wrapping), `od` (`-A`, `-t x1`/`o2`/`c`), and `sha256sum`/`sha512sum` with `-c` check files that detect a changed file. |
+| 626 | New | Encodings and checksums | `base64` and `base32` (RFC 4648 vectors, `-d`, wrapping), `od` (`-A`, `-t x1`/`o2`/`c`), and `shasum -a 256\|512` (the sha256sum format; longer names do not fit an 8.3 boot file) with `-c` check files that detect a changed file. |
 
 ## Batch 26 · Calculators, scripting helpers and libc
 
@@ -123,8 +123,24 @@ and 657–661 come after the tools they cover.
 
 ## Progress
 
-Tasks done: 4 of 40. Each entry says what changed, how it was tested, and
+Tasks done: 5 of 40. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **626 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/encode.c` streams RFC 4648 base64 and base32 both ways,
+  with wrapping. Decoding skips newlines and refuses bad characters,
+  short groups, wrong padding and data after padding. It also formats
+  `od` lines (`-t x1 x2 x4 o1 o2 o4 d1 d2 d4 u1 u2 u4 c`, `-A o|d|x|n`,
+  little-endian, `*` for repeated lines unless `-v`) and parses checksum
+  lines. `sha256sum` does not fit an 8.3 boot file name, so the program
+  is `shasum -a 256|512` with `-c`, in the sha256sum format. It reports
+  each file as OK or FAILED, warns with a count and exits 1. 49 host
+  cases pass (the RFC 4648 section 10 vectors for both codecs, and GNU
+  od output), also under ASan and UBSan. Fuzz target `encode` ran 20,000
+  sanitized inputs. The QEMU section checks base64 and base32 against
+  known text and hashes against Python's `hashlib`. It also showed that
+  the shell will not redirect onto an existing file. Open: `base64 -i`
+  (ignore garbage), and `od -j`, `-N` and `-w`.
 
 - **625 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `user/runtime/textcols.c` has the engines. `paste` takes `-s` and
