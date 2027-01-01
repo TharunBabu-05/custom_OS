@@ -123,8 +123,27 @@ and 657–661 come after the tools they cover.
 
 ## Progress
 
-Tasks done: 2 of 40. Each entry says what changed, how it was tested, and
+Tasks done: 3 of 40. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **624 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/shutil.c` holds the engines. `printf` reuses its format
+  while arguments remain. It has `d i u o x X c s b e E f F g G %%`, the
+  flags `-+ #0`, `*` widths and precisions, character constants (`'A`)
+  and 0x or octal numbers, escapes including `\NNN` and `\c`, and
+  `%b`. A bad number warns and exits 1, and a bad conversion exits 2.
+  `seq` is exact in decimal fixed point (`0.5 0.25 1` gives `0.50 0.75
+  1.00`) and has `-w` and `-s`. `yes`, and `tee` with `-a`. `xargs`
+  reads POSIX words, `-0` items or `-I` lines, with `-n`, and fits runs
+  into the 8-argument, 512-byte block. 54 host cases (GNU coreutils and
+  findutils output) pass, also under ASan and UBSan. Fuzz target
+  `printf` ran 20,000 sanitized inputs. The QEMU section checks 21
+  command lines. Two OurOS behaviours shape the tools. `head` drains a
+  pipe on purpose, so `yes` ends when a reader such as `sed 2q` exits,
+  and the kernel reports the producer's failed write as status 74. The
+  kernel does not let a pipeline stage start programs, so `xargs` reads
+  a redirected file (`xargs CMD < FILE`); as a pipeline stage it says so
+  and exits 126. Open: `xargs -P` and `-t`, and `printf %a`.
 
 - **622 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `user/runtime/sed_engine.c` is a stream editor on the task-631 regex

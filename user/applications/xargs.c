@@ -77,8 +77,9 @@ static int run(const struct app_args *a)
         }
         (void)uos_close((uint64_t)probe);
         /* OurOS does not let a pipeline stage start programs. */
-        printf("xargs: %s: cannot start it here; a pipeline stage cannot start programs, so use xargs ... < FILE\n",
-               a->bytes);
+        printf(
+            "xargs: %s: cannot start it here; a pipeline stage cannot start programs, so use xargs ... < FILE\n",
+            a->bytes);
         return 126;
     }
     int64_t status = uos_wait((uint64_t)pid);

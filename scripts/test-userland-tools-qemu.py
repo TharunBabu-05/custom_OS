@@ -84,7 +84,38 @@ def check_sed(guest):
     print("PASS: sed substitution, addresses, ranges, hold space, branches, -n, -E, -i and errors.", flush=True)
 
 
-SECTIONS = {"grep": check_grep, "sed": check_sed}
+def check_shell_utilities(guest):
+    """Task 624: printf, seq, yes, tee and xargs. Backslashes are doubled for the shell."""
+    run(guest, r"printf '%s=%d\\n' x 42", [r"^x=42$"])
+    run(guest, r"printf '%5.2f|%x %o|%-3s|\\n' 3.14159 255 8 ab", [r"^ 3\.14\|ff 10\|ab \|$"])
+    guest.send("printf '%s,' a b c")  # no final newline: the exit line follows on the same line
+    guest.wait(r"^a,b,c,child exit=0$")
+    run(guest, r"printf '%d\\n' zz", [r"^printf: zz: invalid number$", r"^0$"], status=1)
+    run(guest, "seq 3", [r"^1$", r"^2$", r"^3$"])
+    run(guest, "seq -w 8 10", [r"^08$", r"^09$", r"^10$"])
+    run(guest, "seq -s , 1 2 7", [r"^1,3,5,7$"])
+    run(guest, "seq 1 0 3", [r"^seq: invalid operand or zero increment$"], status=1)
+    # head drains a pipe on purpose, so yes stops only when its reader exits,
+    # as sed q does. OurOS then reports the producer's failed write as 74.
+    run(guest, "yes | sed 2q", [r"^y$", r"^y$"], status=74)
+    run(guest, "yes ok | sed 1q", [r"^ok$"], status=74)
+    run(guest, "echo a b c | tee /tmp/t1", [r"^a b c$"])
+    run(guest, "echo d | tee -a /tmp/t1", [r"^d$"])
+    run(guest, "wc -l /tmp/t1", [r"^2$"])
+    # A pipeline stage cannot start programs on OurOS, so xargs reads a file.
+    run(guest, "echo one two three > /tmp/xa")
+    run(guest, r"printf 'a\\nb\\n' > /tmp/xb")
+    run(guest, "xargs echo < /tmp/xa", [r"^one two three$"])
+    run(guest, "xargs -n 1 echo < /tmp/xa", [r"^one$", r"^two$", r"^three$"])
+    run(guest, "xargs -I X echo item-X < /tmp/xb", [r"^item-a$", r"^item-b$"])
+    run(guest, "xargs nosuch < /tmp/xa", [r"^xargs: /boot/NOSUCH\.ELF: no such program$"], status=127)
+    run(guest, "echo x | xargs echo", [r"^xargs: /boot/ECHO\.ELF: cannot start it here"], status=126)
+    for path in ("/tmp/t1", "/tmp/xa", "/tmp/xb"):
+        guest.send(f"rm {path}")
+    print("PASS: printf conversions, seq widths and separators, yes, tee -a and xargs batching and -I.", flush=True)
+
+
+SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities}
 
 
 def main():
