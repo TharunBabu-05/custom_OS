@@ -182,7 +182,7 @@ static enum fs_result replace_inode_data(const struct ourfs_v7_volume *v,struct 
         if (read_block(v,root,sector)!=FS_OK) { return FS_IO; }
         if (same(sector,idx_magic,sizeof(idx_magic))) {
             uint64_t height=get64(sector+8);
-            if (!height || height>OURFS_V7_TREE_MAX_LEVEL) { return FS_CORRUPT; }
+            if (!height || height>tree_max_level(v)) { return FS_CORRUPT; }
             before_level=(unsigned)height;
         }
         before=(struct extent_ref){.block=root,.first=extent_first(sector,before_level)};
@@ -192,7 +192,10 @@ static enum fs_result replace_inode_data(const struct ourfs_v7_volume *v,struct 
     uint64_t span_bytes=size;
     if (reuse && old_size>span_bytes) { span_bytes=old_size; }
     if (span_bytes>ourfs_v7_write_limit(v)) { return FS_FILE_TOO_LARGE; }
-    while (span_bytes>subtree_span(level)*V7_BLOCK_BYTES) { ++level; }
+    while (span_bytes>subtree_span(level)*V7_BLOCK_BYTES) {
+        if (level==tree_max_level(v)) { return FS_FILE_TOO_LARGE; }
+        ++level;
+    }
     struct ourfs_v7_volume internal=*v;
     internal.uid=0; /* Preserve untouched bytes even on write-only descriptors. */
     struct extent_update edit={.volume=&internal,.work=work,.backing_inode=preserve && root && !reuse ? inode : NULL,

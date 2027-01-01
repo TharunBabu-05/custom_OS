@@ -210,6 +210,8 @@ static enum fs_result mount_data_v7(void)
     struct ourfs_v7_volume volume;
     result = ourfs_v7_volume_open(&volume, &v7_device, first);
     if (result != FS_OK || !volume.journal.log_sectors) { return FS_CORRUPT; }
+    /* This runtime still has 32-bit limits in its writable file path. */
+    if (volume.features & OURFS_V7_WIDE_FILES) { return FS_UNSUPPORTED; }
     bool pending;
     result = ourfs_v7_check(&volume.journal, &pending);
     if (result == FS_OK && pending) {

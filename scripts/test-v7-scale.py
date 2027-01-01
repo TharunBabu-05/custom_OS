@@ -13,6 +13,7 @@ ARCH_TEST = runpy.run_path(str(ROOT / "scripts/test-cross-arch.py"))
 WORKLOAD = runpy.run_path(str(ROOT / "scripts/test-v7-workload.py"))
 SPACE = r"v7 blocks reserved=(\d+) allocated=(\d+) free=(\d+)"
 SECTOR, BLOCK = 512, 4096
+WIDE_FEATURES = 0x27
 
 
 def read_at(disk, offset, size):
@@ -29,7 +30,7 @@ def read_file(image, name):
         base = struct.unpack("<I", read_at(disk, 470, 4))[0]*SECTOR
         magic, blocks, table, _, data, count, _, _, features = struct.unpack(
             "<8s8Q", read_at(disk, base, 72))
-        if magic != b"OUROSFV7" or features not in (7, 15):
+        if magic != b"OUROSFV7" or features not in (7, 15, WIDE_FEATURES):
             raise ValueError("Wrong fixture format")
         inode = None
         for n in range(1, count):
@@ -312,9 +313,7 @@ def interchange(source, compiler, logs, raw, packages=None):
 
 def feature_matrix(source, compiler, logs, raw):
     sources = {"aarch64": source, **{arch: ROOT/path for arch, path in ARCH_TEST["DISKS"].items()}}
-    for features in (0, 7, 15, 0x80000007):
-        supported = features in (0, 7, 15)
-        writable = features in (7, 15)
+    for features in (0, 7, 15, WIDE_FEATURES, 0x80000007):
         disk = raw / f"feature-{features}.img"
         first, blocks = WORKLOAD["format_v7"](source, disk, 32, (b"sentinel", b"feature-seed"),
             path_cow=True, large_index=features==15)
@@ -329,11 +328,14 @@ def feature_matrix(source, compiler, logs, raw):
                 image.seek(first*SECTOR+(table+1)*BLOCK+96)
                 image.write(bytes(24))
         offset, size = first*SECTOR, blocks*BLOCK
-        with disk.open("rb") as image:
-            baseline = read_at(image, offset, size)
         previous = "feature-seed"
         for arch in ("aarch64", "riscv64", "x86_64"):
+            writable = features in (7, 15) or (features == WIDE_FEATURES and arch == "aarch64")
+            supported = writable or features == 0
             boot_partition(sources[arch], disk)
+            if not writable:
+                with disk.open("rb") as image:
+                    baseline = read_at(image, offset, size)
             with ARCH_TEST["start"](arch, disk, logs / f"feature-{features}-{arch}.log", serial_socket=True) as guest:
                 if arch=="aarch64":
                     guest.boot(data_expected="/data: OurFS v7" if supported else "Data mount failed",

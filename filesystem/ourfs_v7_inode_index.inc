@@ -20,8 +20,11 @@ static unsigned total_inodes_mut(const struct ourfs_v7_volume *v,struct ourfs_v7
 unsigned ourfs_v7_total_inodes(const struct ourfs_v7_volume *v)
 { return total_inodes_mut(v,NULL); }
 
-size_t ourfs_v7_write_limit(const struct ourfs_v7_volume *v)
-{ return v && (v->features&OURFS_V7_LARGE_INDEX) ? OURFS_V7_WRITE_MAX : 16u*1024*1024; }
+uint64_t ourfs_v7_write_limit(const struct ourfs_v7_volume *v)
+{
+    if (v && (v->features&OURFS_V7_WIDE_FILES)) { return OURFS_V7_WIDE_WRITE_MAX; }
+    return v && (v->features&OURFS_V7_LARGE_INDEX) ? OURFS_V7_WRITE_MAX : 16u*1024*1024;
+}
 
 static unsigned indirect_field(unsigned group)
 {

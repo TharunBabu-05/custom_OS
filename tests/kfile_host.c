@@ -913,6 +913,29 @@ static void v7_large_read(void)
     puts("PASS: checked v7 reads, seeks, cache hits, and EOF retain offsets across 4 GiB.");
 }
 
+static void v7_wide_write(void)
+{
+    const uint64_t high = UINT64_C(1) << 32;
+    struct ourfs_v7_volume volume;
+    assert(ourfs_v7_volume_open(&volume, &disk, 260096) == FS_OK);
+    if (!(volume.features & OURFS_V7_WIDE_FILES)) { return; }
+    const char path[] = "/data/wide-write";
+    char bytes[8];
+    uint64_t file, offset;
+    size_t got;
+    assert(kfile_open(1, "/", path, KFILE_READ | KFILE_WRITE | KFILE_CREATE, &file) == FS_OK);
+    assert(kfile_pwrite(1, file, "wide", 4, high - 1, &got) == FS_OK && got == 4);
+    assert(kfile_seek64(1, file, 1, KFILE_END, &offset) == FS_OK && offset == high + 4);
+    assert(kfile_write(1, file, "!", 1, &got) == FS_OK && got == 1);
+    assert(kfile_truncate(1, file, high + 4) == FS_OK && kfile_close(1, file) == FS_OK);
+    assert(vfs_data_sync() == FS_OK && vfs_data_v7_check() == FS_OK);
+    assert(kfile_open(1, "/", path, KFILE_READ, &file) == FS_OK);
+    assert(kfile_pread(1, file, bytes, sizeof(bytes), high - 2, &got) == FS_OK && got == 6);
+    assert(!memcmp(bytes, "\0wide\0", 6) && kfile_close(1, file) == FS_OK);
+    assert(vfs_remove(path, false) == FS_OK && vfs_data_v7_check() == FS_OK);
+    puts("PASS: opt-in v7 descriptor writes, seek gaps, and truncate preserve offsets across 4 GiB.");
+}
+
 int main(int argc, char **argv)
 {
     static _Alignas(
@@ -955,6 +978,7 @@ int main(int argc, char **argv)
         v7_name_cache();
         v7_image_cache();
         v7_large_read();
+        v7_wide_write();
         free(media);
         return 0;
     }

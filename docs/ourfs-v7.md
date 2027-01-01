@@ -39,7 +39,9 @@ preservation keeps on-disk ownership, modes, and sparse allocations.
 The feature matrix tests legacy feature 0 as read-only and features 7 and
 15 as writable under AArch64, RV64, and x86_64 QEMU. It checks data across
 architecture handoffs and compares the complete data partition bytes after
-attempted writes to an image with an unsupported feature bit.
+attempted writes to an image with an unsupported feature bit. It also
+checks that wide-file volumes remain writable on AArch64 and are refused
+without writes on RV64 and x86-64.
 [Compatibility gate](../scripts/test-v7-scale.py)
 
 In the checked layout, the 64-bit feature field at superblock offset 64 uses
@@ -62,6 +64,13 @@ Use `--path-cow` for a new volume that supports shared extent paths, and
 `--data-mib` to size the final partition for larger files and snapshots.
 All systems mounting a volume formatted with `--path-cow` need a reader
 that supports feature bit 2.
+
+Use `--wide-files` to create a new v7 volume for AArch64 with shared extent
+paths and sparse files up to 8 GiB. The option sets superblock feature bit 5
+and enables up to six radix index levels. The byte limit describes logical
+size. Actual data and index blocks consume space from the partition. The
+current RV64 and x86-64 runtimes reject this volume before journal replay.
+Memory mapping still has a 32-bit file size limit.
 
 ## Large indexed volumes
 

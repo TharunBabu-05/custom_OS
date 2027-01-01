@@ -242,7 +242,7 @@ static bool restore_entries(const struct ourfs_v7_volume *volume, struct ourfs_v
             size_t bytes = size - offset < CHUNK ? (size_t)(size - offset) : CHUNK;
             unsigned char buffer[CHUNK];
             if (count != (size_t)head + 2 * bytes || !unhex(line + head, buffer, bytes) ||
-                ourfs_v7_patch_inode(volume, work, id, (uint32_t)size, (uint32_t)offset, buffer, bytes) != FS_OK) {
+                ourfs_v7_patch_inode(volume, work, id, size, offset, buffer, bytes) != FS_OK) {
                 return false;
             }
             next = offset + bytes;

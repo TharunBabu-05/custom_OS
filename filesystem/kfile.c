@@ -1077,7 +1077,7 @@ bool kfile_slice_namespace(
 /* The caller holds the write lease and has checked the final length. Only
  * advance the cached length after the filesystem publishes the new bytes. */
 static enum fs_result
-replace_bytes(struct description *f, uint32_t bytes, uint32_t offset, const void *buffer, size_t length)
+replace_bytes(struct description *f, uint64_t bytes, uint64_t offset, const void *buffer, size_t length)
 {
     operating = true;
     if (f->v7_inode) {
@@ -1096,7 +1096,11 @@ replace_bytes(struct description *f, uint32_t bytes, uint32_t offset, const void
         operating = false;
         return r;
     }
-    enum fs_result r = vfs_patch_open(f->path, bytes, offset, buffer, length);
+    if (bytes > UINT32_MAX || offset > UINT32_MAX) {
+        operating = false;
+        return FS_FILE_TOO_LARGE;
+    }
+    enum fs_result r = vfs_patch_open(f->path, (uint32_t)bytes, (uint32_t)offset, buffer, length);
     if (r != FS_UNSUPPORTED) {
         if (r == FS_OK) {
             f->length = bytes;
@@ -1156,16 +1160,17 @@ static enum fs_result write_at(
     if (!length) { return FS_OK; }
     size_t maximum = vfs_write_limit(f->path);
     if (length > maximum || offset > maximum - length) { return FS_FILE_TOO_LARGE; }
-    uint32_t end = (uint32_t)(offset + length);
+    uint64_t end = offset + length;
     struct description *mapped = mapping_file(f);
+    if (mapped && end > UINT32_MAX) { return FS_FILE_TOO_LARGE; }
     if (!mapping && mapped && (end > f->length || !resident_page)) { return FS_BUSY; }
-    uint32_t total = end > f->length ? end : f->length;
-    enum fs_result r = replace_bytes(f, total, (uint32_t)offset, buffer, length);
+    uint64_t total = end > f->length ? end : f->length;
+    enum fs_result r = replace_bytes(f, total, offset, buffer, length);
     if (r == FS_OK) {
         if (!mapping && mapped) {
             const unsigned char *source = buffer;
             for (uint64_t at = offset; at < end;) {
-                uint64_t base = at & ~(PAGE_SIZE - 1), part = PAGE_SIZE - (at - base);
+                uint64_t base = at & ~(uint64_t)(PAGE_SIZE - 1), part = PAGE_SIZE - (at - base);
                 if (part > end - at) { part = end - at; }
                 bool dirty;
                 unsigned char *cached = resident_page(mapped, base, &dirty);
@@ -1284,9 +1289,9 @@ enum fs_result kfile_truncate(uint64_t owner, uint64_t handle, uint64_t bytes)
     if (f->kind) { return FS_UNSUPPORTED; }
     struct description *mapped = mapping_file(f);
     if (mapped && (!f->v7_inode || !resize_pages)) { return FS_BUSY; }
-    if (bytes > vfs_write_limit(f->path)) { return FS_FILE_TOO_LARGE; }
+    if (bytes > vfs_write_limit(f->path) || (mapped && bytes > UINT32_MAX)) { return FS_FILE_TOO_LARGE; }
     if (bytes == f->length) { return FS_OK; }
-    enum fs_result r = replace_bytes(f, (uint32_t)bytes, 0, NULL, 0);
+    enum fs_result r = replace_bytes(f, bytes, 0, NULL, 0);
     if (r == FS_OK && mapped) { resize_pages(mapped, (uint32_t)bytes); }
     if (r == FS_OK && !f->v7_inode && f->offset > f->length) { f->offset = f->length; }
     return r;
@@ -1362,6 +1367,7 @@ enum fs_result kfile_pin_mapping(
     const struct descriptor *source = lookup(owner, handle);
     if (!source) { return FS_BAD_HANDLE; }
     if (access & ~(source->flags & ACCESS)) { return FS_ACCESS; }
+    if (source->file->length > UINT32_MAX) { return FS_FILE_TOO_LARGE; }
     unsigned slot = reserve_slots(1) ? free_slot() : TABLE_LIMIT;
     if (slot == TABLE_LIMIT || !generation) { return FS_NO_HANDLES; }
     struct description *file = mapping_file(source->file);

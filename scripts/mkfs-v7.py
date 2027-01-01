@@ -32,7 +32,8 @@ def data_partition(mbr, disk_sectors):
     return data[0]
 
 
-def format_copy(source, destination, inodes, sentinel=None, *, data_mib=None, path_cow=False, large_index=False, compressed=False):
+def format_copy(source, destination, inodes, sentinel=None, *, data_mib=None, path_cow=False, large_index=False,
+                compressed=False, wide_files=False):
     if not source.is_file() or destination.suffix.lower() != ".img":
         raise ValueError("Use a regular input image and a new .img output")
     with source.open("rb") as original:
@@ -86,8 +87,10 @@ def format_copy(source, destination, inodes, sentinel=None, *, data_mib=None, pa
                 disk.seek((first+relative_sector)*SECTOR)
                 disk.write(payload)
 
+            features = 3 | (4 if path_cow or compressed or wide_files else 0) | (8 if large_index else 0)
+            features |= (16 if compressed else 0) | (32 if wide_files else 0)
             put(0,struct.pack("<8s8Q",b"OUROSFV7",blocks,INODE_START,bitmap,data,inodes,
-                              JOURNAL_START,JOURNAL_SECTORS,3 | (4 if path_cow or compressed else 0) | (8 if large_index else 0) | (16 if compressed else 0)))
+                              JOURNAL_START,JOURNAL_SECTORS,features))
             put(INODE_START*BLOCK_SECTORS,struct.pack("<QQ",2,1))
             used = data
             if sentinel is not None:
@@ -126,10 +129,12 @@ if __name__ == "__main__":
     parser.add_argument("--path-cow",action="store_true",help="Enable shared subtree updates for reflinked files")
     parser.add_argument("--large-index",action="store_true",help="Enable the extended inode and directory indexes")
     parser.add_argument("--compressed",action="store_true",help="Opt into transparent compressed data blocks (requires the updated reader)")
+    parser.add_argument("--wide-files", action="store_true", help="Enable sparse files up to 8 GiB on a new volume")
     args = parser.parse_args()
     try:
         start,blocks = format_copy(args.source,args.destination,args.inodes,
-                                    data_mib=args.data_mib,path_cow=args.path_cow,large_index=args.large_index,compressed=args.compressed)
+                                    data_mib=args.data_mib,path_cow=args.path_cow,large_index=args.large_index,
+                                    compressed=args.compressed,wide_files=args.wide_files)
     except (OSError,ValueError) as error:
         parser.exit(1,f"mkfs-v7: {error}\n")
     home = INODE_START*BLOCK_SECTORS

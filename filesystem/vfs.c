@@ -617,7 +617,14 @@ size_t vfs_write_limit(const char *path)
     struct fat32_volume *volume;
     if (path && fat_path(path, &volume)) { return volume->writable && !volume->failed ? VFS_BOOT_FILE_MAX : 0; }
     if (vfs_on_extents(path)) { return extents.writable ? DATA_EXTENT_WRITE_MAX : 0; }
-    if (vfs_data_v7() && path && data_path(path)) { return v7_writable && !v7_failed ? ourfs_v7_write_limit(&v7) : 0; }
+    if (vfs_data_v7() && path && data_path(path)) {
+        if (!v7_writable || v7_failed) { return 0; }
+        uint64_t limit = ourfs_v7_write_limit(&v7);
+#if SIZE_MAX < UINT64_MAX
+        if (limit > SIZE_MAX) { return SIZE_MAX; }
+#endif
+        return (size_t)limit;
+    }
     return path && data_path(path) ? data_volume.ready ? data_volume.file_bytes : 0 : RAMFS_FILE_MAX;
 }
 bool vfs_on_extents(const char *path) { return extents.generation && data_path(path); }
@@ -830,7 +837,7 @@ unsigned vfs_v7_file_id(const char *path)
 enum fs_result vfs_v7_read_inode(unsigned id, uint64_t offset, void *buffer, size_t bytes, size_t *count)
 { return v7_failed ? FS_IO : ourfs_v7_read_inode(&v7, id, offset, buffer, bytes, count); }
 enum fs_result
-vfs_v7_patch_inode(unsigned id, const char *path, uint32_t size, uint32_t offset, const void *data, size_t length)
+vfs_v7_patch_inode(unsigned id, const char *path, uint64_t size, uint64_t offset, const void *data, size_t length)
 {
     if (v7_failed) { return FS_IO; }
     if (!v7_writable) { return FS_READ_ONLY; }

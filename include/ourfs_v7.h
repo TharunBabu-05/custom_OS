@@ -35,13 +35,16 @@ enum {
     OURFS_V7_PATH_COW = 4,
     OURFS_V7_LARGE_INDEX = 8,
     OURFS_V7_COMPRESSED = 16,
+    OURFS_V7_WIDE_FILES = 32,
     OURFS_V7_LEAF_ROWS = 8,
     OURFS_V7_INDEX_ROWS = 9,
     OURFS_V7_TREE_MAX_LEVEL = 4,
+    OURFS_V7_WIDE_TREE_MAX_LEVEL = 6,
     OURFS_V7_INODE_EXT_SLOTS = 8,
     OURFS_V7_WRITE_MAX = 128 * 1024 * 1024,
     OURFS_V7_MUTATION_EDITS = 20
 };
+#define OURFS_V7_WIDE_WRITE_MAX (UINT64_C(8) * 1024 * 1024 * 1024)
 struct ourfs_v7_volume {
     const struct block_device *device;
     uint64_t first, blocks, inodes, bitmap, data;
@@ -73,7 +76,7 @@ enum fs_result ourfs_v7_read_inode(const struct ourfs_v7_volume *, unsigned, uin
 /* Read one aligned logical block and distinguish a hole from allocated zeros. */
 enum fs_result ourfs_v7_read_block(const struct ourfs_v7_volume *, unsigned, uint64_t, void *, size_t *, bool *);
 enum fs_result ourfs_v7_patch_inode(
-    const struct ourfs_v7_volume *, struct ourfs_v7_mutation *, unsigned, uint32_t, uint32_t, const void *, size_t);
+    const struct ourfs_v7_volume *, struct ourfs_v7_mutation *, unsigned, uint64_t, uint64_t, const void *, size_t);
 enum fs_result
 ourfs_v7_unlink_open(const struct ourfs_v7_volume *, struct ourfs_v7_mutation *, const char *, bool, bool);
 /* Anonymous staging inode. The caller serializes destination changes through
@@ -87,7 +90,7 @@ enum fs_result ourfs_v7_rename_open(
 enum fs_result ourfs_v7_reap(const struct ourfs_v7_volume *, struct ourfs_v7_mutation *, unsigned);
 enum fs_result ourfs_v7_reap_all(const struct ourfs_v7_volume *, struct ourfs_v7_mutation *);
 unsigned ourfs_v7_total_inodes(const struct ourfs_v7_volume *);
-size_t ourfs_v7_write_limit(const struct ourfs_v7_volume *);
+uint64_t ourfs_v7_write_limit(const struct ourfs_v7_volume *);
 size_t ourfs_v7_workspace(const struct ourfs_v7_volume *);
 enum fs_result ourfs_v7_validate(const struct ourfs_v7_volume *, void *workspace, size_t);
 struct ourfs_v7_scrub {

@@ -36,7 +36,7 @@
     },
     "RISC-V 64": {
       "maturity": "partial",
-      "source_sha256": "4ae198bfb1b4517f52fd784230770c37db9183b3b5ac215d81522d2565c24a21",
+      "source_sha256": "cd292565111ee9b0022733c94d34bc58a6129ae6e7cd0b3f87ce2aee09c1e82f",
       "physical_captures": 0,
       "documentation_links": 1,
       "last_capture": null,
@@ -46,7 +46,7 @@
     },
     "x86_64": {
       "maturity": "partial",
-      "source_sha256": "b37607b3c7cccbc092bf2d86ef327554893682e919f81d31665a1fce7dc19dc3",
+      "source_sha256": "8a7cf2536afdb1186f6bdc7bf4e700aed8cb87be826c83a3eb8e55a2c1687536",
       "physical_captures": 0,
       "documentation_links": 1,
       "last_capture": null,
@@ -133,7 +133,7 @@
     },
     "Local filesystems and package management": {
       "maturity": "works",
-      "source_sha256": "24cd727d410e2323313abfc92eaa4bbf402d7cca4098adde49ec5cac454f7f9a",
+      "source_sha256": "433d672b558efb007360dcd9e1045e5f8521281404cd7d66b2ba268ea7d882a3",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-storage-migration-power-cut-2026-11-27.txt",
@@ -144,7 +144,7 @@
     },
     "OurFS v7": {
       "maturity": "partial",
-      "source_sha256": "52d1ab517a560128373b96359eca6c3f3e447c9eba3acf0f3a7540c5ff05af00",
+      "source_sha256": "2b56fa70b298e811aaddd2247b92eb1f55f058a5bd7277d33dd5c3603f81ec45",
       "physical_captures": 2,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-network-recovery-2026-12-14.txt",

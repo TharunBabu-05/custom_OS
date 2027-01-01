@@ -88,6 +88,71 @@ static void reopen(struct media *m, struct block_device *d, struct ourfs_v7_volu
     assert(ourfs_v7_resume(v, &work) == FS_OK);
 }
 
+static void wide_file_recovery(void)
+{
+    const uint64_t high = UINT64_C(1) << 32, limit = OURFS_V7_WIDE_WRITE_MAX;
+    const unsigned standard = OURFS_V7_CHECKED | OURFS_V7_PATH_COW;
+    struct media m;
+    struct block_device d;
+    struct ourfs_v7_volume v;
+    prepare(&m, &d, &v, SMALL_BYTES, standard);
+    assert(ourfs_v7_replace(&v, &work, "/wide", high + 2, high, "ab", 2, false) == FS_FILE_TOO_LARGE);
+    assert(ourfs_v7_format(&d, 0, d.sectors, 32, OURFS_V7_CHECKED | OURFS_V7_WIDE_FILES) == FS_UNSUPPORTED);
+    assert(ourfs_v7_format(&d, 0, d.sectors, 32, standard | OURFS_V7_WIDE_FILES) == FS_OK);
+    reopen(&m, &d, &v);
+    assert(ourfs_v7_write_limit(&v) == limit);
+    assert(ourfs_v7_replace(&v, &work, "/wide", limit, high - 2, "abcd", 4, false) == FS_OK);
+    assert(ourfs_v7_replace(&v, &work, "/wide", limit + 1, limit, "x", 1, true) == FS_FILE_TOO_LARGE);
+    unsigned id;
+    assert(ourfs_v7_file_id(&v, "/wide", &id) == FS_OK);
+    assert(ourfs_v7_patch_inode(&v, &work, id, limit, limit - 1, "z", 1) == FS_OK);
+    assert(ourfs_v7_reflink(&v, &work, "/wide", "/clone") == FS_OK);
+    validate(&v);
+
+    unsigned char *baseline = malloc(m.size);
+    assert(baseline);
+    memcpy(baseline, m.bytes, m.size);
+    unsigned cuts = 0;
+    for (unsigned cut = 1;; ++cut) {
+        memcpy(m.bytes, baseline, m.size);
+        m.steps = 0;
+        m.cut = cut;
+        enum fs_result r = ourfs_v7_patch_inode(&v, &work, id, limit, high, "XY", 2);
+        bool interrupted = r != FS_OK;
+        assert(!interrupted || (r == FS_IO && m.dead));
+        reopen(&m, &d, &v);
+        validate(&v);
+        unsigned char bytes[8];
+        size_t count;
+        assert(ourfs_v7_read(&v, "/wide", high - 2, bytes, 4, &count) == FS_OK && count == 4);
+        assert(!memcmp(bytes, "abXY", 4) || (interrupted && !memcmp(bytes, "abcd", 4)));
+        assert(ourfs_v7_read(&v, "/clone", high - 2, bytes, 4, &count) == FS_OK && count == 4);
+        assert(!memcmp(bytes, "abcd", 4));
+        assert(ourfs_v7_read(&v, "/wide", limit - 2, bytes, sizeof(bytes), &count) == FS_OK && count == 2);
+        assert(!bytes[0] && bytes[1] == 'z');
+        if (!interrupted) { break; }
+        ++cuts;
+        assert(cuts < 256);
+    }
+    free(baseline);
+    struct ourfs_v7_scrub scrub_at_tail = {.inode = id, .offset = limit - 4096};
+    unsigned char block[4096];
+    assert(ourfs_v7_scrub_step(&v, &scrub_at_tail, block) == FS_OK);
+    scrub_at_tail.inode = id;
+    scrub_at_tail.offset = limit - 4096;
+    assert(ourfs_v7_scrub_step(&v, &scrub_at_tail, block) == FS_OK && scrub_at_tail.inode == id + 1);
+    assert(block[sizeof(block) - 1] == 'z');
+    assert(ourfs_v7_patch_inode(&v, &work, id, high - 1, 0, NULL, 0) == FS_OK);
+    validate(&v);
+    assert(ourfs_v7_unlink(&v, &work, "/wide", false) == FS_OK);
+    assert(ourfs_v7_unlink(&v, &work, "/clone", false) == FS_OK);
+    validate(&v);
+    struct ourfs_v7_space space;
+    assert(ourfs_v7_space_info(&v, &space) == FS_OK && !space.allocated);
+    free(m.bytes);
+    printf("PASS: 8 GiB sparse bounds, 4 GiB crossing, wide reflink, scrub, trim, and %u journal cuts.\n", cuts);
+}
+
 static void count_entry(const char *name, bool directory, size_t bytes, void *ctx)
 {
     assert(name[0] == 'n' && !directory && !bytes);
@@ -621,6 +686,7 @@ static void compressed_trim(void)
 
 int main(void)
 {
+    wide_file_recovery();
     sparse_growth_uses_current_quota_state();
     fourth_inode_group();
     streamed_publication_recovery();

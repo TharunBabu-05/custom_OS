@@ -114,7 +114,7 @@ static enum fs_result parse_index_header(const struct ourfs_v7_volume *v,const u
 {
     if (!same(sector,idx_magic,sizeof(idx_magic))) { return FS_CORRUPT; }
     uint64_t level=get64(sector+8),count=get64(sector+16);
-    if (!level || level>OURFS_V7_TREE_MAX_LEVEL || (check_level && level!=expected_level) ||
+    if (!level || level>tree_max_level(v) || (check_level && level!=expected_level) ||
         !count || count>OURFS_V7_INDEX_ROWS || !same(sector+24,empty,8) ||
         !same(sector+V7_INDEX_HDR+count*V7_INDEX_ROW,empty,
               OURFS_V7_SECTOR-V7_INDEX_HDR-count*V7_INDEX_ROW)) { return FS_CORRUPT; }
@@ -180,7 +180,7 @@ static enum fs_result file_extents(const struct ourfs_v7_volume *v,struct extent
     enum fs_result r;
     if (same(sector,idx_magic,sizeof(idx_magic))) {
         uint64_t level=get64(sector+8);
-        if (!file_blocks || !level || level>OURFS_V7_TREE_MAX_LEVEL ||
+        if (!file_blocks || !level || level>tree_max_level(v) ||
             !mark_extent(marks,extent,get64(sector+V7_INDEX_HDR),(unsigned)level+1,shared)) { return FS_CORRUPT; }
         if (radix && get64(sector+V7_INDEX_HDR)>=subtree_span((unsigned)level)) { return FS_CORRUPT; }
         if (radix && file_blocks>subtree_span((unsigned)level)) { file_blocks=subtree_span((unsigned)level); }

@@ -282,8 +282,13 @@ what is still open.
   reads preserve those offsets. The host fixture validates a checked v7
   file and exercises data, holes and EOF across the 4 GiB boundary. An
   AArch64 QEMU guest verified raw and numbered descriptors on a sparse
-  file above that boundary. The writable format upgrade, extent
-  preallocation and 4 GiB write and recovery verification remain open.
+  file above that boundary. New AArch64 volumes formatted with
+  `--wide-files` also support sparse writes through that boundary, up to
+  8 GiB logical size. Host checks exercised 25 journal interruptions, shared
+  extent isolation, scrub and reclamation. A four-CPU VirtIO QEMU guest
+  wrote across 4 GiB and at the last byte of an 8 GiB sparse file, rebooted,
+  and passed offline `fsck-v7`. Existing-volume upgrade, extent
+  preallocation and a dense 4 GiB write and recovery run remain open.
 
 - **573 (2026-12-31), partial.** Compressed v7 volumes now have per-file
   compression policy inherited from directories. `datacompress` reports

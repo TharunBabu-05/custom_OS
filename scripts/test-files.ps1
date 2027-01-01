@@ -22,6 +22,15 @@ try {
     } finally {
         if (Test-Path -LiteralPath $v7Image) { Remove-Item -LiteralPath $v7Image }
     }
+    $wideImage = Join-Path $ProjectRoot "build/file-tests/wide-$([Guid]::NewGuid().ToString('N')).img"
+    try {
+        python scripts/mkfs-v7.py $Image $wideImage --wide-files
+        if ($LASTEXITCODE -ne 0) { throw 'V7 wide-file fixture creation failed' }
+        & ./build/file-tests/test-files.exe $wideImage
+        if ($LASTEXITCODE -ne 0) { throw 'V7 wide-file tests failed' }
+    } finally {
+        if (Test-Path -LiteralPath $wideImage) { Remove-Item -LiteralPath $wideImage }
+    }
     if ((Get-FileHash -LiteralPath $Image -Algorithm SHA256).Hash -ne $before) { throw 'Source image changed' }
     Write-Output 'PASS: source image SHA256 unchanged; tests write only their in-memory copy.'
 } finally { Pop-Location }

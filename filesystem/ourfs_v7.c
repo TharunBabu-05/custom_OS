@@ -87,11 +87,15 @@ static bool valid_range(uint64_t start, uint64_t count, uint64_t first, uint64_t
 static bool valid_features(uint64_t features)
 {
     return !features ||
-        ((features & OURFS_V7_CHECKED) && (!(features & OURFS_V7_COMPRESSED) || (features & OURFS_V7_PATH_COW)) &&
+        ((features & OURFS_V7_CHECKED) &&
+         (!(features & (OURFS_V7_COMPRESSED | OURFS_V7_WIDE_FILES)) || (features & OURFS_V7_PATH_COW)) &&
          !(features &
            ~(uint64_t)(OURFS_V7_CHECKED | OURFS_V7_OWNERS | OURFS_V7_PATH_COW | OURFS_V7_LARGE_INDEX |
-                       OURFS_V7_COMPRESSED)));
+                       OURFS_V7_COMPRESSED | OURFS_V7_WIDE_FILES)));
 }
+
+static unsigned tree_max_level(const struct ourfs_v7_volume *v)
+{ return v->features & OURFS_V7_WIDE_FILES ? OURFS_V7_WIDE_TREE_MAX_LEVEL : OURFS_V7_TREE_MAX_LEVEL; }
 
 static uint64_t subtree_span(unsigned level)
 {
@@ -190,13 +194,17 @@ enum fs_result ourfs_v7_volume_open(struct ourfs_v7_volume *out, const struct bl
     return FS_OK;
 }
 
+static unsigned extent_owner_bytes(const struct ourfs_v7_volume *v)
+{ return v->features & OURFS_V7_WIDE_FILES ? 4 : 3; }
+
 static size_t mark_capacity(const struct ourfs_v7_volume *v)
 {
     uint64_t bytes = (v->blocks - 1) / 8 + 1;
     if (bytes > SIZE_MAX / 2) { return 0; }
     size_t bits = (size_t)bytes * (v->features & OURFS_V7_CHECKED ? 2 : 1);
     if (!(v->features & OURFS_V7_PATH_COW)) { return bits; }
-    return v->blocks <= (SIZE_MAX - bits) / 3 ? bits + (size_t)v->blocks * 3 : 0;
+    unsigned owner_bytes = extent_owner_bytes(v);
+    return v->blocks <= (SIZE_MAX - bits) / owner_bytes ? bits + (size_t)v->blocks * owner_bytes : 0;
 }
 
 size_t ourfs_v7_workspace(const struct ourfs_v7_volume *v)
@@ -316,15 +324,16 @@ enum fs_result ourfs_v7_trim(const struct ourfs_v7_volume *v, uint64_t *cursor, 
     return FS_OK;
 }
 
-enum { V7_LOGICAL_BITS = 16, V7_DATA_TAG = 7 };
+enum { V7_LOGICAL_BITS = 16, V7_WIDE_LOGICAL_BITS = 21, V7_DATA_TAG = 8 };
 _Static_assert(OURFS_V7_WRITE_MAX / V7_BLOCK_BYTES <= 1u << V7_LOGICAL_BITS, "shared extent identity");
-_Static_assert(OURFS_V7_TREE_MAX_LEVEL + 1 < V7_DATA_TAG, "shared extent tag");
+_Static_assert(OURFS_V7_WIDE_WRITE_MAX / V7_BLOCK_BYTES <= 1u << V7_WIDE_LOGICAL_BITS, "wide shared extent identity");
+_Static_assert(OURFS_V7_WIDE_TREE_MAX_LEVEL + 1 < V7_DATA_TAG, "shared extent tag");
 
 struct extent_marks {
     unsigned char *bits, *roots, *owners;
     ourfs_v7_block_emit emit;
     void *context;
-    unsigned inode;
+    unsigned inode, owner_bytes, logical_bits;
 };
 static enum fs_result check_quotas(const struct ourfs_v7_volume *, struct ourfs_v7_mutation *);
 
@@ -335,6 +344,8 @@ static struct extent_marks extent_marks(const struct ourfs_v7_volume *v, unsigne
         .bits = bits,
         .roots = v->features & OURFS_V7_CHECKED ? bits + bytes : NULL,
         .owners = v->features & OURFS_V7_PATH_COW ? bits + bytes * 2 : NULL,
+        .owner_bytes = extent_owner_bytes(v),
+        .logical_bits = v->features & OURFS_V7_WIDE_FILES ? V7_WIDE_LOGICAL_BITS : V7_LOGICAL_BITS,
     };
 }
 
@@ -349,15 +360,15 @@ mark_extent(struct extent_marks marks, uint64_t physical, uint64_t logical, unsi
         return true;
     }
     if (!marks.owners) { return legacy_shared || set_bit(marks.bits, physical); }
-    if (logical >= 1u << V7_LOGICAL_BITS) { return false; }
-    unsigned identity = (tag << V7_LOGICAL_BITS) | (unsigned)logical;
-    unsigned char *owner = marks.owners + physical * 3;
+    if (logical >= 1u << marks.logical_bits) { return false; }
+    unsigned identity = (tag << marks.logical_bits) | (unsigned)logical;
+    unsigned char *owner = marks.owners + physical * marks.owner_bytes;
     if (!set_bit(marks.bits, physical)) {
-        return (unsigned)(owner[0] | (unsigned)owner[1] << 8 | (unsigned)owner[2] << 16) == identity;
+        unsigned previous = 0;
+        for (unsigned i = 0; i < marks.owner_bytes; ++i) { previous |= (unsigned)owner[i] << (i * 8); }
+        return previous == identity;
     }
-    owner[0] = (unsigned char)identity;
-    owner[1] = (unsigned char)(identity >> 8);
-    owner[2] = (unsigned char)(identity >> 16);
+    for (unsigned i = 0; i < marks.owner_bytes; ++i) { owner[i] = (unsigned char)(identity >> (i * 8)); }
     return true;
 }
 
@@ -1350,7 +1361,7 @@ enum fs_result ourfs_v7_replace(
 }
 
 enum fs_result ourfs_v7_patch_inode(
-    const struct ourfs_v7_volume *v, struct ourfs_v7_mutation *work, unsigned id, uint32_t size, uint32_t offset,
+    const struct ourfs_v7_volume *v, struct ourfs_v7_mutation *work, unsigned id, uint64_t size, uint64_t offset,
     const void *data, size_t length)
 {
     if (size > ourfs_v7_write_limit(v)) { return FS_FILE_TOO_LARGE; }
@@ -1683,7 +1694,7 @@ trim_detached_file(const struct ourfs_v7_volume *v, struct ourfs_v7_mutation *wo
     enum fs_result r = read_block(v, root, node);
     if (r != FS_OK) { return r; }
     for (unsigned depth = 0; same(node, idx_magic, sizeof(idx_magic)); ++depth) {
-        if (depth >= OURFS_V7_TREE_MAX_LEVEL) { return FS_CORRUPT; }
+        if (depth >= tree_max_level(v)) { return FS_CORRUPT; }
         unsigned level, count;
         r = parse_index_header(v, node, 0, (size - 1) / V7_BLOCK_BYTES + 1, false, 0, false, &level, &count);
         if (r != FS_OK) { return r; }

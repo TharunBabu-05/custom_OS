@@ -99,6 +99,8 @@ enum fs_result rv_mount_v7(const struct block_device *device)
     struct ourfs_v7_volume volume;
     r = ourfs_v7_volume_open(&volume, &rv_v7_device, first);
     if (r != FS_OK) { return r; }
+    /* This runtime still has 32-bit limits in its writable file path. */
+    if (volume.features & OURFS_V7_WIDE_FILES) { return FS_UNSUPPORTED; }
     bool pending;
     r = ourfs_v7_check(&volume.journal, &pending);
     if (r == FS_OK && pending) {
