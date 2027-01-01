@@ -38,9 +38,21 @@
 #include "../user/runtime/filetype.h"
 #elif FUZZ_KIND == 18
 #include "../user/runtime/charconv.h"
+#elif FUZZ_KIND == 19
+#include "../user/runtime/dc_engine.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 19
+static bool fuzz_dc_count(void *context, const char *data, size_t bytes)
+{
+    size_t *written = context;
+    (void)data;
+    *written += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 18
 static bool fuzz_iconv_count(void *context, const void *data, size_t bytes)
@@ -749,6 +761,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             assert(status <= CC_UNENCODABLE && s.offset <= size && written <= 4 * size);
         }
     }
+#elif FUZZ_KIND == 19
+    /* dc programs on big integers (task 670), output counted, not kept. */
+    static struct dc calc;
+    size_t written = 0;
+    dc_init(&calc, fuzz_dc_count, fuzz_dc_count, &written);
+    assert(dc_run(&calc, (const char *)data, size) && dc_end(&calc));
+    assert(calc.depth <= DC_STACK);
 #endif
     return 0;
 }

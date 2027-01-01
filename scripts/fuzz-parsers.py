@@ -33,6 +33,7 @@ TARGETS = {
     "split": ["-iquote", "user/runtime/posix", "user/runtime/filesplit.c", "user/runtime/regex.c"],
     "filetype": ["user/runtime/filetype.c"],
     "iconv": ["user/runtime/charconv.c"],
+    "dc": ["-iquote", "user/runtime", "user/runtime/dc_engine.c", "lib/bigint.c"],
 }
 
 
@@ -187,6 +188,9 @@ def seeds(name):
         yield "utf8", "h\u00e9\u20ac\U0001F600 text".encode()
         yield "utf16", "h\u00e9\U0001F600".encode("utf-16-le")
         yield "invalid", b"a\xff\xe2\x82"
+    elif name == "dc":
+        yield "arithmetic", b"2 300^ 7 ~ f 16o p 4 13 497|p"
+        yield "registers", b"42 sa la la * v p _17 5/p 16i FFp"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

@@ -92,8 +92,22 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 8 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 9 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **670 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `lib/bigint.c` has signed integers of up to 5,120 bits in 32-bit limbs
+  with no allocation. It adds, subtracts and multiplies (schoolbook),
+  divides with truncation (Knuth's algorithm D from Hacker's Delight),
+  and computes powers, modular powers, gcds, integer square roots, and
+  parsing and formatting in radix 2 to 16. `user/runtime/dc_engine.c` is
+  `dc` for integers: `+ - * / % ~ ^ | v p n f c d r z`, registers `s`
+  and `l` for `a`–`z`, `i o I O k K q #`, and GNU's 69-digit wrapping.
+  `scripts/bigint-vectors.py` writes 1000 random operations on numbers
+  of up to 600 bits with Python's results, and all 1000 match, also
+  under ASan and UBSan. 24 dc scripts match GNU dc, and fuzz target `dc`
+  ran 20,000 sanitized programs. QEMU checks powers and wrapped output
+  against Python. Open: fractions (`k` above 0), strings and macros.
 
 - **669 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `user/runtime/look.c` binary-searches a sorted file through positioned

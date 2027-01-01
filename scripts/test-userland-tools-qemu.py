@@ -276,10 +276,23 @@ def check_look(guest):
     print("PASS: look binary search on a sorted file, absent keys and errors.", flush=True)
 
 
+def check_dc(guest):
+    """Task 670: dc on big integers, checked against Python."""
+    run(guest, "dc -e '2 64^p'", [rf"^{2 ** 64}$"])
+    # GNU dc wraps numbers at 69 digits with a backslash.
+    digits = str(3 ** 200 % 7 ** 100)
+    chunks = [digits[i:i + 69] for i in range(0, len(digits), 69)]
+    run(guest, "dc -e '3 200^ 7 100^ % p'", [rf"^{c}\\$" for c in chunks[:-1]] + [rf"^{chunks[-1]}$"])
+    run(guest, "dc -e '4 13 497|p 16o 255p'", [r"^445$", r"^FF$"])
+    run(guest, "echo 10 3 ~ f | dc", [r"^1$", r"^3$"])
+    run(guest, "dc -e '1 0/'", [r"^dc: divide by zero$"])
+    print("PASS: dc powers, remainders, modular powers, radix and errors.", flush=True)
+
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
-            "shuf": check_shuf, "look": check_look}
+            "shuf": check_shuf, "look": check_look, "dc": check_dc}
 
 
 def main():
