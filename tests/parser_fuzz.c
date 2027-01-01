@@ -30,9 +30,21 @@
 #include <stdlib.h>
 #elif FUZZ_KIND == 14
 #include "../user/runtime/shutil.h"
+#elif FUZZ_KIND == 15
+#include "../user/runtime/encode.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 15
+static bool fuzz_encode_count(void *context, const char *data, size_t bytes)
+{
+    size_t *written = context;
+    (void)data;
+    *written += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 14
 /* Output sink: stops once a megabyte has been written (seq may be long). */
@@ -604,6 +616,30 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             &written);
         assert(status >= 0 && status <= 2);
     }
+#elif FUZZ_KIND == 15
+    /* base64 and base32 text, od lines and checksum lines (task 626). */
+    size_t written = 0;
+    for (int base32 = 0; base32 < 2; ++base32) {
+        struct enc_codec codec;
+        enc_init(&codec, base32, 0);
+        assert(enc_decode(&codec, (const char *)data, size, fuzz_encode_count, &written));
+        assert(written <= size);
+        written = 0;
+        (void)enc_decode_end(&codec);
+    }
+    static const char *const types[] = {"x1", "x2", "x4", "o2", "d4", "u2", "c"};
+    for (size_t at = 0; at < size && at < 256; at += 16) {
+        size_t n = size - at < 16 ? size - at : 16;
+        assert(enc_od_line(types[(at / 16) % 7], "odxn"[(at / 16) % 4], at, data + at, n, fuzz_encode_count, &written));
+    }
+    char line[300];
+    size_t n = size < sizeof(line) - 1 ? size : sizeof(line) - 1;
+    memcpy(line, data, n);
+    line[n] = 0;
+    unsigned char digest[64];
+    size_t digest_bytes;
+    const char *name = enc_check_line(line, digest, &digest_bytes);
+    assert(!name || (digest_bytes == 32 || digest_bytes == 64));
 #endif
     return 0;
 }

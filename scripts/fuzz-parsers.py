@@ -29,6 +29,7 @@ TARGETS = {
     "regex": ["-iquote", "user/runtime/posix", "user/runtime/regex.c"],
     "sed": ["-iquote", "user/runtime/posix", "user/runtime/sed_engine.c", "user/runtime/regex.c"],
     "printf": ["user/runtime/shutil.c"],
+    "encode": ["user/runtime/encode.c"],
 }
 
 
@@ -168,6 +169,10 @@ def seeds(name):
         yield "conversions", b"%-5s|%+08.3f|%#x|%*d|%b\0word\0003.14159\0255\0004\0007\0a\\tb\\c"
         yield "seq", b"1.5\0-0.25\0-2"
         yield "general", b"%g %G %e %c %%\0001e-5\0001234567\0002.5\0x"
+    elif name == "encode":
+        yield "base64", b"Zm9v\nYmFy\nZg==\n"
+        yield "base32", b"MZXW6YTBOIFA===="
+        yield "check", b"a" * 64 + b"  /tmp/file"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)
