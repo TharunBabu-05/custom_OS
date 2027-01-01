@@ -28,9 +28,22 @@
 #elif FUZZ_KIND == 13
 #include "../user/runtime/sed_engine.h"
 #include <stdlib.h>
+#elif FUZZ_KIND == 14
+#include "../user/runtime/shutil.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 14
+/* Output sink: stops once a megabyte has been written (seq may be long). */
+static bool fuzz_count(void *context, const char *data, size_t bytes)
+{
+    size_t *written = context;
+    (void)data;
+    *written += bytes;
+    return *written < (1u << 20);
+}
+#endif
 
 #if FUZZ_KIND == 13
 struct fuzz_sed_input {
@@ -570,6 +583,26 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             assert(status >= 0 && status <= 2);
         }
         sed_free(&editor);
+    }
+#elif FUZZ_KIND == 14
+    /* printf formats (task 624): NUL-separated format and up to seven arguments. */
+    if (size <= 2048) {
+        static char copy[2049];
+        memcpy(copy, data, size);
+        copy[size] = 0;
+        const char *parts[8];
+        unsigned count = 0;
+        for (size_t at = 0; count < 8 && at <= size;) {
+            parts[count++] = copy + at;
+            at += strlen(copy + at) + 1;
+        }
+        size_t written = 0;
+        int status = shutil_printf(parts[0], parts + 1, count - 1, fuzz_count, &written, fuzz_count);
+        assert(status >= 0 && status <= 2);
+        status = shutil_seq(
+            parts[0], count > 2 ? parts[1] : NULL, parts[count > 1 ? count - 1 : 0], ",", size & 1, fuzz_count,
+            &written);
+        assert(status >= 0 && status <= 2);
     }
 #endif
     return 0;

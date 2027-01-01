@@ -28,6 +28,7 @@ TARGETS = {
     "x509": CRYPTO,
     "regex": ["-iquote", "user/runtime/posix", "user/runtime/regex.c"],
     "sed": ["-iquote", "user/runtime/posix", "user/runtime/sed_engine.c", "user/runtime/regex.c"],
+    "printf": ["user/runtime/shutil.c"],
 }
 
 
@@ -163,6 +164,10 @@ def seeds(name):
         yield "substitute", rb"s/\(a\)l/\1L/g;2d;$a end"
         yield "hold", rb":a;N;$!ba;s/\n/,/g;h;G;x"
         yield "ranges", rb"/alpha/,/gamma/{s/[[:digit:]]\+/<&>/;y/abc/xyz/};=;1i head"
+    elif name == "printf":
+        yield "conversions", b"%-5s|%+08.3f|%#x|%*d|%b\0word\0003.14159\0255\0004\0007\0a\\tb\\c"
+        yield "seq", b"1.5\0-0.25\0-2"
+        yield "general", b"%g %G %e %c %%\0001e-5\0001234567\0002.5\0x"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)
