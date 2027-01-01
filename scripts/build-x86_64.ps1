@@ -56,8 +56,10 @@ try {
     Native $ar @('rcsD',"$out/libposix.a","$out/posix.o","$out/posix_main.o","$out/pthread.o","$out/inet.o","$out/dlfcn.o")
     foreach ($app in @('hello','shell','badptr','forkchk','spin','echo','cat','portdiag','grep','wc','head','tail','cut','sort','uniq','tr','cmp','hexdump','forth','sysfuzz')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
+        # grep uses the POSIX regular expression engine (task 631).
+        $extra=if ($app -eq 'grep') { @('-Iuser/runtime/posix','user/runtime/regex.c') } else { @() }
         Native $clang ($flags+$link+@('-mcmodel=large','-Wl,-T,linker/x86_64-user.ld,-z,max-page-size=4096',
-            "user/applications/$app.c",'user/runtime/text_io.c',"$out/libuos.a",'-o',$exe))
+            "user/applications/$app.c",'user/runtime/text_io.c')+$extra+@("$out/libuos.a",'-o',$exe))
         $applications+=$exe
     }
     $uwasm=Join-Path $out 'UWASM.ELF'

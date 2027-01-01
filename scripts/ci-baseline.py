@@ -12,7 +12,7 @@ REQUIRED = {"documentation-evidence", "linux-native", "windows-fixtures", "clang
     f"release-target ({target})" for target in ("aarch64", "riscv64", "x86_64", "pi5")
 } | {
     f"windows-qemu ({group})"
-    for group in ("boot-platform", "storage", "userland", "network", "kernel-memory", "kernel-sched")
+    for group in ("boot-platform", "storage", "userland", "userland-tools", "network", "kernel-memory", "kernel-sched")
 }
 
 

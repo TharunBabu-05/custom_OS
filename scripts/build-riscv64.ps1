@@ -86,7 +86,9 @@ try {
     if ($LASTEXITCODE) { throw 'RV64 POSIX archive failed' }
     foreach ($app in @('shell','hello','badptr','forkchk','spin','echo','cat','wc','portdiag','grep','head','tail','cut','sort','uniq','tr','cmp','hexdump','forth','sysfuzz')) {
         $exe=Join-Path $out ($app.ToUpperInvariant()+'.ELF')
-        & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' "user/applications/$app.c" user/runtime/text_io.c $runtime -o $exe
+        # grep uses the POSIX regular expression engine (task 631).
+        $extra=if ($app -eq 'grep') { @('-Iuser/runtime/posix','user/runtime/regex.c') } else { @() }
+        & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' "user/applications/$app.c" user/runtime/text_io.c @extra $runtime -o $exe
         if ($LASTEXITCODE) { throw "RV64 $app build failed" }
         $applications+=$exe
     }
