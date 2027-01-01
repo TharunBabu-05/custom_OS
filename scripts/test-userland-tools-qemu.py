@@ -195,8 +195,21 @@ def check_checksums(guest):
     print("PASS: cksum CRC and length, BSD and System V sum.", flush=True)
 
 
+def check_filetype(guest):
+    """Task 664: file names the formats of OurOS's own files; strings finds text in a binary."""
+    run(guest, "file /boot/SED.ELF", [r"^/boot/SED\.ELF: ELF 64-bit LSB executable, ARM aarch64$"])
+    run(guest, "echo plain > /tmp/f1")
+    run(guest, "file /tmp/f1", [r"^/tmp/f1: ASCII text$"])
+    run(guest, "file /tmp/none", [r"^/tmp/none: cannot open$"], status=1)
+    run(guest, "strings -n 8 /boot/SED.ELF | grep -c 'Usage: sed'", [r"^1$"])
+    run(guest, "strings -t x -n 10 /boot/GREP.ELF | grep -c 'Usage: grep'", [r"^1$"])
+    guest.send("rm /tmp/f1")
+    print("PASS: file on ELF and text, strings with -n and -t on program images.", flush=True)
+
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
-            "encodings": check_encodings, "split": check_split, "checksums": check_checksums}
+            "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
+            "filetype": check_filetype}
 
 
 def main():

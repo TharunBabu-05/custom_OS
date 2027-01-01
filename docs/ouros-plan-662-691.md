@@ -92,8 +92,21 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 2 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 3 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **664 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/filetype.c` names 29 kinds of file by their magic bytes:
+  ELF (class, byte order, type and machine), PNG and GIF with their
+  sizes, BMP with its depth, JPEG, gzip, zip, tar, PDF with its version,
+  WAV, xz, bzip2 with its block size, zstd, 7z, WebAssembly, ar, cpio,
+  device trees, SQLite, OurOS packages and indexes, MS-DOS executables,
+  UTF-16 text and MBR boot sectors. Text is ASCII or UTF-8, with scripts
+  and CRLF noted, and anything else is data. `strings` streams printable
+  runs with `-n` and `-t d|o|x`. 35 host cases pass, fuzz target
+  `filetype` ran 20,000 sanitized inputs, and QEMU identifies
+  `/boot/SED.ELF` and finds the usage strings inside the grep and sed
+  images. Open: MIME output (`file -i`) and nested archives.
 
 - **663 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `user/runtime/checksums.c` has the POSIX cksum CRC (polynomial
