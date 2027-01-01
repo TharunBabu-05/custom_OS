@@ -248,9 +248,27 @@ def check_factor(guest):
     print("PASS: factor with trial division, Pollard rho and Miller-Rabin on OurOS.", flush=True)
 
 
+def check_shuf(guest):
+    """Task 668: shuf is a permutation, reproducible with -s, and honours -n, -e and -i."""
+    run(guest, "seq 1 20 | shuf -s 5 > /tmp/s1")
+    run(guest, "seq 1 20 | shuf -s 5 > /tmp/s2")
+    run(guest, "cmp /tmp/s1 /tmp/s2")
+    # OurOS sort has no -n: compare both lists sorted as text.
+    run(guest, "sort /tmp/s1 > /tmp/s3")
+    run(guest, "seq 1 20 | sort > /tmp/s4")
+    run(guest, "cmp /tmp/s3 /tmp/s4")
+    run(guest, "shuf -n 3 -i 1-1000 | wc -l", [r"^3$"])
+    run(guest, "shuf -e only", [r"^only$"])
+    run(guest, "shuf -i 9-5", [r"^Usage: shuf"], status=2)
+    for i in range(1, 5):
+        guest.send(f"rm /tmp/s{i}")
+    print("PASS: shuf permutations, seeds, -n, -e and -i ranges.", flush=True)
+
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
-            "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor}
+            "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
+            "shuf": check_shuf}
 
 
 def main():

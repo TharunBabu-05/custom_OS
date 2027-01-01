@@ -92,8 +92,20 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 6 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 7 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **668 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/shuffle.c` has xoshiro256** seeded through splitmix64,
+  an unbiased bounded draw by rejection, and Fisher–Yates. `shuf`
+  permutes lines, `-e` arguments or an `-i LO-HI` range of up to 65,536
+  numbers, prints `-n` of them, and seeds from `uos_random` unless `-s`
+  is given. The host test checks xoshiro256**'s first outputs from
+  state {1, 2, 3, 4} against an independent Python version,
+  reproducible permutations, and positions uniform within 5% over
+  40,000 shuffles. QEMU checks that two `-s 5` runs are identical and
+  that the output is a permutation of the input. Open: `-r`
+  (repetition) and ranges over 65,536 numbers.
 
 - **667 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `user/runtime/numtheory.c` factors 64-bit numbers. It trial-divides by
