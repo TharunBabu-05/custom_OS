@@ -92,8 +92,19 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 1 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 2 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **663 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/checksums.c` has the POSIX cksum CRC (polynomial
+  0x04C11DB7 with the length appended), the BSD rotating sum and the
+  System V folded sum. `cksum` prints the CRC, the length and the name;
+  `sum` prints the BSD sum with 1024-byte blocks, or the System V sum
+  with 512-byte blocks under `-s`. The host cases check the POSIX value
+  for `123456789` (930766865), GNU's output for `hello` (3015617425,
+  36979 and 542), empty input, folding, and a 70,000-byte input against
+  an independent Python implementation. QEMU prints the same values.
+  Open: `cksum -a` (other algorithms, as in GNU 9).
 
 - **662 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `user/runtime/filesplit.c` splits by lines or bytes, with letter or

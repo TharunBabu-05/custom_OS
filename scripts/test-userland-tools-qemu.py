@@ -183,8 +183,20 @@ def check_split(guest):
     print("PASS: split by lines and bytes with suffixes, csplit at lines and patterns, cleanup on error.", flush=True)
 
 
+def check_checksums(guest):
+    """Task 663: cksum and sum print what GNU coreutils prints for "hello"."""
+    run(guest, "echo hello > /tmp/k")
+    run(guest, "cksum /tmp/k", [r"^3015617425 6 /tmp/k$"])
+    run(guest, "echo hello | cksum", [r"^3015617425 6$"])
+    run(guest, "sum /tmp/k", [r"^36979     1$"])
+    run(guest, "sum -s /tmp/k", [r"^542 1$"])
+    run(guest, "cksum /tmp/none", [r"^cksum: /tmp/none: cannot read$"], status=1)
+    guest.send("rm /tmp/k")
+    print("PASS: cksum CRC and length, BSD and System V sum.", flush=True)
+
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
-            "encodings": check_encodings, "split": check_split}
+            "encodings": check_encodings, "split": check_split, "checksums": check_checksums}
 
 
 def main():
