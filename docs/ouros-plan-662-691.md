@@ -92,8 +92,19 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 17 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 18 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **679 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `lib/hmac.c` is streaming HMAC over SHA-256, SHA-384 and SHA-512, with
+  HKDF extract and expand on each. `uhmac` prints `HEX  NAME` MACs with a
+  text (`-k`) or hex (`-x`) key, and `uhmac hkdf` prints HKDF output.
+  Host cases (96): all seven RFC 4231 cases for all three hashes, RFC 5869
+  cases 1-3, HKDF-SHA-512 values from Python's `hmac`, keys at and past
+  the block size, uneven pieces and the 255-block limit. QEMU checks RFC
+  vectors from files and standard input, and the errors. RFC 5869 case 2
+  has 80-byte hex inputs, past the 512 argument bytes, so only the host
+  test covers it. Open: `-c` verification.
 
 - **678 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `lib/kdf.c` is PBKDF2-HMAC-SHA-256, which keeps HMAC's keyed states and

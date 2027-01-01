@@ -442,6 +442,37 @@ def check_ukdf(guest):
     run(guest, "ukdf pbkdf2 a b 0", [r"^Usage: ukdf"], status=2)
     print("PASS: ukdf PBKDF2 and scrypt RFC 7914 vectors, hashlib values, and parameter errors.", flush=True)
 
+
+def check_uhmac(guest):
+    """Task 679: uhmac HMAC-SHA-256/512 (RFC 4231) and HKDF (RFC 5869, and SHA-512 from Python's hmac)."""
+    run(guest, "printf 'Hi There' > /tmp/h1")
+    run(guest, "uhmac -x 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b /tmp/h1",
+        [r"^b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7  /tmp/h1$"])
+    run(guest, "cat /tmp/h1 | uhmac -a sha512 -x 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        [r"^87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cde"
+         r"daa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854  -$"])
+    run(guest, "printf 'what do ya want for nothing?' > /tmp/h2")
+    run(guest, "uhmac -k Jefe /tmp/h2",
+        [r"^5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843  /tmp/h2$"])
+    run(guest, "uhmac -a sha512 -k Jefe /tmp/h2",
+        [r"^164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea250554"
+         r"9758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737  /tmp/h2$"])
+    ikm = "0b" * 22
+    run(guest, f"uhmac hkdf {ikm} 000102030405060708090a0b0c f0f1f2f3f4f5f6f7f8f9 42",
+        [r"^3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865$"])
+    run(guest, f"uhmac hkdf {ikm} '' '' 42",
+        [r"^8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8$"])
+    run(guest, f"uhmac hkdf -a sha512 {ikm} '' '' 100",
+        [r"^f5fa02b18298a72a8c23898a8703472c6eb179dc204c03425c970e3b164bf90fff22d04836d0e2343bacc4e7cb6045fa"
+         r"aa698e0e3b3eb91331306def1db8319e8a699b5ee45ab993847dc4df75bde023692c8c0710a67a55123f10a8b2d8327f"
+         r"9eb138da$"])
+    run(guest, "uhmac hkdf 00 '' '' 8161", [r"^uhmac: BYTES must be 1 to 8160 for this hash$"], status=2)
+    run(guest, "uhmac -x 0g /tmp/h1", [r"^uhmac: HEXKEY must be hex$"], status=2)
+    run(guest, "uhmac /tmp/h1", [r"^Usage: uhmac"], status=2)
+    guest.send("rm /tmp/h1")
+    guest.send("rm /tmp/h2")
+    print("PASS: uhmac RFC 4231 HMAC-SHA-256/512, RFC 5869 HKDF, HKDF-SHA-512 and argument errors.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -449,7 +480,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "markdown": check_markdown,
             "images": check_images, "json": check_json,
             "xxd": check_xxd, "b2sum": check_b2sum,
-            "ukdf": check_ukdf}
+            "ukdf": check_ukdf,
+            "uhmac": check_uhmac}
 
 
 def main():
