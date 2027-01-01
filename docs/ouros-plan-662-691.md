@@ -92,8 +92,20 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 4 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 5 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **666 (2027-01-01): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/tabulate.c`: `column -t` aligns fields split on blanks
+  or `-s` characters and joins them with two spaces or `-o`, leaving the
+  last column unpadded. Fill mode pads entries with tabs to the widest
+  entry rounded up to a tab stop, down the columns, or across them with
+  `-x`, within `-c` columns. `tsort` emits ready nodes in the order they
+  first appeared. On a loop it names the members, breaks the loop at its
+  first node, finishes the order and exits 1. 9 host cases (util-linux
+  column and GNU tsort output, and edge order on a larger graph) and the
+  QEMU section pass. Limits: 64 KiB and 4096 lines of input, and 2048
+  nodes and 8192 edges.
 
 - **665 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `user/runtime/charconv.c` converts between UTF-8, UTF-16LE/BE,

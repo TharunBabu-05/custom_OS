@@ -222,9 +222,24 @@ def check_iconv(guest):
     print("PASS: iconv UTF-8 and UTF-16LE round trip, unencodable input and -c.", flush=True)
 
 
+def check_tabulate(guest):
+    """Task 666: column -t and fill mode, tsort order and loops."""
+    write(guest, "/tmp/t1", ["'a bb ccc'", "'dddd e f'"])
+    run(guest, "column -t /tmp/t1", [r"^a     bb  ccc$", r"^dddd  e   f$"])
+    # Width 20 holds two 8-column cells: five entries make three rows.
+    run(guest, "seq 1 5 | column -c 20", [r"^1\t4$", r"^2\t5$", r"^3$"])
+    write(guest, "/tmp/t2", ["'shirt tie'", "'tie jacket'", "'shirt belt'", "'belt jacket'"])
+    run(guest, "tsort /tmp/t2", [r"^shirt$", r"^tie$", r"^belt$", r"^jacket$"])
+    write(guest, "/tmp/t3", ["'a b'", "'b a'"])
+    run(guest, "tsort /tmp/t3", [r"^tsort: input contains a loop:$", r"^tsort: a$", r"^tsort: b$"], status=1)
+    for i in range(1, 4):
+        guest.send(f"rm /tmp/t{i}")
+    print("PASS: column -t and fill, tsort order and loop report.", flush=True)
+
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
-            "filetype": check_filetype, "iconv": check_iconv}
+            "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate}
 
 
 def main():
