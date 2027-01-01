@@ -486,20 +486,23 @@ def ourgui(guest):
 
     guest.send("desktop")
     guest.wait("OurOS EL0 shell")
-    guest.send("bg 20 /boot/GUICOMP.ELF")
+    guest.send("bg 45 /boot/GUICOMP.ELF")
     guest.wait("guicomp: ready")
-    guest.send("bg 15 /boot/IMGVIEW.ELF --gui /boot/CONFIG.TXT")
+    guest.send("bg 20 /boot/IMGVIEW.ELF --gui /boot/CONFIG.TXT")
     guest.wait("imgview: text displayed")
     guest.await_screen("ourgui-viewer-open",
                        lambda screen: pixel(screen,886,420)==bytes((40,86,154)),
                        "The text viewer did not appear")
-    guest.pointer(930,450,True)
-    guest.pointer(930,450,False)
-
     def text_region(view):
         return region(view, 887, 430, 916, 484)
 
-    baseline = text_region(guest.screenshot("ourgui-viewer-baseline"))
+    def text_ready(view):
+        crop = text_region(view)
+        colors = {crop[i:i+3] for i in range(0, len(crop), 3)}
+        return colors == {bytes.fromhex("f8fcf8"), bytes(3)}
+
+    baseline = text_region(guest.await_screen("ourgui-viewer-baseline", text_ready,
+                                             "The viewer did not replace its loading screen"))
     contacts = [(0, 885, 445), (1, 975, 445)]
     guest.touch("begin", contacts)
     guest.touch("update", [(0, 885, 472), (1, 975, 472)])
@@ -515,10 +518,38 @@ def ourgui(guest):
     guest.await_screen("ourgui-viewer-zoom-back", lambda view: text_region(view) == baseline,
                        "Reverse pinch did not restore the document scale")
     guest.touch("end", contacts)
+    guest.pointer(930, 450, True)
+    guest.pointer(930, 450, False)
     guest.keyboard(["q"])
     guest.await_screen("ourgui-viewer-closed",
                        lambda screen: pixel(screen,886,420)==bytes((20,32,44)),
                        "The text viewer did not close")
+    guest.terminal_tab(0)
+    guest.send("write /tmp/note original && echo gesture-file-ready")
+    guest.wait("gesture-file-ready", exact=True)
+    guest.send("bg 20 /boot/EDIT.ELF --gui /tmp/note")
+    editor = guest.await_screen("ourgui-editor-open",
+                                lambda view: pixel(view, 886, 420) == bytes((40, 86, 154)),
+                                "The editor did not open")
+    guest.pointer(978, 470, True)
+    guest.pointer(978, 470, False)
+    guest.chord("ctrl", "a")
+
+    def filename_row(view):
+        return region(view, 886, 460, 952, 474)
+
+    dialog = guest.await_screen("ourgui-save-dialog", lambda view: filename_row(view) != filename_row(editor),
+                                "Save As did not display its filename")
+    # Eight upward steps used to be mistaken for the Backspace key.
+    guest.touch("begin", [(0, 940, 690), (1, 1020, 690)])
+    guest.touch("update", [(0, 940, 470), (1, 1020, 470)])
+    guest.touch("end", [(0, 940, 470), (1, 1020, 470)])
+    after = guest.screenshot("ourgui-save-dialog-after-scroll")
+    assert filename_row(dialog) == filename_row(after), "Scrolling edited the Save As filename"
+    guest.keyboard(["esc"])
+    guest.chord("ctrl", "q")
+    guest.await_screen("ourgui-editor-closed", lambda view: pixel(view, 886, 420) == bytes((20, 32, 44)),
+                       "The editor did not close")
     guest.terminal_tab(0)
     guest.send("stopall")
     guest.send("waitall")
@@ -530,6 +561,7 @@ def ourgui(guest):
     guest.send("fileinfo")
     guest.wait("Open files: 0/16")
     print("PASS: the asynchronous text viewer scrolled and zoomed with multitouch, then closed.")
+    print("PASS: touch scrolling preserved the filename in Save As.")
 
 
 def desktop_v2(guest):

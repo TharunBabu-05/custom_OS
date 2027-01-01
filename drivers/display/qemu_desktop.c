@@ -1305,12 +1305,14 @@ static void desktop_pointer(int x, int y, bool absolute, unsigned buttons, int w
     if (canvas.open && canvas.input) {
         int cx = x - canvas_rect.x - 8, cy = y - canvas_rect.y - TITLE - 8;
         bool inside = cx >= 0 && cx < CANVAS_WIDTH && cy >= 0 && cy < CANVAS_HEIGHT;
+        if (inside && (wheel || zoom)) {
+            canvas_event((struct canvas_input){
+                .kind = zoom ? CANVAS_ZOOM : CANVAS_SCROLL, .x = cx, .y = cy, .key = zoom ? zoom : wheel});
+            if (!changed && !down) { return; }
+            wheel = zoom = 0;
+        }
         if (down && (changed & 1)) { canvas.focus = inside; }
         if (canvas.focus && (inside || desktop.pressed)) {
-            if (inside && (wheel || zoom)) {
-                canvas_event((struct canvas_input){
-                    .kind = zoom ? CANVAS_ZOOM : CANVAS_SCROLL, .x = cx, .y = cy, .key = zoom ? zoom : wheel});
-            }
             canvas_event((struct canvas_input){
                 .kind = CANVAS_POINTER,
                 .buttons = buttons,

@@ -261,6 +261,8 @@ bool gui_file_dialog(struct gui_client *client, bool save, char path[256])
                 } else {
                     continue;
                 }
+            } else if (event.kind != CANVAS_KEY) {
+                continue;
             }
             if (key == 27 || (event.kind == CANVAS_KEY && key == CANVAS_CLOSE)) { return false; }
             if (key == '\t') {

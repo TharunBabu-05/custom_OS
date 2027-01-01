@@ -140,6 +140,12 @@ jobs:
         with:
           name: linux-parser-fuzz
           path: build/linux-parser-fuzz/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && inputs.linux_build == true
+        with:
+          name: linux-display-hotplug
+          path: build/display-hotplug/*.log
+          if-no-files-found: ignore
 
   windows-fixtures:
     runs-on: windows-latest

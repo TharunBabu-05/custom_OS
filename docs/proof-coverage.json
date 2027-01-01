@@ -122,7 +122,7 @@
     },
     "ELF runtime and native tools": {
       "maturity": "partial",
-      "source_sha256": "2327fe5ff173c37fb848026f2e416ce8e0407a4b6b97a884c1664a214bbec7b8",
+      "source_sha256": "17aa1c3debf570a23fad34f8cd5d9228ac3bb29dbf0e96458ba82c74a07f04e9",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
@@ -221,7 +221,7 @@
     },
     "QEMU desktop and audio": {
       "maturity": "works",
-      "source_sha256": "5e042e1cbccb3386dfc98d2f145dbd940c9c97720806444c347fe91ae37b0bed",
+      "source_sha256": "08f95dbe64cc183a4b7ef1ce4fba93653f48025037b5a0592aa3946f1ae27635",
       "physical_captures": 0,
       "documentation_links": 2,
       "last_capture": null,
@@ -231,7 +231,7 @@
     },
     "Pi 5 HDMI desktop and audio": {
       "maturity": "unproven",
-      "source_sha256": "ede77af3bf5f0a48b93b51d4c3cc3ca696650982f6eacefaf7ccfb85502d8ad7",
+      "source_sha256": "c1990b202355721c0ffb15c830bf79e1eaaf5794297a0c71fecb54cc671bafd5",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
