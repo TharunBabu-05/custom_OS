@@ -1336,27 +1336,38 @@ static bool block_boundaries(const struct user_vm_space *vm, uint64_t first, uin
 static uint64_t block_base(const struct user_vm_block *block)
 { return USER_MMAP_BASE + (uint64_t)block->index * UOS_HUGE_PAGE_SIZE; }
 
-/* Turn a transparent block into an L3 table of 512 single pages, each owning
- * its 4 KiB of the old run, so part of it can be unmapped or reprotected. */
-static bool split_block(struct user_vm_space *vm, uint16_t asid, struct user_vm_block *block)
+static void discard_split_leaf(struct user_vm_leaf *leaf)
+{
+    for (unsigned i = 0; i < LEAF_PAGES; ++i) { (void)kfree(leaf->pages[i]); }
+    (void)free_leaf(leaf);
+}
+
+/* Build the replacement L3 table without changing the live block mapping. */
+static struct user_vm_leaf *prepare_split_leaf(
+    const struct user_vm_space *vm, const struct user_vm_block *block, unsigned drop_first, unsigned drop_end)
 {
     struct user_vm_leaf *leaf = new_leaf(block->index, NULL);
-    if (!leaf) { return false; }
+    if (!leaf) { return NULL; }
     const struct user_vma *area = area_at(vm, block_base(block));
     unsigned protection = area ? area->protection : 0;
     for (unsigned i = 0; i < LEAF_PAGES; ++i) {
+        if (i >= drop_first && i < drop_end) { continue; }
         struct vm_page *page = kmalloc(sizeof(*page));
         if (!page) {
-            for (unsigned j = 0; j < i; ++j) { (void)kfree(leaf->pages[j]); }
-            for (unsigned j = 0; j < i; ++j) { leaf->pages[j] = NULL; }
-            (void)free_leaf(leaf);
-            return false;
+            discard_split_leaf(leaf);
+            return NULL;
         }
         *page = (struct vm_page){.physical = block->physical + (uint64_t)i * PAGE_SIZE, .refs = 1};
         leaf->pages[i] = page;
         leaf->entries[i] = descriptor(page, protection);
+        ++leaf->used;
     }
-    leaf->used = LEAF_PAGES;
+    return leaf;
+}
+
+static bool
+replace_block_with_leaf(struct user_vm_space *vm, uint16_t asid, struct user_vm_block *block, struct user_vm_leaf *leaf)
+{
     struct user_vm_block **link = &vm->blocks;
     while (*link != block) { link = &(*link)->next; }
     *link = block->next;
@@ -1371,6 +1382,12 @@ static bool split_block(struct user_vm_space *vm, uint16_t asid, struct user_vm_
     return kfree(block);
 }
 
+static bool split_block(struct user_vm_space *vm, uint16_t asid, struct user_vm_block *block)
+{
+    struct user_vm_leaf *leaf = prepare_split_leaf(vm, block, 0, 0);
+    return leaf && replace_block_with_leaf(vm, asid, block, leaf);
+}
+
 /* Split each transparent block that [first, end) covers only in part. */
 static bool split_partial_blocks(struct user_vm_space *vm, uint16_t asid, uint64_t first, uint64_t end)
 {
@@ -1382,6 +1399,44 @@ static bool split_partial_blocks(struct user_vm_space *vm, uint16_t asid, uint64
         if (block->transparent && overlaps && !whole && !split_block(vm, asid, block)) { return false; }
     }
     return true;
+}
+
+/* Only the two range boundaries can cut through a block. Prepare both
+ * survivor tables and the VMA splits before removing any translations. */
+static bool split_unmap_range(struct user_vm_space *vm, uint16_t asid, uint64_t first, uint64_t end, bool *clean)
+{
+    struct unmap_split {
+        struct user_vm_block *block;
+        struct user_vm_leaf *leaf;
+        unsigned low, high;
+    } splits[2];
+    unsigned count = 0;
+    unsigned slots[2] = {leaf_slot(first), leaf_slot(end - 1)};
+    for (unsigned i = 0; i < (slots[0] == slots[1] ? 1u : 2u); ++i) {
+        struct user_vm_block *block = block_at(vm, slots[i]);
+        if (!block || !block->transparent) { continue; }
+        uint64_t base = block_base(block);
+        unsigned low = first > base ? (unsigned)((first - base) / PAGE_SIZE) : 0;
+        unsigned high = end < base + UOS_HUGE_PAGE_SIZE ? (unsigned)((end - base) / PAGE_SIZE) : LEAF_PAGES;
+        if (!low && high == LEAF_PAGES) { continue; }
+        struct user_vm_leaf *leaf = prepare_split_leaf(vm, block, low, high);
+        if (!leaf) { goto fail; }
+        splits[count++] = (struct unmap_split){block, leaf, low, high};
+    }
+    if (!split_range(vm, first, end)) { goto fail; }
+    for (unsigned i = 0; i < count; ++i) {
+        struct unmap_split *split = &splits[i];
+        uint64_t physical = split->block->physical + (uint64_t)split->low * PAGE_SIZE;
+        unsigned pages = split->high - split->low;
+        *clean = replace_block_with_leaf(vm, asid, split->block, split->leaf) && *clean;
+        vm->resident -= pages;
+        for (unsigned j = 0; j < pages; ++j) { (void)page_zero(physical + (uint64_t)j * PAGE_SIZE); }
+        *clean = page_free_run(physical, pages) && *clean;
+    }
+    return true;
+fail:
+    for (unsigned i = 0; i < count; ++i) { discard_split_leaf(splits[i].leaf); }
+    return false;
 }
 
 void user_vm_set_thp(bool enabled) { thp_enabled = enabled; }
@@ -1572,10 +1627,11 @@ int64_t user_vm_unmap(struct user_vm_space *vm, uint64_t *root, uint16_t asid, u
     if (io_pinned(vm, first, end)) { return UOS_EBUSY; }
     int64_t result = user_vm_sync(vm, first, bytes);
     if (result) { return result; }
-    if (!split_partial_blocks(vm, asid, first, end) || !split_range(vm, first, end)) { return UOS_ENOMEM; }
     bool changed = false, clean = true;
-    if (vm->pending && block_base(vm->pending) >= first && block_base(vm->pending) < end) {
-        clean = discard_pending(vm);
+    if (!split_unmap_range(vm, asid, first, end, &clean)) { return UOS_ENOMEM; }
+    if (vm->pending) {
+        uint64_t base = block_base(vm->pending);
+        if (base < end && first < base + UOS_HUGE_PAGE_SIZE) { clean = discard_pending(vm) && clean; }
     }
     struct user_vm_block *retired = NULL, **block_link = &vm->blocks;
     while (*block_link) {

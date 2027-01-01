@@ -15,6 +15,7 @@ static unsigned char arena[PAGES * PAGE_SIZE + UOS_HUGE_PAGE_SIZE - 1];
 static unsigned char (*ram)[PAGE_SIZE];
 static bool claimed[PAGES], fail_read, fail_write, fail_sync, immutable_file;
 static unsigned live, objects, pins, invalidations, writes, tlb_syncs;
+static unsigned freed_runs;
 static int allocation_budget = -1;
 static unsigned char file[PAGE_SIZE + 7];
 static uint32_t file_length = sizeof(file);
@@ -105,6 +106,7 @@ bool page_alloc_aligned(unsigned count, unsigned alignment, uint64_t *physical)
 }
 bool page_free_run(uint64_t physical, unsigned count)
 {
+    if (count > 1) { ++freed_runs; }
     for (unsigned i = 0; i < count; ++i) { assert(page_free(physical + (uint64_t)i * PAGE_SIZE)); }
     return true;
 }
@@ -625,6 +627,56 @@ static void transparent_zeroing_steps(void)
         "meanwhile, a huge area waits its turn, and unmap and teardown free a pending block.");
 }
 
+static void transparent_unmap_boundaries(void)
+{
+    struct user_vm_space vm = {0};
+    struct user_translation left, right, check;
+    uint64_t length = 2 * UOS_HUGE_PAGE_SIZE;
+    user_vm_set_thp(true);
+    int64_t mapped =
+        user_vm_map(&vm, root, 0, length, UOS_READ | UOS_WRITE, UOS_MAP_ANON | UOS_MAP_PRIVATE, 1, 0, 0, false);
+    assert(mapped > 0);
+    uint64_t base = (uint64_t)mapped, last = base + length - PAGE_SIZE;
+    assert(user_vm_fault(&vm, root, 1, base, true, 2048) == USER_VM_FAULT_OK);
+    assert(user_vm_fault(&vm, root, 1, last, true, 2048) == USER_VM_FAULT_OK);
+    assert(user_vm_lookup(&vm, base, &left) && (left.descriptor & 3) == 1);
+    assert(user_vm_lookup(&vm, last, &right) && (right.descriptor & 3) == 1);
+    memset((void *)(uintptr_t)left.physical, 7, UOS_HUGE_PAGE_SIZE);
+    memset((void *)(uintptr_t)(right.physical + PAGE_SIZE - UOS_HUGE_PAGE_SIZE), 9, UOS_HUGE_PAGE_SIZE);
+    unsigned before = live, before_objects = objects;
+    allocation_budget = 1;
+    assert(user_vm_unmap(&vm, root, 1, base + PAGE_SIZE, length - 2 * PAGE_SIZE) == UOS_ENOMEM);
+    allocation_budget = -1;
+    assert(live == before && objects == before_objects && vm.resident == 1024);
+    assert(user_vm_lookup(&vm, base, &check) && check.descriptor == left.descriptor);
+    assert(user_vm_lookup(&vm, last, &check) && check.descriptor == right.descriptor);
+    unsigned runs = freed_runs;
+    assert(!user_vm_unmap(&vm, root, 1, base + PAGE_SIZE, length - 2 * PAGE_SIZE));
+    assert(freed_runs == runs + 2 && vm.resident == 2 && vm.table_pages == 3);
+    assert(user_vm_lookup(&vm, base, &check) && check.physical == left.physical && (check.descriptor & 3) == 3);
+    assert(user_vm_lookup(&vm, last, &check) && check.physical == right.physical && (check.descriptor & 3) == 3);
+    assert(*(const unsigned char *)(uintptr_t)left.physical == 7);
+    assert(*(const unsigned char *)(uintptr_t)right.physical == 9);
+    assert(!*(const unsigned char *)(uintptr_t)(left.physical + PAGE_SIZE));
+    assert(!*(const unsigned char *)(uintptr_t)(right.physical - PAGE_SIZE));
+    assert(!user_vm_lookup(&vm, base + PAGE_SIZE, &check) && !user_vm_lookup(&vm, last - PAGE_SIZE, &check));
+    assert(!user_vm_unmap(&vm, root, 1, base, PAGE_SIZE) && !user_vm_unmap(&vm, root, 1, last, PAGE_SIZE));
+    mapped = user_vm_map(
+        &vm, root, 0, UOS_HUGE_PAGE_SIZE, UOS_READ | UOS_WRITE, UOS_MAP_ANON | UOS_MAP_PRIVATE, 1, 0, 0, false);
+    assert(mapped > 0);
+    base = (uint64_t)mapped;
+    last = base + UOS_HUGE_PAGE_SIZE - PAGE_SIZE;
+    assert(user_vm_fault_accounted(&vm, root, 1, base, true, 1024) == USER_VM_FAULT_PARTIAL && vm.pending);
+    assert(!user_vm_unmap(&vm, root, 1, last, PAGE_SIZE) && !vm.pending && !vm.resident);
+    assert(user_vm_fault(&vm, root, 1, base, true, 1024) == USER_VM_FAULT_OK);
+    assert(user_vm_lookup(&vm, base, &check) && (check.descriptor & 3) == 3);
+    assert(!user_vm_lookup(&vm, last, &check));
+    assert(!user_vm_unmap(&vm, root, 1, base, UOS_HUGE_PAGE_SIZE - PAGE_SIZE));
+    user_vm_set_thp(false);
+    assert(!live && !objects && !root[ROOT_INDEX]);
+    puts("PASS: partial unmap kept both huge-page boundaries on allocation failure and freed both runs on success.");
+}
+
 /* THP on by default (task 567): an idle collapse turns 512 private pages
  * into one block with the data kept; a hole, a shared page or a partial
  * area refuses; fork and reclaim split a transparent block back into pages. */
@@ -869,6 +921,7 @@ int main(void)
     uintptr_t base = ((uintptr_t)arena + UOS_HUGE_PAGE_SIZE - 1) & ~(UOS_HUGE_PAGE_SIZE - 1);
     ram = (void *)base;
     transparent_collapse();
+    transparent_unmap_boundaries();
     user_vm_set_thp(false); /* the older cases count 4 KiB pages */
     sparse();
     files();
