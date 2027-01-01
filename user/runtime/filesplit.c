@@ -67,7 +67,21 @@ int fs_split_bytes(const struct fs_io *io, unsigned long bytes)
 
 /* csplit ------------------------------------------------------------------ */
 
+static bool parse_operands(struct fs_patterns *p, const char *const *operands, unsigned count);
+
+/* On an error, frees the expressions already compiled (LeakSanitizer on the
+ * Linux fuzz job found that a later bad operand leaked them). */
 bool fs_csplit_parse(struct fs_patterns *p, const char *const *operands, unsigned count)
+{
+    if (parse_operands(p, operands, count)) { return true; }
+    char error[sizeof(p->error)];
+    for (size_t i = 0; i < sizeof(error); ++i) { error[i] = p->error[i]; }
+    fs_csplit_free(p);
+    for (size_t i = 0; i < sizeof(error); ++i) { p->error[i] = error[i]; }
+    return false;
+}
+
+static bool parse_operands(struct fs_patterns *p, const char *const *operands, unsigned count)
 {
     p->count = 0;
     p->error[0] = 0;
