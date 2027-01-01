@@ -65,3 +65,18 @@ void ntp_measure(int64_t t1, int64_t t2, int64_t t3, int64_t t4, int64_t *offset
     *offset_ns = ((t2 - t1) + (t3 - t4)) / 2;
     *delay_ns = (t4 - t1) - (t3 - t2);
 }
+
+bool ntp_delay_accept(struct ntp_delay_filter *filter, int64_t delay_ns)
+{
+    if (delay_ns < 0) { return false; }
+    filter->samples[filter->next] = delay_ns;
+    filter->next = (filter->next + 1) % NTP_DELAY_HISTORY;
+    if (filter->count < NTP_DELAY_HISTORY) { ++filter->count; }
+    int64_t lowest = delay_ns;
+    for (unsigned i = 0; i < filter->count; ++i) {
+        if (filter->samples[i] < lowest) { lowest = filter->samples[i]; }
+    }
+    /* An extra 2 ms of round trip can contribute 1 ms of phase error.
+     * Learn a sustained path change once the old observations have aged out. */
+    return delay_ns - lowest <= 2000000;
+}

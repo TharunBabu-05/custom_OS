@@ -11,6 +11,7 @@ enum {
     NTP_SLEW_PPM = 500, /* phase corrections run at most this fast */
     NTP_FREQ_LIMIT_PPB = 500000, /* frequency corrections stay within +-500 ppm */
     NTP_FREQ_GAIN = 4, /* the frequency follows offset/interval over this many polls */
+    NTP_DELAY_HISTORY = 8,
 };
 #define NTP_STEP_NS 128000000LL /* larger forward offsets step, as ntpd does */
 #define NTP_NS 1000000000LL
@@ -20,6 +21,15 @@ struct ntp_clock {
     int64_t base_ns, freq_ppb, slew_ns;
     bool set;
 };
+
+/* Shortest round-trip samples from recent polls. A temporary increase in
+ * path delay makes the measured phase less reliable. */
+struct ntp_delay_filter {
+    int64_t samples[NTP_DELAY_HISTORY];
+    unsigned next, count;
+};
+
+bool ntp_delay_accept(struct ntp_delay_filter *, int64_t delay_ns);
 
 void ntp_clock_step(struct ntp_clock *, int64_t unix_ns, uint64_t ticks, uint64_t hz);
 int64_t ntp_clock_read(const struct ntp_clock *, uint64_t ticks);

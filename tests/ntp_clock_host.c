@@ -45,6 +45,28 @@ int main(void)
     ntp_measure(1000, 1000 + 4000000 + 10000000, 1000 + 5000000 + 10000000, 1000 + 9000000, &offset, &delay);
     assert(offset == 10000000 && delay == 8000000);
 
+    /* A whole burst can have an extra 14 ms in one direction. Keep the
+     * established clock correction until a low-delay observation returns. */
+    struct ntp_delay_filter filter = {0};
+    struct ntp_clock settled = {0};
+    ntp_clock_step(&settled, 0, 0, HZ);
+    settled.freq_ppb = 100000;
+    assert(ntp_delay_accept(&filter, 400000));
+    ntp_measure(0, 14200000, 14200000, 14400000, &offset, &delay);
+    assert(offset == 7000000 && delay == 14400000);
+    struct ntp_clock unfiltered = settled;
+    ntp_clock_adjust(&unfiltered, counter(16 * NTP_NS, 0), offset);
+    if (ntp_delay_accept(&filter, delay)) { ntp_clock_adjust(&settled, counter(16 * NTP_NS, 0), offset); }
+    assert(settled.freq_ppb == 100000 && settled.slew_ns == 0);
+    assert(
+        ntp_clock_read(&unfiltered, counter(32 * NTP_NS, 0)) - ntp_clock_read(&settled, counter(32 * NTP_NS, 0)) >
+        5000000);
+    assert(ntp_delay_accept(&filter, 500000));
+    assert(!ntp_delay_accept(&filter, -1));
+    /* A permanent route change eventually becomes the new baseline. */
+    for (unsigned i = 1; i < NTP_DELAY_HISTORY; ++i) { assert(!ntp_delay_accept(&filter, 14400000)); }
+    assert(ntp_delay_accept(&filter, 14400000));
+
     /* Days without an adjustment neither overflow nor lose precision. */
     struct ntp_clock c = {0};
     ntp_clock_step(&c, 0, 0, HZ);

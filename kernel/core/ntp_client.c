@@ -1,6 +1,7 @@
 /* Continuous NTP time sync (task 591). Every poll interval the client sends
  * a burst of four requests to one configured server and keeps the reply
- * with the shortest round trip. The first sync, and later forward offsets
+ * with the shortest round trip, rejecting transient delay spikes across
+ * polls. The first sync, and later forward offsets
  * over 128 ms, step UTC; everything else is slewed at most 500 ppm while
  * the frequency follows the offset (include/ntp_clock.h), so UTC never
  * moves backward. Runs from the network worker service loop. */
@@ -33,7 +34,9 @@ struct ntp_state {
     unsigned poll_seconds, burst_sent;
     uint64_t next_send, sent_at, origin;
     int64_t t1, best_offset, best_delay, last_offset, last_delay;
+    struct ntp_delay_filter delay_filter;
     uint64_t polls, replies, timeouts, rejected, steps, slews, send_errors;
+    uint64_t filtered;
 };
 static struct ntp_state ntp;
 
@@ -61,6 +64,10 @@ static void apply_best(uint64_t now)
     ntp.next_send = now + (uint64_t)ntp.poll_seconds * timer_frequency();
     if (!ntp.best_valid) { return; }
     ntp.best_valid = false;
+    if (!ntp_delay_accept(&ntp.delay_filter, ntp.best_delay)) {
+        ++ntp.filtered;
+        return;
+    }
     int64_t offset = ntp.best_offset;
     ntp.last_offset = offset;
     ntp.last_delay = ntp.best_delay;
@@ -190,6 +197,8 @@ static void status(void)
     console_u64(ntp.timeouts);
     console_write(" rejected=");
     console_u64(ntp.rejected);
+    console_write(" filtered=");
+    console_u64(ntp.filtered);
     console_write(" steps=");
     console_u64(ntp.steps);
     console_write(" slews=");

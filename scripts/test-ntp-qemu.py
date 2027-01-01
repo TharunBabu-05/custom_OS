@@ -147,7 +147,12 @@ def run(kernel, minutes, converge_minutes):
     errors = sorted(abs(best) for best, _ in settled)
     median = errors[len(errors) // 2]
     slowest = min(low for _, low in settled)
-    assert worst < BUDGET_MS, [round(best, 3) for best, _ in settled if abs(best) >= BUDGET_MS]
+    assert worst < BUDGET_MS, {
+        "violating_bursts_ms": [[round(value, 3) for value in burst]
+                                for burst in bursts if abs(max(burst)) >= BUDGET_MS],
+        "budget_ms": BUDGET_MS,
+        "final_status": final,
+    }
     print(f"PASS: over {minutes:g} minutes against a host NTP server running {RATE_PPM} ppm fast, the guest stepped "
           f"once, then slewed; after {converge_minutes:g} minutes all {len(settled)} bursts were within "
           f"{worst:.3f} ms (median {median:.3f} ms, budget {BUDGET_MS:g} ms; the slowest single request's transit "
