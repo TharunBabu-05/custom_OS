@@ -180,6 +180,8 @@ def seeds(name):
     elif name == "split":
         yield "lines", b"3\0{2}"
         yield "patterns", b"/alpha/+1\0%beta%\0/gamma/"
+        # Regression: a long offset once overflowed a signed long (found by libFuzzer on Linux).
+        yield "offset-overflow", b"/a/+99999999999999999999999\0{99999999999999999999}"
     elif name == "filetype":
         yield "elf", b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x02\x00\xb7\x00" + bytes(44) + b"hello strings\0"
         yield "png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\x80\0\0\x01\xe0"

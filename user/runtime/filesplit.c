@@ -76,7 +76,7 @@ bool fs_csplit_parse(struct fs_patterns *p, const char *const *operands, unsigne
         if (s[0] == '{') {
             unsigned long n = 0;
             const char *d = s + 1;
-            while (*d >= '0' && *d <= '9') { n = n * 10 + (unsigned long)(*d++ - '0'); }
+            while (*d >= '0' && *d <= '9' && n <= 100000) { n = n * 10 + (unsigned long)(*d++ - '0'); }
             if (!p->count || d == s + 1 || d[0] != '}' || d[1] || n > 100000) {
                 set_error(p, "bad repeat: ", s);
                 return false;
@@ -110,7 +110,9 @@ bool fs_csplit_parse(struct fs_patterns *p, const char *const *operands, unsigne
                     set_error(p, "bad offset: ", s);
                     return false;
                 }
-                while (*c >= '0' && *c <= '9') { item->offset = item->offset * 10 + (*c++ - '0'); }
+                while (*c >= '0' && *c <= '9' && item->offset <= 100000000) {
+                    item->offset = item->offset * 10 + (*c++ - '0');
+                }
             }
             if (*c) {
                 set_error(p, "bad operand (negative offsets are not supported): ", s);
@@ -123,7 +125,9 @@ bool fs_csplit_parse(struct fs_patterns *p, const char *const *operands, unsigne
             item->kind = delimiter;
         } else {
             const char *d = s;
-            while (*d >= '0' && *d <= '9') { item->line = item->line * 10 + (unsigned long)(*d++ - '0'); }
+            while (*d >= '0' && *d <= '9' && item->line <= 100000000ul) {
+                item->line = item->line * 10 + (unsigned long)(*d++ - '0');
+            }
             if (d == s || *d || !item->line) {
                 set_error(p, "bad operand: ", s);
                 return false;
