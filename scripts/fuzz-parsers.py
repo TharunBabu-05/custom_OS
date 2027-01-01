@@ -30,6 +30,7 @@ TARGETS = {
     "sed": ["-iquote", "user/runtime/posix", "user/runtime/sed_engine.c", "user/runtime/regex.c"],
     "printf": ["user/runtime/shutil.c"],
     "encode": ["user/runtime/encode.c"],
+    "split": ["-iquote", "user/runtime/posix", "user/runtime/filesplit.c", "user/runtime/regex.c"],
 }
 
 
@@ -173,6 +174,9 @@ def seeds(name):
         yield "base64", b"Zm9v\nYmFy\nZg==\n"
         yield "base32", b"MZXW6YTBOIFA===="
         yield "check", b"a" * 64 + b"  /tmp/file"
+    elif name == "split":
+        yield "lines", b"3\0{2}"
+        yield "patterns", b"/alpha/+1\0%beta%\0/gamma/"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

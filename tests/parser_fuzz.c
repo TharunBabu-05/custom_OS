@@ -32,9 +32,49 @@
 #include "../user/runtime/shutil.h"
 #elif FUZZ_KIND == 15
 #include "../user/runtime/encode.h"
+#elif FUZZ_KIND == 16
+#include "../user/runtime/filesplit.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 16
+struct fuzz_split {
+    const char *in;
+    unsigned pieces;
+};
+static int fuzz_split_line(void *context, char *line, size_t *bytes, bool *newline)
+{
+    struct fuzz_split *s = context;
+    if (!*s->in) { return 0; }
+    const char *end = strchr(s->in, '\n');
+    *bytes = (size_t)(end - s->in);
+    memcpy(line, s->in, *bytes);
+    *newline = true;
+    s->in = end + 1;
+    return 1;
+}
+static long fuzz_split_bytes(void *context, char *data, size_t capacity)
+{
+    (void)context;
+    (void)data;
+    (void)capacity;
+    return 0;
+}
+static bool fuzz_split_open(void *context, unsigned index)
+{
+    struct fuzz_split *s = context;
+    s->pieces = index + 1;
+    return true;
+}
+static bool fuzz_split_write(void *context, const char *data, size_t bytes)
+{
+    (void)context;
+    (void)data;
+    (void)bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 15
 static bool fuzz_encode_count(void *context, const char *data, size_t bytes)
@@ -640,6 +680,27 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     size_t digest_bytes;
     const char *name = enc_check_line(line, digest, &digest_bytes);
     assert(!name || (digest_bytes == 32 || digest_bytes == 64));
+#elif FUZZ_KIND == 16
+    /* csplit operands (task 662): NUL-separated operands, run over ten lines. */
+    if (size <= 1024) {
+        static char copy[1025];
+        memcpy(copy, data, size);
+        copy[size] = 0;
+        const char *operands[8];
+        unsigned count = 0;
+        for (size_t at = 0; count < 8 && at < size;) {
+            operands[count++] = copy + at;
+            at += strlen(copy + at) + 1;
+        }
+        static struct fs_patterns patterns;
+        if (fs_csplit_parse(&patterns, operands, count)) {
+            struct fuzz_split input = {"1\n2\nalpha\n4\nbeta\n6\n7\ngamma\n9\n10\n", 0};
+            struct fs_io io = {fuzz_split_line, fuzz_split_bytes, fuzz_split_open, fuzz_split_write, &input};
+            int status = fs_csplit(&patterns, &io);
+            assert(status >= 0 && status <= 2 && input.pieces <= 1 + 8u * 100001u);
+            fs_csplit_free(&patterns);
+        }
+    }
 #endif
     return 0;
 }
