@@ -25,8 +25,9 @@
  *     ARCH_CALL_ARG(f, n)        argument n of the function a user entry calls
  *                                (thread entry, signal handler, interpreter).
  *     arch_syscall_args(f)       ARCH_SYSCALL_ARGS consecutive arguments.
- *     arch_frame_registers(f)    ARCH_FRAME_REGISTERS general registers, in
- *                                the order core dumps and ptrace report them.
+ *     arch_frame_copy_registers(f, out, capacity)
+ *                                Copy general registers in the published
+ *                                order. Zero unused destination slots.
  *     arch_frame_pc / arch_frame_set_pc / arch_frame_set_return_address
  *     arch_frame_fp(f), arch_frame_link(f), ARCH_FRAME_RECORD_NEXT, ARCH_FRAME_RECORD_RETURN
  *                                the frame pointer and the offsets of the
@@ -109,6 +110,14 @@ struct arch_fault {
 #include "arch_x86_64.h" /* shared core on x86-64 (task 558) */
 #else
 #include "arch_aarch64.h"
+#endif
+
+#if !defined(OUROS_ARCH_X86_64) || defined(OUROS_ARCH_STUB)
+static inline void arch_frame_copy_registers(const struct exception_frame *f, uint64_t *out, size_t capacity)
+{
+    const uint64_t *registers = arch_frame_registers(f);
+    for (size_t i = 0; i < capacity; ++i) { out[i] = i < ARCH_FRAME_REGISTERS ? registers[i] : 0; }
+}
 #endif
 
 /* User mapping descriptors. Physical addresses are page-aligned. A block

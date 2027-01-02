@@ -765,7 +765,7 @@ int64_t process_control(struct process *p, struct exception_frame *f)
             .stack_pointer = child->sp,
             .status = arch_frame_status(&child->context)};
         core.fault.pid = proc_visible_pid(p, child);
-        proc_copy(core.registers, arch_frame_registers(&child->context), ARCH_FRAME_REGISTERS * sizeof(uint64_t));
+        arch_frame_copy_registers(&child->context, core.registers, sizeof(core.registers) / sizeof(core.registers[0]));
         proc_copy(core.image_sha256, child->image_sha256, sizeof(core.image_sha256));
         proc_user_copy(p, ARCH_SYSCALL_ARG(f, 1), &core, sizeof(core), true);
         return 0;
@@ -1122,7 +1122,7 @@ int64_t proc_ptrace_call(struct process *p, const struct exception_frame *frame)
             .sp = child->sp,
             .pstate = arch_frame_status(&child->context),
             .reason = child->debug_stop};
-        proc_copy(out.x, arch_frame_registers(&child->context), sizeof(out.x));
+        arch_frame_copy_registers(&child->context, out.x, sizeof(out.x) / sizeof(out.x[0]));
         proc_user_copy(p, arg, &out, sizeof(out), true);
         return 0;
     }

@@ -64,7 +64,12 @@ enum { ARCH_SYSCALL_ARGS = 6, ARCH_FRAME_REGISTERS = 15, ARCH_CORE_ID = 62 };
 #define ARCH_CALL_ARG(f, n) (*((n) == 3 ? &(f)->rcx : &(&(f)->rdi)[(n)]))
 
 static inline const uint64_t *arch_syscall_args(const struct exception_frame *f) { return &f->rdi; }
-static inline const uint64_t *arch_frame_registers(const struct exception_frame *f) { return &f->rdi; }
+static inline void arch_frame_copy_registers(const struct exception_frame *f, uint64_t *out, size_t capacity)
+{
+    const uint64_t registers[ARCH_FRAME_REGISTERS] = {f->r15, f->r14, f->r13, f->r12, f->r11, f->r10, f->r9, f->r8,
+                                                      f->rbp, f->rdi, f->rsi, f->rdx, f->rcx, f->rbx, f->rax};
+    for (size_t i = 0; i < capacity; ++i) { out[i] = i < ARCH_FRAME_REGISTERS ? registers[i] : 0; }
+}
 static inline uint64_t arch_frame_pc(const struct exception_frame *f) { return f->rip; }
 static inline uint64_t arch_frame_fp(const struct exception_frame *f) { return f->rbp; }
 /* Return addresses live on the stack: there is no link register. */

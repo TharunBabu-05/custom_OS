@@ -52,7 +52,7 @@ static void handle_user_fault(struct exception_frame *frame, uint64_t vector, ui
     p->core = (struct uos_child_core){
         .version = UOS_CORE_VERSION,
         .architecture = UOS_CORE_X86_64,
-        .register_count = 15,
+        .register_count = ARCH_FRAME_REGISTERS,
         .fault =
             {.pid = p->pid,
              .pc = frame->rip,
@@ -63,12 +63,7 @@ static void handle_user_fault(struct exception_frame *frame, uint64_t vector, ui
              .flags = vector == 14 ? UOS_FAULT_FAR_VALID : 0},
         .stack_pointer = frame->rsp,
         .status = frame->rflags};
-    /* Preserve the published core dump register order across the internal
-     * trap frame migration. */
-    const uint64_t registers[] = {frame->r15, frame->r14, frame->r13, frame->r12, frame->r11,
-                                  frame->r10, frame->r9,  frame->r8,  frame->rbp, frame->rdi,
-                                  frame->rsi, frame->rdx, frame->rcx, frame->rbx, frame->rax};
-    memcpy(p->core.registers, registers, sizeof(registers));
+    arch_frame_copy_registers(frame, p->core.registers, sizeof(p->core.registers) / sizeof(p->core.registers[0]));
     memcpy(p->core.image_sha256, p->mm->image_sha256, sizeof(p->core.image_sha256));
     x86_terminate_current(frame, EXIT_FAULT, UOS_SIGSEGV);
 }
