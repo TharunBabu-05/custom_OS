@@ -48,6 +48,7 @@ TARGETS = {
     "qprint": ["user/runtime/qprint.c"],
     "uucode": ["user/runtime/uucode.c"],
     "hexrec": ["user/runtime/hexrec.c"],
+    "crc_model": ["lib/crc_model.c"],
 }
 
 
@@ -259,6 +260,10 @@ def seeds(name):
                        b"S11F00007C0802A6900100049421FFF07C6C1B787C8C23783C6000003863000026\n"
                        b"S11F001C4BFFFFE5398000007D83637880010014382100107C0803A64E800020E9\n"
                        b"S111003848656C6C6F20776F726C642E0A0042\nS5030003F9\nS9030000FC\n")
+    elif name == "crc_model":
+        yield "crc32", b"32,04c11db7,ffffffff,1,1,ffffffff"
+        yield "crc5", b"5,0x05,0x1f,1,1,0x1f"
+        yield "crc64", b"64,42F0E1EBA9EA3693,FFFFFFFFFFFFFFFF,0,1,0"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

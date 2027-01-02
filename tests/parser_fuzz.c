@@ -64,6 +64,8 @@
 #include "../user/runtime/uucode.h"
 #elif FUZZ_KIND == 31
 #include "../user/runtime/hexrec.h"
+#elif FUZZ_KIND == 32
+#include "crc_model.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
@@ -1239,6 +1241,20 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 assert(second.used == first.used && !memcmp(second.data, first.data, first.used));
             }
         }
+    }
+#elif FUZZ_KIND == 32
+    /* "WIDTH,POLY,INIT,REFIN,REFOUT,XOROUT" specifications (task 700): a
+     * model that parses runs over the input whole and in two pieces. */
+    struct crc_model model;
+    if (crc_model_parse((const char *)data, size, &model)) {
+        static struct crc whole, pieces;
+        assert(model.width >= 1 && model.width <= 64);
+        assert(crc_init(&whole, &model) && crc_init(&pieces, &model));
+        crc_update(&whole, data, size);
+        crc_update(&pieces, data, size / 2);
+        crc_update(&pieces, data + size / 2, size - size / 2);
+        assert(crc_final(&whole) == crc_final(&pieces));
+        assert(model.width == 64 || !(crc_final(&whole) >> model.width));
     }
 #endif
     return 0;

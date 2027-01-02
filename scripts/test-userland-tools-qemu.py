@@ -676,6 +676,33 @@ def check_primes(guest):
     guest.send("rm /tmp/p1")
     print("PASS: primes, pi(10^5) and pi(10^7), primes around 2^32 and below 2^64, -h -d and stdin.", flush=True)
 
+
+def check_crcsum(guest):
+    """Task 700: crcsum, every catalogue variant's check value, zlib.crc32, a custom model and stdin."""
+    catalogue = {"CRC-8/SMBUS": "f4", "CRC-8/MAXIM-DOW": "a1", "CRC-8/AUTOSAR": "df", "CRC-8/BLUETOOTH": "26",
+                 "CRC-8/ROHC": "d0", "CRC-16/ARC": "bb3d", "CRC-16/IBM-3740": "29b1", "CRC-16/XMODEM": "31c3",
+                 "CRC-16/KERMIT": "2189", "CRC-16/MODBUS": "4b37", "CRC-16/IBM-SDLC": "906e", "CRC-16/USB": "b4c8",
+                 "CRC-32/ISO-HDLC": "cbf43926", "CRC-32/BZIP2": "fc891918", "CRC-32/ISCSI": "e3069283",
+                 "CRC-32/CKSUM": "765e7680", "CRC-32/MPEG-2": "0376e6e7", "CRC-64/ECMA-182": "6c40df5f0b497347",
+                 "CRC-64/XZ": "995dc9bbdf1939fa", "CRC-64/GO-ISO": "b90956c775a41001"}
+    run(guest, "printf '123456789' > /tmp/k1")
+    run(guest, "crcsum -t", [rf"^{name}: OK$" for name in catalogue] +
+        [r"^crcsum: all 20 variants give their check values$"])
+    for name, check in catalogue.items():
+        run(guest, f"crcsum -a {name} /tmp/k1", [rf"^{check}  /tmp/k1$"])
+    run(guest, "echo hello > /tmp/k2")
+    run(guest, "crcsum /tmp/k2 /tmp/k1", [rf"^{zlib.crc32(b'hello' + bytes([10])):08x}  /tmp/k2$", r"^cbf43926  /tmp/k1$"])
+    run(guest, "cat /tmp/k1 | crcsum -a crc-32c", [r"^e3069283  -$"])
+    # CRC-5/USB and CRC-24/OPENPGP from the catalogue, as custom models.
+    run(guest, "crcsum -m 5,05,1f,1,1,1f /tmp/k1", [r"^19  /tmp/k1$"])
+    run(guest, "crcsum -m 24,864cfb,b704ce,0,0,0 /tmp/k1", [r"^21cf02  /tmp/k1$"])
+    run(guest, "crcsum -l", [r"^CRC-8/SMBUS width=8 poly=0x07 init=0x00 refin=false refout=false xorout=0x00 check=0xf4$"])
+    run(guest, "crcsum -a CRC-9/NONE /tmp/k1", [r"^crcsum: unknown CRC CRC-9/NONE"], status=2)
+    run(guest, "crcsum -m 65,1,0,0,0,0 /tmp/k1", [r"^crcsum: -m needs"], status=2)
+    guest.send("rm /tmp/k1")
+    guest.send("rm /tmp/k2")
+    print("PASS: crcsum 20 catalogue check values, -t, zlib.crc32, CRC-5 and CRC-24 models, stdin, errors.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -690,7 +717,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "qprint": check_qprint,
             "uuencode": check_uuencode,
             "uihex": check_uihex,
-            "primes": check_primes}
+            "primes": check_primes,
+            "crcsum": check_crcsum}
 
 
 def main():

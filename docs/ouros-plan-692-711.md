@@ -48,8 +48,20 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 5 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 6 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **700 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `lib/crc_model.c` is a parametric CRC of width 1 to 64 (Williams's
+  model: poly, init, refin, refout, xorout) with a table per model and a
+  catalogue of 20 named variants of CRC-8, -16, -32 and -64. `crcsum`
+  takes `-a NAME`, `-m WIDTH,POLY,INIT,REFIN,REFOUT,XOROUT`, `-l` and `-t`
+  (every variant against its check value). Host cases (93): check values,
+  zlib and binascii, and a bit-serial Python model over widths 3 to 64.
+  Fuzz target `crc_model`: parsed models give one result whole and in
+  pieces. QEMU checks all 20 check values, zlib.crc32, CRC-5/USB and
+  CRC-24/OPENPGP as custom models, and the errors. Open: the catalogue's
+  other variants.
 
 - **701 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/sieve.c` is a segmented sieve of Eratosthenes over odd
