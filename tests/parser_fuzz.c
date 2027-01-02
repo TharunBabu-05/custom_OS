@@ -86,9 +86,21 @@
 #include "../user/runtime/sortkey.h"
 #elif FUZZ_KIND == 42
 #include "ustats.h"
+#elif FUZZ_KIND == 43
+#include "../user/runtime/ctags.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 43
+static bool fuzz_utags_count(void *context, const char *data, size_t bytes)
+{
+    size_t *written = context;
+    (void)data;
+    *written += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 42
 static bool fuzz_ustats_count(void *context, const char *data, size_t bytes)
@@ -1664,6 +1676,30 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
         size_t written = 0;
         if (n) { assert(us_report(values, n, index, temp, &o, fuzz_ustats_count, &written) && written); }
+    }
+#elif FUZZ_KIND == 43
+    /* C sources (task 687): every tag is an identifier inside the pool, and
+     * both tags-file forms come out sorted by name. */
+    static struct ct_index tags;
+    size_t written = 0;
+    ct_init(&tags);
+    assert(ct_scan(&tags, "f.c", (const char *)data, size) || tags.full);
+    for (unsigned i = 0; i < tags.count; ++i) {
+        const struct ct_tag *tag = &tags.tags[i];
+        char first = tags.pool[tag->name];
+        assert(tag->name_bytes && tag->name + tag->name_bytes <= tags.used && tag->line >= 1);
+        assert((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_' || first == '$');
+        assert(
+            tag->kind == 'd' || tag->kind == 'e' || tag->kind == 'f' || tag->kind == 'g' || tag->kind == 's' ||
+            tag->kind == 't' || tag->kind == 'u');
+    }
+    assert(ct_emit(&tags, false, fuzz_utags_count, &written));
+    assert(ct_emit(&tags, true, fuzz_utags_count, &written));
+    for (unsigned i = 1; i < tags.count; ++i) {
+        const struct ct_tag *a = &tags.tags[tags.order[i - 1]], *b = &tags.tags[tags.order[i]];
+        size_t n = a->name_bytes < b->name_bytes ? a->name_bytes : b->name_bytes;
+        int order = memcmp(tags.pool + a->name, tags.pool + b->name, n);
+        assert(order < 0 || (!order && a->name_bytes <= b->name_bytes));
     }
 #endif
     return 0;

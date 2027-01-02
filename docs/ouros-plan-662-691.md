@@ -92,8 +92,21 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 20 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 21 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **687 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/ctags.c` tags functions, structs, unions, enums,
+  enumerators, typedefs and macros in C sources. It handles declarators
+  such as `bool (*f)(void)`, `#if 0` and `extern "C"`, and skips an
+  `#else` after an unbalanced first branch. `utags [-n] [-L LIST]` writes
+  an extended-format tags file, sorted in byte order, with line numbers
+  or search patterns. Host cases (20): the expected tags come from
+  Clang's AST and `-E -dD` for three OurOS files and a sample of hard
+  cases; across 532 OurOS sources, 501 match Clang exactly, and the rest
+  differ only in non-host `#if` branches and macro-made functions. Fuzz
+  target `utags`. QEMU tags a file written on OurOS. Open: C++ and
+  struct members.
 
 - **681 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `lib/x509_info.c` is a new DER reader (the one in `pinned_cert.c` is

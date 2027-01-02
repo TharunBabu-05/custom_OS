@@ -11,6 +11,7 @@ import argparse
 import base64
 import hashlib
 from pathlib import Path
+import re
 import runpy
 import shutil
 import socket
@@ -1101,6 +1102,30 @@ def check_ustats(guest):
     guest.send("rm /tmp/st1")
     print("PASS: ustats mean, median, mode, deviations and percentiles as Python's statistics.", flush=True)
 
+
+def check_utags(guest):
+    """Task 687: utags tags a C file written on OurOS, with line numbers and
+    with search patterns, from arguments and from a -L list on a pipe."""
+    source = ["#define LIMIT 4", "struct point { int x, y; };",
+              "typedef int (*compare_fn)(const void *, const void *);",
+              "enum color { RED, GREEN };", "static int twice(int v) { return 2 * v; }"]
+    write(guest, "/tmp/t.c", [f"'{line}'" for line in source])
+    # Sorted by name in byte order, so capitals come first.
+    numbered = [("GREEN", 4, "e"), ("LIMIT", 1, "d"), ("RED", 4, "e"), ("color", 4, "g"),
+                ("compare_fn", 3, "t"), ("point", 2, "s"), ("twice", 5, "f")]
+    header = [r"^!_TAG_FILE_FORMAT\t2\t/extended format; --format=1 will not append ;\" to lines/$",
+              r"^!_TAG_FILE_SORTED\t1\t/0=unsorted, 1=sorted, 2=foldcase/$", r"^!_TAG_PROGRAM_NAME\tutags\t//$"]
+    run(guest, "utags -n /tmp/t.c", header + [rf"^{name}\t/tmp/t\.c\t{line};\"\t{kind}$"
+                                              for name, line, kind in numbered])
+    patterns = [rf"^{name}\t/tmp/t\.c\t/\^{re.escape(source[line - 1])}\$/;\"\t{kind}$"
+                for name, line, kind in numbered]
+    run(guest, "utags /tmp/t.c", header + patterns)
+    run(guest, "echo /tmp/t.c | utags -n -L -", header + [rf"^twice\t/tmp/t\.c\t5;\"\tf$"])
+    run(guest, "utags /tmp/none.c", [r"^utags: /tmp/none\.c: cannot open$"], status=1)
+    run(guest, "utags -q", [r"^Usage: utags"], status=2)
+    guest.send("rm /tmp/t.c")
+    print("PASS: utags numbered and pattern tags, -L from a pipe, and errors.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -1129,7 +1154,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "units": check_units,
             "numfmt": check_numfmt,
             "sort_keys": check_sort_keys,
-            "ustats": check_ustats}
+            "ustats": check_ustats,
+            "utags": check_utags}
 
 
 def main():

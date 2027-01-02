@@ -60,6 +60,7 @@ TARGETS = {
     "numfmt": ["lib/numfmt.c", "lib/bigint.c"],
     "sortkey": ["user/runtime/sortkey.c"],
     "ustats": ["lib/ustats.c", "lib/bigint.c"],
+    "utags": ["user/runtime/ctags.c"],
 }
 
 
@@ -326,6 +327,9 @@ def seeds(name):
         yield "small", b"\x06" + b"1 2 3 4 5 6 7 8 9 10\n2.5 -3e2 0.000000001"
         yield "extremes", b"\x8c" + b"9999999999999999999999999999.999999999 -9999999999999999999999999999.999999999 0"
         yield "mode", b"\x1e" + b"1.5 1.50 2 2.0 3 1e27 .5 -0"
+    elif name == "utags":
+        yield "declarations", b"#define A(x) x\nstruct s { union u { int a; } u; enum e { X, Y = 2 } e; };\ntypedef int (*fn)(int), t[3];\nstatic int f(void) { return '}'; }\nvoid (*g(int n))(int) { return 0; }\n"
+        yield "preprocessor", b"#if 0\nint h(void) {}\n#elif B\nint i(void) {\n#else\nint i(int x) {\n#endif\n return 0; }\nextern \"C\" { typedef char c; }\n/* { */ char *s = \"{\\\"\";\n"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)
