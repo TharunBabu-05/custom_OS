@@ -363,6 +363,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-swap-qemu.py $image --virtio-storage --mib 384
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # A dense wide v7 file on VirtIO across two abrupt stops (task 568).
+          # The weekly soak workflow runs the full 4 GiB size.
+          python scripts/test-v7-large.py $image --host-compiler $env:OUROS_HOST_CC --mib 256 --slice-mib 128
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-oom-policy-qemu.py $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-asid-qemu.py $image
@@ -891,6 +895,8 @@ jobs:
             build/handoff-test/v7-workload/**/*.log
             build/handoff-test/v7-scale/**/*.log
             build/handoff-test/v7-capacity/**/*.log
+            build/handoff-test/v7-large/*.log
+            build/handoff-test/v7-large/large.json
             build/block-queue-qemu/**/*.log
             build/v7-maintenance-ci/**/*.log
             build/v7-maintenance-ci/transports/matrix.json

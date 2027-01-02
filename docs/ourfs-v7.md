@@ -68,7 +68,9 @@ that supports feature bit 2.
 Use `--wide-files` to create a new v7 volume for AArch64 with shared extent
 paths and sparse files up to 8 GiB. The option sets superblock feature bit 5
 and enables up to six radix index levels. The byte limit describes logical
-size. Actual data and index blocks consume space from the partition. The
+size. Actual data and index blocks consume space from the partition: a
+dense file needs about 14% more for its extent tree, so `--data-mib`
+accepts up to 16384 MiB with `--wide-files` and 1024 MiB without. The
 current RV64 and x86-64 runtimes reject this volume before journal replay.
 Memory mapping still has a 32-bit file size limit.
 

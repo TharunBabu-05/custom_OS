@@ -197,7 +197,7 @@ After tasks 522–561 (see that plan's Progress section for details):
 
 ## Progress
 
-Tasks done: 39 of 60. Each entry says what changed, how it was tested, and
+Tasks done: 40 of 60. Each entry says what changed, how it was tested, and
 what is still open.
 
 - **610 (2026-12-31), done.** OurHV can run a four-vCPU AArch64 guest with
@@ -276,7 +276,7 @@ what is still open.
   in `waitpid`. Moving process and scheduler policy to the shared core
   remains open.
 
-- **568 (2027-01-01), partial.** The shared file-descriptor layer now
+- **568 (2027-01-02), done.** The shared file-descriptor layer now
   opens and reads existing sparse v7 files with 64-bit offsets. Raw and
   numbered seeks, process checkpoint restoration, and cached and direct
   reads preserve those offsets. The host fixture validates a checked v7
@@ -296,8 +296,12 @@ what is still open.
   written at once took 16 physical runs instead of 26, and 512 KiB of
   64 KiB appends took 16 instead of 22; a volume with only short holes
   still stores a dense leaf block by block (`ourfs_v7_scale_host.c`).
-  Metadata still sits between leaves, so a file is contiguous in 32 KiB
-  runs. A dense 4 GiB write and recovery run remains open.
+  The 4 GiB VirtIO QEMU run stopped abruptly after 2 GiB and 4 GiB of
+  synchronized writes. It checked every word in the guest after reboot,
+  matched all four per-GiB SHA-256 hashes on the host, and passed offline
+  `fsck-v7`. The file had 1,048,576 data blocks in 156,049 physical runs.
+  `scripts/test-v7-large.py` runs a 256 MiB case during regular verification
+  and the 4 GiB case in the weekly workflow.
 
 - **573 (2026-12-31), partial.** Compressed v7 volumes now have per-file
   compression policy inherited from directories. `datacompress` reports

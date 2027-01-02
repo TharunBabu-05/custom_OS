@@ -6,6 +6,9 @@ name: Weekly SMP soak
 # the verification workflow produced, checks the free-memory trend, and
 # uploads its trend report. Any failed link opens an issue with its console
 # log. The last job publishes the combined trend report.
+#
+# Task 568: the large-file job writes, cuts and checks a dense 4 GiB OurFS
+# v7 file on the same fixtures. Every verification run covers 256 MiB.
 on:
   schedule:
     - cron: '0 2 * * 6'
@@ -30,6 +33,7 @@ jobs:
     outputs:
       run_id: ${{ steps.find.outputs.run_id }}
       sha: ${{ steps.find.outputs.sha }}
+      wide_file_test: ${{ steps.find.outputs.wide_file_test }}
     steps:
       - name: Find the latest main run with Windows fixtures
         id: find
@@ -44,6 +48,9 @@ jobs:
               sha=$(gh api "repos/$REPO/actions/runs/$run" --jq .head_sha)
               echo "run_id=$run" >> "$GITHUB_OUTPUT"
               echo "sha=$sha" >> "$GITHUB_OUTPUT"
+              if gh api "repos/$REPO/contents/scripts/test-v7-large.py?ref=$sha" --silent; then
+                echo "wide_file_test=true" >> "$GITHUB_OUTPUT"
+              fi
               echo "Soaking the fixtures of run $run ($sha)."
               exit 0
             fi
@@ -75,6 +82,62 @@ jobs:
       run_id: ${{ needs.fixture.outputs.run_id }}
       sha: ${{ needs.fixture.outputs.sha }}
       minutes: ${{ inputs.minutes || '230' }}
+
+  large-file:
+    needs: fixture
+    if: needs.fixture.outputs.wide_file_test == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.fixture.outputs.sha }}
+          persist-credentials: false
+      - name: Install the native fsck compiler
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc
+      - name: Locate the native fsck compiler
+        shell: msys2 {0}
+        run: echo "OUROS_HOST_CC=$(cygpath -m /mingw64/bin/gcc.exe)" >> "$GITHUB_ENV"
+      - name: Bootstrap target tools
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-fixtures
+          path: build/fixture-download
+          run-id: ${{ needs.fixture.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Check the fixtures and prepare a private disk
+        run: |
+          $bundle = 'build/fixture-download/fixtures.tar'
+          if ((Get-FileHash $bundle).Hash -cne (Get-Content build/fixture-download/fixtures.sha256)) {
+            throw 'Windows fixture archive SHA-256 mismatch'
+          }
+          & tar.exe -xf $bundle
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/ci-fixture.py verify build/fixture-download/components.json --revision ${{ needs.fixture.outputs.sha }} --run-id ${{ needs.fixture.outputs.run_id }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath build/ci-fixture/disk.img -Destination build/ci-fixture/work.img
+      - name: Write, cut and check a 4 GiB v7 file
+        run: |
+          $image = (Resolve-Path build/ci-fixture/work.img).Path
+          python -u scripts/test-v7-large.py $image --host-compiler $env:OUROS_HOST_CC
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: large-file
+          path: |
+            build/handoff-test/v7-large/*.log
+            build/handoff-test/v7-large/large.json
+          if-no-files-found: ignore
 
   report:
     needs: [link1, link2, link3]

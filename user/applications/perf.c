@@ -1020,6 +1020,72 @@ static void swap_progress(const char *what, size_t mib)
     uos_puts(line);
 }
 
+/* perf dense-write|dense-check PATH FIRST_MIB COUNT_MIB (task 568): write
+ * or check FIRST..FIRST+COUNT MiB of a large OurFS v7 file, so a test can
+ * cover a 4 GiB file in slices within its run budget. Each 8-byte word
+ * holds its own file offset plus DENSE_SALT, so a misplaced, stale or
+ * missing block fails the check and a host can rebuild the expected bytes.
+ * Writes use 64 KiB v7 stream calls. Reads use the 512-byte read limit. */
+enum { DENSE_CHUNK = 64 * 1024, DENSE_READ = 512, DENSE_MAX_MIB = 8192 };
+#define DENSE_SALT UINT64_C(0x4f7552465337d000)
+static uint64_t dense_chunk[DENSE_CHUNK / 8];
+
+static bool dense_mib(const char *text, uint64_t *mib)
+{
+    *mib = 0;
+    for (const char *p = text; *p; ++p) {
+        if (*p < '0' || *p > '9' || *mib > DENSE_MAX_MIB) { return false; }
+        *mib = *mib * 10 + (uint64_t)(*p - '0');
+    }
+    return *text && *mib <= DENSE_MAX_MIB;
+}
+
+static bool dense_file(const char *path, const char *first_text, const char *count_text, bool write)
+{
+    uint64_t first, count;
+    if (!dense_mib(first_text, &first) || !dense_mib(count_text, &count) || !count || first + count > DENSE_MAX_MIB) {
+        return false;
+    }
+    int64_t fd = uos_open(path, write ? UOS_READ | UOS_WRITE | UOS_CREATE : UOS_READ);
+    if (fd < 0) {
+        printf("perf: dense open %s failed (%lld)\n", path, (long long)fd);
+        return false;
+    }
+    uint64_t start = (uint64_t)uos_time_us(), end = (first + count) << 20;
+    bool ok = true;
+    for (uint64_t at = first << 20; ok && at < end; at += DENSE_CHUNK) {
+        for (size_t got = 0; !write && ok && got < DENSE_CHUNK; got += DENSE_READ) {
+            if (uos_pread((uint64_t)fd, (unsigned char *)dense_chunk + got, DENSE_READ, at + got) != DENSE_READ) {
+                printf("perf: dense read at %llu failed\n", (unsigned long long)(at + got));
+                ok = false;
+            }
+        }
+        for (size_t w = 0; ok && w < DENSE_CHUNK / 8; ++w) {
+            uint64_t expected = at + w * 8 + DENSE_SALT;
+            if (write) {
+                dense_chunk[w] = expected;
+            } else if (dense_chunk[w] != expected) {
+                printf("perf: dense word at %llu differs\n", (unsigned long long)(at + w * 8));
+                ok = false;
+            }
+        }
+        if (ok && write && uos_pwrite((uint64_t)fd, dense_chunk, DENSE_CHUNK, at) != DENSE_CHUNK) {
+            printf("perf: dense write at %llu failed\n", (unsigned long long)at);
+            ok = false;
+        }
+        if (ok && !((at + DENSE_CHUNK) % (UINT64_C(64) << 20))) {
+            char line[64];
+            snprintf(
+                line, sizeof(line), "perf: dense %s %llu MiB\n", write ? "wrote" : "checked",
+                (unsigned long long)((at + DENSE_CHUNK) >> 20));
+            uos_puts(line);
+        }
+    }
+    if (uos_close((uint64_t)fd)) { ok = false; }
+    if (ok && write && uos_sync()) { ok = false; }
+    return ok && result(write ? "dense-write" : "dense-check", count << 20, start);
+}
+
 static bool swap_bench(const char *text)
 {
     uint64_t mib = 0;
@@ -1076,6 +1142,10 @@ int app_main(void)
     } else if (argc == 3 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "swap") &&
                uos_arg(2, first, sizeof(first)) > 0) {
         ok = swap_bench(first);
+    } else if (argc == 5 && uos_arg(1, mode, sizeof(mode)) > 0 &&
+               (!strcmp(mode, "dense-write") || !strcmp(mode, "dense-check")) && uos_arg(2, first, sizeof(first)) > 0 &&
+               uos_arg(3, second, sizeof(second)) > 0 && uos_arg(4, third, sizeof(third)) > 0) {
+        ok = dense_file(first, second, third, !strcmp(mode, "dense-write"));
     } else if (argc == 3 && uos_arg(1, mode, sizeof(mode)) > 0 && !strcmp(mode, "fill") &&
                uos_arg(2, first, sizeof(first)) > 0) {
         ok = fill_bench(first);

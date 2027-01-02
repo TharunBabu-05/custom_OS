@@ -10,6 +10,9 @@ BLOCK_SECTORS = 8
 INODE_START = 10
 JOURNAL_START = 8
 JOURNAL_SECTORS = 57
+DATA_MIB = 1024
+# An 8 GiB wide file needs about 14% more for its extent tree blocks.
+WIDE_DATA_MIB = 16384
 
 
 def data_partition(mbr, disk_sectors):
@@ -46,8 +49,9 @@ def format_copy(source, destination, inodes, sentinel=None, *, data_mib=None, pa
         first,sectors = data_partition(mbr,size//SECTOR)
         old_end = (first+sectors)*SECTOR
         if data_mib is not None:
-            if not 1 <= data_mib <= 1024 or old_end != size:
-                raise ValueError("Resizing requires a final /data partition and 1 to 1024 MiB")
+            limit = WIDE_DATA_MIB if wide_files else DATA_MIB
+            if not 1 <= data_mib <= limit or old_end != size:
+                raise ValueError(f"Resizing requires a final /data partition and 1 to {limit} MiB")
             sectors = data_mib*1024*1024//SECTOR
             entry = next(i for i in range(446, 510, 16) if mbr[i+4] == 0xDA)
             struct.pack_into("<I",mbr,entry+12,sectors)
@@ -125,7 +129,9 @@ if __name__ == "__main__":
     parser.add_argument("source",type=Path,help="Existing disk image. It remains unchanged.")
     parser.add_argument("destination",type=Path,help="New disk image with an empty v7 /data.")
     parser.add_argument("--inodes",type=int,default=32)
-    parser.add_argument("--data-mib",type=int,help="Set the size of the last /data partition in MiB")
+    parser.add_argument("--data-mib",type=int,
+                        help=f"Set the size of the last /data partition in MiB, up to {DATA_MIB} "
+                             f"or {WIDE_DATA_MIB} with --wide-files")
     parser.add_argument("--path-cow",action="store_true",help="Enable shared subtree updates for reflinked files")
     parser.add_argument("--large-index",action="store_true",help="Enable the extended inode and directory indexes")
     parser.add_argument("--compressed",action="store_true",help="Opt into transparent compressed data blocks (requires the updated reader)")

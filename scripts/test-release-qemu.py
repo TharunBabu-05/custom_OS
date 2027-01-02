@@ -220,13 +220,14 @@ class ReleaseGuest:
         self.wait(r"App resources restored", timeout)
         return res
 
-    def boot(self, *, data_expected="/data: OurOS", enable_v7=True, net=False):
+    def boot(self, *, data_expected="/data: OurOS", enable_v7=True, net=False, data_timeout=45):
         self.wait("Kernel monitor ready", 60)
         time.sleep(0.3)
         self.expect("irqinit", "GICv2 initialization: ok")
         self.expect("timerstart", "Periodic physical timer started")
         self.expect("storageinit", "/boot: FAT32", 45)
-        mount = self.expect("datainit", data_expected)
+        # Mounting v7 validates every extent and data-block seal, so it grows with the stored data.
+        mount = self.expect("datainit", data_expected, data_timeout)
         if enable_v7 and "OurFS v7 read-only" in mount.string:
             self.expect("datawrite on", "/data: OurFS v7 writable")
         if net:
