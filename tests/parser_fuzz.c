@@ -74,9 +74,21 @@
 #include "../user/runtime/graph.h"
 #elif FUZZ_KIND == 36
 #include "../user/runtime/huffman.h"
+#elif FUZZ_KIND == 37
+#include "../user/runtime/rgrep_engine.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 37
+static bool fuzz_rgrep_count(void *context, const char *data, size_t bytes)
+{
+    size_t *written = context;
+    (void)data;
+    *written += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 36
 struct fuzz_huff {
@@ -1376,6 +1388,52 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     assert(hf_decode(&decoder, packed.data, packed.used, fuzz_huff_collect, &back) == HF_OK);
     assert(hf_decode_end(&decoder, fuzz_huff_collect, &back) == HF_OK);
     assert(back.used == size && !memcmp(back.data, data, size));
+#elif FUZZ_KIND == 37
+    /* rgrep (task 707): the first line is an --include glob, the second a
+     * regular expression, the rest a file; the first byte picks the flags.
+     * Every later line is also matched against the glob. */
+    static char text[(1 << 16) + 1];
+    static struct rgrep grep;
+    size_t n = size < sizeof(text) - 1 ? size : sizeof(text) - 1;
+    memcpy(text, data, n);
+    text[n] = 0;
+    char *end = text + n, *pattern = memchr(text, '\n', n);
+    if (pattern) {
+        *pattern++ = 0;
+        char *body = memchr(pattern, '\n', (size_t)(end - pattern));
+        if (body) {
+            *body++ = 0;
+        } else {
+            body = end; /* text[n] ends the pattern */
+        }
+        unsigned flags = data[0];
+        struct rg_options options = {
+            .extended = flags & 1,
+            .icase = flags & 2,
+            .invert = flags & 4,
+            .numbers = flags & 8,
+            .names_only = flags & 16,
+            .count = flags & 32};
+        options.include[0] = text;
+        options.includes = 1;
+        size_t written = 0;
+        if (rg_init(&grep, pattern, &options, fuzz_rgrep_count, &written) == 0) {
+            rg_file_begin(&grep, "fuzz");
+            for (char *line = body; line < end;) {
+                char *newline = memchr(line, '\n', (size_t)(end - line));
+                size_t bytes = newline ? (size_t)(newline - line) : (size_t)(end - line);
+                line[bytes] = 0;
+                (void)rg_wanted(&grep, line);
+                if (rg_line(&grep, line, bytes) <= 0) { break; }
+                line += bytes + 1;
+            }
+            assert(rg_file_end(&grep));
+            assert(grep.selected <= grep.line && grep.total == grep.selected);
+            rg_free(&grep);
+        }
+    } else {
+        (void)rg_glob(text, text);
+    }
 #endif
     return 0;
 }

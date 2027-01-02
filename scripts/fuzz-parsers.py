@@ -54,6 +54,7 @@ TARGETS = {
     "sudoku": ["user/runtime/sudoku.c"],
     "graph": ["user/runtime/graph.c"],
     "huffman": ["user/runtime/huffman.c"],
+    "rgrep": ["-iquote", "user/runtime/posix", "user/runtime/rgrep_engine.c", "user/runtime/regex.c"],
 }
 
 
@@ -293,6 +294,10 @@ def seeds(name):
         yield "one-byte", b"UHF1\x02" + bytes(7) + bytes.fromhex("a11bd924") + b"\x00\x01z\x00"
         yield "text", b"It was a bright cold day in spring, and the clocks were striking nine.\n" * 4
         yield "binary", bytes(range(256)) * 3
+    elif name == "rgrep":
+        yield "basic", b"*.c\nerr[o]r\nno error here\nerror: line 2\n\nwarn\n"
+        yield "extended", b"\x2b[!a-c]*.[ch]\n(ab|cd)+e$\nababe\ncdx\n"
+        yield "globs", b"[]a]?*[!]-z]\n^$\n]aq-\n[\n\n"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

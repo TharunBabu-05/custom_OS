@@ -48,8 +48,20 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 9 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 10 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **707 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/rgrep_engine.c` does fnmatch globs, per-line matching on
+  the POSIX regex engine and the output of `-n -l -c -i -v -E`. `rgrep`
+  walks directories with `dir_walk`, takes up to four `--include` globs,
+  skips files with a NUL byte in their first 512 bytes and prints paths
+  without `./` when no PATH is given. Host cases (34): 25 runs over a
+  12-file tree print exactly what a Python walk with `re` and `fnmatch`
+  prints, and 3,067 globs match `fnmatch.fnmatchcase`. Fuzz target
+  `rgrep`. QEMU runs every option over a tree, binary skipping and the
+  error statuses. Globs must be quoted, because the shell expands `*`.
+  Open: `--exclude`, `-w` and context lines.
 
 - **704 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/huffman.c` builds canonical Huffman codes of at most 24

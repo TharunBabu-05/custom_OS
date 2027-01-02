@@ -864,6 +864,45 @@ def check_uhuff(guest):
         guest.send(f"rm {path}")
     print("PASS: uhuff entropy and code length match Python, and text and TSORT.ELF round-trip exactly.", flush=True)
 
+
+def check_rgrep(guest):
+    """Task 707: rgrep over a small tree. Directory order is the file system's,
+    so outputs over several files go through sort. Globs are quoted for the shell."""
+    guest.send("mkdir /tmp/r7")
+    guest.send("mkdir /tmp/r7/sub")
+    write(guest, "/tmp/r7/main.c", ["'int main(void)'", "'return 0; // TODO'"])
+    write(guest, "/tmp/r7/sub/util.h", ["'LIMIT 10'", "'int limit(void);'"])
+    write(guest, "/tmp/r7/sub/notes.txt", ["'todo: write docs'", "'Nothing else'"])
+    write(guest, "/tmp/r7/sub/x.c", ["'static int hidden = 0;'", "'TODO later'"])
+    run(guest, "rgrep -n TODO /tmp/r7 | sort", [r"^/tmp/r7/main\.c:2:return 0; // TODO$",
+                                                r"^/tmp/r7/sub/x\.c:2:TODO later$"])
+    run(guest, "rgrep -il todo /tmp/r7 | sort", [r"^/tmp/r7/main\.c$", r"^/tmp/r7/sub/notes\.txt$",
+                                                 r"^/tmp/r7/sub/x\.c$"])
+    run(guest, "rgrep -c TODO /tmp/r7 | sort", [r"^/tmp/r7/main\.c:1$", r"^/tmp/r7/sub/notes\.txt:0$",
+                                                r"^/tmp/r7/sub/util\.h:0$", r"^/tmp/r7/sub/x\.c:1$"])
+    run(guest, "rgrep '--include=*.c' int /tmp/r7 | sort", [r"^/tmp/r7/main\.c:int main\(void\)$",
+                                                            r"^/tmp/r7/sub/x\.c:static int hidden = 0;$"])
+    run(guest, "rgrep -E -in '--include=*.h' 'limit|todo' /tmp/r7", [r"^/tmp/r7/sub/util\.h:1:LIMIT 10$",
+                                                                     r"^/tmp/r7/sub/util\.h:2:int limit\(void\);$"])
+    run(guest, "rgrep -v -c . /tmp/r7/main.c", [r"^/tmp/r7/main\.c:0$"], status=1)
+    # Without -E, | is an ordinary character.
+    run(guest, "rgrep 'limit|todo' /tmp/r7", status=1)
+    run(guest, "rgrep zzz /tmp/r7", status=1)
+    run(guest, r"rgrep 'a\\(' /tmp/r7", [r"^rgrep: unmatched \( or \\\($"], status=2)
+    run(guest, "rgrep TODO /tmp/r7/missing", [r"^rgrep: /tmp/r7/missing: path unavailable$"], status=2)
+    # An ELF file has a NUL byte in its first 512 bytes: skipped as binary.
+    run(guest, "rgrep -c ELF /boot/TSORT.ELF", status=1)
+    run(guest, "rgrep -x TODO", [r"^Usage: rgrep "], status=2)
+    # With no PATH, the current directory, printed without "./".
+    guest.send("cd /tmp/r7")
+    run(guest, "rgrep -l hidden", [r"^sub/x\.c$"])
+    guest.send("cd /")
+    for path in ("/tmp/r7/main.c", "/tmp/r7/sub/util.h", "/tmp/r7/sub/notes.txt", "/tmp/r7/sub/x.c"):
+        guest.send(f"rm {path}")
+    guest.send("rmdir /tmp/r7/sub")
+    guest.send("rmdir /tmp/r7")
+    print("PASS: rgrep -n -l -c -i -v -E, --include globs, binary skipping and error statuses over a tree.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -883,7 +922,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "ucert": check_ucert,
             "usudoku": check_usudoku,
             "ugraph": check_ugraph,
-            "uhuff": check_uhuff}
+            "uhuff": check_uhuff,
+            "rgrep": check_rgrep}
 
 
 def main():
