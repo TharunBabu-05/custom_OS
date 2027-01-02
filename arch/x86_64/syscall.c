@@ -1020,6 +1020,7 @@ static int64_t syscall_dispatch(struct process *p, struct exception_frame *frame
 
 void x86_dispatch(struct exception_frame *frame)
 {
+    if (x86_user_exception(frame)) { return; }
     struct cpu_local *cpu = x86_this_cpu();
     struct process *p = cpu->active;
     if (!p) { x86_fault_detail("dispatch-no-active", frame, 0); }

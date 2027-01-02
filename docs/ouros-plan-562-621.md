@@ -282,7 +282,12 @@ what is still open.
   user mapping, and verify page reclamation. The shared TLB operations
   delegate to the LAPIC shootdown, which QEMU checks on secondary CPUs.
   The kernel context switch also runs 1,000 round trips on a separate
-  stack during each boot probe.
+  stack during each boot probe. `arch_enter_user` now enters ring 3 from a
+  shared frame, and its trap return resumes the original kernel caller.
+  The boot probe checks RSP and FS-relative data through SYSCALL on the
+  per-CPU and thread kernel stacks, then checks that a user exception uses
+  the thread stack in the TSS. It also verifies restoration of the kernel
+  FS base and trap stack.
   Applications still use the x86-64 process and syscall runtime, including
   its live-thread policy restriction.
 

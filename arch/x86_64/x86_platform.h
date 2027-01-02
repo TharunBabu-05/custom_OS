@@ -20,7 +20,8 @@ _Static_assert(sizeof(struct exception_frame) == 24 * 8, "shared x86 frame size 
 _Static_assert(offsetof(struct exception_frame, rdi) == 0, "shared syscall arguments start at frame base");
 _Static_assert(offsetof(struct exception_frame, cr2) == 15 * 8, "shared fault address offset");
 _Static_assert(offsetof(struct exception_frame, vector) == 17 * 8, "shared vector offset");
-_Static_assert(offsetof(struct exception_frame, rip) == 19 * 8, "shared iret offset");
+_Static_assert(offsetof(struct exception_frame, rip) == X86_TRAP_IP, "shared iret RIP offset");
+_Static_assert(offsetof(struct exception_frame, cs) == X86_TRAP_CS, "shared iret CS offset");
 
 struct process;
 
@@ -29,6 +30,8 @@ struct cpu_local {
     uint64_t kernel_rsp;
     uint64_t sched_rsp;
     struct cpu_local *self;
+    uint64_t user_return_sp;
+    void (*user_exception)(struct exception_frame *);
     uint64_t gdt[7];
     _Alignas(16) unsigned char tss[104];
     struct process *volatile active;
@@ -46,6 +49,7 @@ _Static_assert(offsetof(struct cpu_local, user_rsp) == 0, "user_rsp offset for %
 _Static_assert(offsetof(struct cpu_local, kernel_rsp) == 8, "kernel_rsp offset for %gs:8");
 _Static_assert(offsetof(struct cpu_local, sched_rsp) == 16, "sched_rsp offset for %gs:16");
 _Static_assert(offsetof(struct cpu_local, self) == 24, "self offset for %gs:24");
+_Static_assert(offsetof(struct cpu_local, user_return_sp) == X86_CPU_USER_RETURN_SP, "shared user return offset");
 
 struct x86_spinlock {
     volatile uint32_t locked;
@@ -112,6 +116,10 @@ extern void x86_tlb_ipi(void), x86_resched_ipi(void), x86_spurious_entry(void);
 extern void x86_syscall_entry(void);
 extern _Noreturn void x86_switch_to_frame(const struct exception_frame *frame);
 extern _Noreturn void x86_enter_idle(uint64_t sched_rsp);
+extern void x86_call_user_frame(const struct exception_frame *frame);
+extern void process_arch_return(void);
+bool x86_user_exception(struct exception_frame *frame);
+bool x86_user_entry_probe(uint64_t code, uint64_t stack);
 
 void x86_wrmsr(uint32_t index, uint64_t value);
 void x86_install_tss(uint64_t *gdt, unsigned char *state, uintptr_t stack);

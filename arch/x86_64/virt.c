@@ -859,7 +859,10 @@ static bool shared_page_tables_probe(void)
         ok = arch_address_space_current() == tables.root.physical && arch_user_page_accessible(USER_VA_BASE, false) &&
             !arch_user_page_accessible(USER_VA_BASE, true) && arch_user_page_accessible(USER_STACK_TOP - PAGE, true) &&
             !arch_user_page_accessible(USER_STACK_TOP, false) && !arch_user_page_accessible(code, false);
-        if (ok) { arch_user_store64(USER_STACK_TOP - PAGE, UINT64_C(0xfedcba9876543210)); }
+        if (ok) {
+            arch_user_store64(USER_STACK_TOP - PAGE, UINT64_C(0xfedcba9876543210));
+            ok = x86_user_entry_probe(code, stack);
+        }
         mmu_switch_context(kernel);
         x86_irq_restore(flags);
         struct user_translation row;
@@ -875,6 +878,7 @@ static bool shared_page_tables_probe(void)
     clean = page_free(code) && clean;
     if (!ok || !clean || pages_stats().free_pages != free_before) { return false; }
     x86_console_print("PASS: x86_64 private four-level user tables preserve kernel mappings and release all pages.\n");
+    x86_console_print("PASS: x86_64 shared user entry preserved RSP and FS base and returned to the kernel caller.\n");
     return true;
 }
 

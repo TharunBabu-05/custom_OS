@@ -241,6 +241,7 @@ def boot_with_network(image, disk, network, check, firmware, intel=False, usb_ke
                            "AP workers handled IPI-dispatched jobs",
                            "shared buddy PMM, slab heap, and RAMFS",
                            "private four-level user tables preserve kernel mappings and release all pages",
+                           "shared user entry preserved RSP and FS base and returned to the kernel caller",
                            "shared architecture context switched 1000 times",
                            "cross-CPU LAPIC IPI TLB shootdown updated AP translations",
                            *(("xHCI keyboard controller initialized",) if usb_keyboard else ()),

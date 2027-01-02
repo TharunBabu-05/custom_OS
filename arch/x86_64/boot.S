@@ -231,6 +231,14 @@ x86_syscall_entry:
 .global x86_trap_return
 x86_trap_return:
     cli
+    cmpq $0,%gs:X86_CPU_USER_RETURN_SP
+    je .Lrestore_trap
+    testb $3,X86_TRAP_CS(%rsp)
+    jnz .Lrestore_trap
+    lea process_arch_return(%rip),%rax
+    cmp %rax,X86_TRAP_IP(%rsp)
+    je process_arch_return
+.Lrestore_trap:
     pop %rdi
     pop %rsi
     pop %rdx
@@ -257,6 +265,40 @@ x86_trap_return:
 x86_switch_to_frame:
     mov %rdi,%rsp
     jmp x86_trap_return
+
+/* A shared-core user slice returns to its original kernel caller. */
+.global x86_call_user_frame,process_arch_return
+x86_call_user_frame:
+    push %rbx
+    push %rbp
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+    mov %rsp,%gs:X86_CPU_USER_RETURN_SP
+    mov %rdi,%rsp
+    jmp x86_trap_return
+
+process_arch_return:
+    mov %gs:X86_CPU_USER_RETURN_SP,%rsp
+    movq $0,%gs:X86_CPU_USER_RETURN_SP
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbp
+    pop %rbx
+    ret
+
+/* A position-independent CPL3 probe. Read the TLS and stack sentinels and trap. */
+.global x86_user_entry_test,x86_user_entry_test_end
+x86_user_entry_test:
+    movq %fs:0,%rdi
+    mov (%rsp),%rsi
+    mov $0x935,%eax
+    syscall
+    ud2
+x86_user_entry_test_end:
 
 .global x86_enter_idle
 x86_enter_idle:

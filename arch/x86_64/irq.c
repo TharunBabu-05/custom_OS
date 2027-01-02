@@ -208,6 +208,7 @@ void x86_interrupt(struct exception_frame *frame)
     }
     uint64_t cr2 = vector == X86_PAGE_FAULT ? arch_frame_fault_address(frame) : 0;
     if (arch_frame_to_user(frame)) {
+        if (x86_user_exception(frame)) { return; }
         handle_user_fault(frame, vector, cr2);
         return;
     }
