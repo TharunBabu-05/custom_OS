@@ -122,13 +122,13 @@
     },
     "ELF runtime and native tools": {
       "maturity": "partial",
-      "source_sha256": "b499a8b5003f0f17036571a728623f59e63e8410348b955d388c9222ed406967",
+      "source_sha256": "05312ea12a53732279a9ca626d978c7283c97d4a516050e5232f9292350196f2",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
       "capture_commit": "b6d669b",
       "status": "stale",
-      "changed_files": 137,
+      "changed_files": 139,
       "capture_date": "2026-12-05"
     },
     "Local filesystems and package management": {

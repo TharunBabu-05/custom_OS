@@ -48,8 +48,19 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 10 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 11 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **708 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/tree_view.c` prints tree 2.x's layout from an abstract
+  directory lister: entries in byte order, `-L`, `-a`, `-d`, `-s`
+  (`[%11llu]`), several roots with one summary line, and
+  `[error opening dir]` marks. `tree` reads directories with the OurOS
+  calls; lines are ASCII, as tree prints them in the C locale, and
+  `--charset=utf-8` switches to box drawing. Host cases (25): the
+  expected text comes from Python walking the same tree built on disk
+  with `os.scandir`. QEMU checks the layout, every option, the summary
+  and a missing root. Open: `-P` patterns and `-J` JSON output.
 
 - **707 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/rgrep_engine.c` does fnmatch globs, per-line matching on

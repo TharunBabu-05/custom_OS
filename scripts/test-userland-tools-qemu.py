@@ -903,6 +903,29 @@ def check_rgrep(guest):
     guest.send("rmdir /tmp/r7")
     print("PASS: rgrep -n -l -c -i -v -E, --include globs, binary skipping and error statuses over a tree.", flush=True)
 
+
+def check_tree(guest):
+    """Task 708: tree's layout, -L, -a, -d, -s, the summary line and errors."""
+    for i, path in enumerate(("/tmp/t", "/tmp/t/sub", "/tmp/t/sub/deep")):
+        guest.expect(f"mkdir {path} && echo :t{i}", rf"^:t{i}$")
+    run(guest, "echo hello > /tmp/t/a.txt")
+    run(guest, "echo x > /tmp/t/sub/b")
+    run(guest, "echo h > /tmp/t/.hid")
+    run(guest, "tree /tmp/t", [r"^/tmp/t$", r"^\|-- a\.txt$", r"^`-- sub$", r"^    \|-- b$", r"^    `-- deep$",
+                               r"^2 directories, 2 files$"])
+    run(guest, "tree -L 1 /tmp/t", [r"^\|-- a\.txt$", r"^`-- sub$", r"^1 directory, 1 file$"])
+    run(guest, "tree -a -L 1 /tmp/t", [r"^\|-- \.hid$", r"^\|-- a\.txt$", r"^`-- sub$", r"^1 directory, 2 files$"])
+    run(guest, "tree -d /tmp/t", [r"^/tmp/t$", r"^`-- sub$", r"^    `-- deep$", r"^2 directories$"])
+    run(guest, "tree -s /tmp/t/sub", [r"^\[ +\d+\]  /tmp/t/sub$", r"^\|-- \[          2\]  b$",
+                                      r"^`-- \[ +\d+\]  deep$", r"^1 directory, 1 file$"])
+    run(guest, "tree /tmp/none", [r"^/tmp/none  \[error opening dir\]$", r"^0 directories, 0 files$"], status=1)
+    run(guest, "tree -L 0 /tmp/t", [r"^tree: Invalid level, must be greater than 0\.$"], status=2)
+    for name in ("a.txt", "sub/b", ".hid"):
+        guest.send(f"rm /tmp/t/{name}")
+    for name in ("/tmp/t/sub/deep", "/tmp/t/sub", "/tmp/t"):
+        guest.send(f"rmdir {name}")
+    print("PASS: tree layout, -L, -a, -d, -s, the summary line and a missing root.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -923,7 +946,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "usudoku": check_usudoku,
             "ugraph": check_ugraph,
             "uhuff": check_uhuff,
-            "rgrep": check_rgrep}
+            "rgrep": check_rgrep,
+            "tree": check_tree}
 
 
 def main():
