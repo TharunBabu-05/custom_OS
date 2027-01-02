@@ -80,8 +80,8 @@ rv_vector:
     sd t1,RV_FRAME_CAUSE(sp)
     csrr t1,stval
     sd t1,RV_FRAME_VALUE(sp)
-    andi t0,t0,0x100
-    bnez t0,2f
+    andi s0,t0,0x100 /* Preserve the entry mode across the C handler. */
+    bnez s0,2f
     csrr t1,sscratch
     csrw sscratch,zero
     sd t1,16(sp)
@@ -94,10 +94,16 @@ rv_vector:
     call rv_trap
     bnez a0,rv_return_to_supervisor
     ld t0,RV_FRAME_PC(sp)
+    ld t1,RV_FRAME_STATUS(sp)
+    bnez s0,6f
+    andi t2,t1,0x100
+    beqz t2,6f
+    la t2,process_arch_return
+    beq t0,t2,rv_return_to_supervisor
+6:
     csrw sepc,t0
-    ld t0,RV_FRAME_STATUS(sp)
-    csrw sstatus,t0
-    andi t0,t0,0x100
+    csrw sstatus,t1
+    andi t0,t1,0x100
     bnez t0,5f
     addi t0,sp,RV_FRAME_BYTES
     csrw sscratch,t0
@@ -137,18 +143,11 @@ rv_vector:
     sret
 
 rv_return_to_supervisor:
-    addi sp,sp,RV_FRAME_BYTES
-    la t0,rv_user_return
-    csrw sepc,t0
-    /* Keep IRQs masked until the saved supervisor context is restored. */
-    li t0,0x20
-    csrc sstatus,t0
-    li t0,0x100
-    csrs sstatus,t0
-    sret
+    ld sp,RV_FRAME_BYTES(sp)
+    j process_arch_return
 
-.globl rv_enter
-rv_enter:
+.globl arch_enter_user
+arch_enter_user:
     csrrci t0,sstatus,2
     addi sp,sp,-128
     sd ra,0(sp)
@@ -167,62 +166,38 @@ rv_enter:
     sd s10,104(sp)
     sd s11,112(sp)
     sd t0,120(sp)
+    /* The link survives every trap on either choice of kernel stack. */
+    mv t0,sp
+    beqz a3,.Lkernel_stack_ready
+    mv sp,a3
+.Lkernel_stack_ready:
+    addi sp,sp,-32
+    sd t0,0(sp)
+    sd gp,8(sp)
+    sd tp,16(sp)
     csrw sscratch,sp
-    csrw sepc,a0
-    li t0,0x100
+    ld t0,RV_FRAME_PC(a0)
+    csrw sepc,t0
+    li t0,0x40100 /* Clear SUM and SPP before entering user mode. */
     csrc sstatus,t0
     li t0,0x2020
     csrs sstatus,t0
-    csrw satp,a2
-    sfence.vma
-    fence.i
-    beqz a4,.Lnew_task
     addi sp,sp,-RV_FRAME_BYTES
     mv t0,sp
     li t1,32
 .Lcopy_regs:
-    ld t2,0(a4)
+    ld t2,0(a0)
     sd t2,0(t0)
-    addi a4,a4,8
+    addi a0,a0,8
     addi t0,t0,8
     addi t1,t1,-1
     bnez t1,.Lcopy_regs
+    sd a1,16(sp)
+    sd a2,32(sp)
     j .Lrestore_regs
-.Lnew_task:
-    mv sp,a1
-    mv a0,a3
-    mv ra,zero
-    mv gp,zero
-    mv tp,zero
-    mv t0,zero
-    mv t1,zero
-    mv t2,zero
-    mv s0,zero
-    mv s1,zero
-    mv a1,zero
-    mv a2,zero
-    mv a3,zero
-    mv a4,zero
-    mv a5,zero
-    mv a6,zero
-    mv a7,zero
-    mv s2,zero
-    mv s3,zero
-    mv s4,zero
-    mv s5,zero
-    mv s6,zero
-    mv s7,zero
-    mv s8,zero
-    mv s9,zero
-    mv s10,zero
-    mv s11,zero
-    mv t3,zero
-    mv t4,zero
-    mv t5,zero
-    mv t6,zero
-    sret
 
-rv_user_return:
+.globl process_arch_return
+process_arch_return:
     csrci sstatus,2
     ld ra,0(sp)
     ld gp,8(sp)

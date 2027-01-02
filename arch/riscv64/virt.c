@@ -119,7 +119,25 @@ void rv_wait_irq(uint64_t deadline)
     irq_wait[hart] = false;
 }
 
-unsigned rv_trap(struct exception_frame *frame)
+static struct exception_frame *user_frames[RV_HARTS];
+
+void arch_user_registers_save(uint64_t *sp, uint64_t *thread_pointer)
+{
+    const struct exception_frame *frame = user_frames[rv_hart()];
+    *sp = frame ? frame->regs[RV_SP] : 0;
+    *thread_pointer = frame ? frame->regs[RV_TP] : 0;
+}
+
+void arch_user_registers_restore(uint64_t sp, uint64_t thread_pointer)
+{
+    struct exception_frame *frame = user_frames[rv_hart()];
+    if (frame) {
+        frame->regs[RV_SP] = sp;
+        frame->regs[RV_TP] = thread_pointer;
+    }
+}
+
+static unsigned dispatch_trap(struct exception_frame *frame)
 {
     uint64_t cause = arch_frame_syndrome(frame);
     if (cause >> 63) {
@@ -146,6 +164,17 @@ unsigned rv_trap(struct exception_frame *frame)
     if (!arch_frame_to_user(frame)) { rv_fail("supervisor exception"); }
     if (rv_runtime_active()) { return rv_runtime_trap(frame); }
     return rv_user_trap(frame);
+}
+
+unsigned rv_trap(struct exception_frame *frame)
+{
+    if (!arch_frame_to_user(frame)) { return dispatch_trap(frame); }
+    unsigned hart = rv_hart();
+    struct exception_frame *previous = user_frames[hart];
+    user_frames[hart] = frame;
+    unsigned result = dispatch_trap(frame);
+    user_frames[hart] = previous;
+    return result;
 }
 
 static uint64_t table(const uint64_t *address) { return ((uintptr_t)address >> 12) << 10 | 1; }

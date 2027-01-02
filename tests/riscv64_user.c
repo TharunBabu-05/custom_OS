@@ -22,8 +22,8 @@ void __attribute__((section(".user.text"))) rv_user_fixture(unsigned slot)
     volatile unsigned char *stack = (void *)(uintptr_t)RV_USER_STACK;
     stack[0] = (unsigned char)('0' + slot);
     stack[1] = '\n';
-    bool ok = call(UOS_SYS_WRITE, RV_KERNEL, 1) == UOS_EFAULT &&
-        call(UOS_SYS_WRITE, RV_USER_STACK + RV_PAGE - 1, 2) == UOS_EFAULT &&
+    bool ok = rv_hart() == RV_FIXTURE_TLS + slot && call(UOS_SYS_WRITE, RV_KERNEL, 1) == UOS_EFAULT &&
+        rv_hart() == RV_FIXTURE_TLS_RETURN && call(UOS_SYS_WRITE, RV_USER_STACK + RV_PAGE - 1, 2) == UOS_EFAULT &&
         call(UOS_SYS_WRITE, (uintptr_t)hello, sizeof(hello) - 1) == sizeof(hello) - 1 &&
         call(UOS_SYS_WRITE, RV_USER_STACK, 2) == 2 && call(UOS_SYS_STDIN, RV_USER_CODE, 9) == UOS_EFAULT &&
         call(UOS_SYS_STDIN, RV_USER_STACK + 16, 9) == 9;

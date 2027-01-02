@@ -160,16 +160,8 @@ static inline bool arch_frame_stepping(const struct exception_frame *f)
     return false;
 }
 
-static inline void arch_user_registers_save(uint64_t *sp, uint64_t *thread_pointer)
-{
-    *sp = 0; /* the trap frame holds sp and tp on RV64 */
-    *thread_pointer = 0;
-}
-static inline void arch_user_registers_restore(uint64_t sp, uint64_t thread_pointer)
-{
-    (void)sp;
-    (void)thread_pointer;
-}
+void arch_user_registers_save(uint64_t *sp, uint64_t *thread_pointer);
+void arch_user_registers_restore(uint64_t sp, uint64_t thread_pointer);
 
 static inline uint64_t rv_read_satp(void)
 {

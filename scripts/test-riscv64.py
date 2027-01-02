@@ -128,6 +128,7 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
         "PASS: two harts started via SBI HSM and exchanged IPIs",
         "PASS: RV64 U-mode write and exit on separate Sv39 roots",
         "PASS: RV64 checked byte and word user copies, read-only pages and SUM restoration",
+        "PASS: RV64 user entry preserved stack and restored thread pointer on both kernel stack paths",
         "PASS: RV64 H multi-hart VS ping-pong and VU-mode stage-1 guest",
     } if selftest else {"PASS: Sv39 enabled"}
     expected.update({

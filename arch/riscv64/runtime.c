@@ -422,7 +422,10 @@ static void execute(struct app *app, uint64_t deadline, const uint64_t *regs)
     rv_fp_restore(&app->fpu);
     app->user_entered = rv_time();
     app->user_trapped = 0;
-    rv_enter(app->entry, USER_TOP, address_space(app), 0, regs);
+    struct exception_frame frame = {.sepc = app->entry};
+    if (regs) { memcpy(frame.regs, regs, sizeof(frame.regs)); }
+    rv_satp(address_space(app));
+    arch_enter_user(&frame, regs ? regs[RV_SP] : USER_TOP, frame.regs[RV_TP], 0);
     rv_fp_save(&app->fpu);
     running[hart] = parent;
     if (parent) {

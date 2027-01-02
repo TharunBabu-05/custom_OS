@@ -1,4 +1,5 @@
 #include "virt.h"
+#include "irq.h"
 #include "user_abi.h"
 #include "user_vm.h"
 
@@ -8,6 +9,7 @@ extern void rv_user_fixture(unsigned);
 struct task {
     _Alignas(RV_PAGE) uint64_t table_pages[3][512];
     _Alignas(RV_PAGE) unsigned char stack[RV_PAGE];
+    _Alignas(16) unsigned char kernel_stack[8192];
     struct user_tables tables;
     int64_t status;
     unsigned hart, used_tables;
@@ -82,17 +84,26 @@ static void enter(unsigned slot, unsigned argument)
     p->exited = false;
     current[p->hart] = p;
     uintptr_t entry = RV_USER_CODE + ((uintptr_t)rv_user_fixture - (uintptr_t)__user_start);
-    rv_enter(entry, RV_USER_STACK + RV_PAGE, UINT64_C(8) << 60 | (p->tables.root.physical >> 12), argument, NULL);
+    struct exception_frame frame;
+    arch_frame_init_user(&frame, entry);
+    ARCH_CALL_ARG(&frame, 0) = argument;
+    uint64_t irq = irq_save();
+    mmu_switch_context(mmu_tagged_root(p->tables.root.physical, 0));
+    arch_enter_user(
+        &frame, RV_USER_STACK + RV_PAGE, RV_FIXTURE_TLS + argument,
+        slot == 0 ? (uintptr_t)(p->kernel_stack + sizeof(p->kernel_stack)) : 0);
+    irq_restore(irq);
     current[p->hart] = NULL;
 }
 
 void rv_user_run(unsigned slot) { enter(slot, slot); }
 
-static unsigned finish(struct task *p)
+static unsigned finish(struct task *p, struct exception_frame *frame)
 {
     rv_satp(rv_kernel_satp);
     p->exited = true;
-    return 1;
+    arch_frame_return_to_kernel(frame, (uintptr_t)process_arch_return);
+    return 0;
 }
 
 unsigned rv_user_trap(struct exception_frame *frame)
@@ -103,11 +114,20 @@ unsigned rv_user_trap(struct exception_frame *frame)
     if (cause != 8) {
         uint64_t address = arch_frame_fault_address(frame);
         if (p->fault_test && cause == 13 && address == RV_KERNEL) { p->faulted = true; }
-        return finish(p);
+        return finish(p, frame);
     }
+    uint64_t sp, tp;
+    arch_user_registers_save(&sp, &tp);
+    uintptr_t kernel_base = (uintptr_t)p->kernel_stack;
+    bool private_stack = (uintptr_t)frame >= kernel_base && (uintptr_t)frame - kernel_base < sizeof(p->kernel_stack);
+    if (private_stack != (p == &tasks[0]) || sp < RV_USER_STACK || sp > RV_USER_STACK + RV_PAGE ||
+        (tp != RV_FIXTURE_TLS + (p == &tasks[1]) && tp != RV_FIXTURE_TLS_RETURN)) {
+        rv_fail("RV64 user entry stack or thread pointer");
+    }
+    arch_user_registers_restore(sp, RV_FIXTURE_TLS_RETURN);
     if (regs[RV_A7] == UOS_SYS_EXIT) {
         p->status = (int64_t)regs[RV_A0];
-        return finish(p);
+        return finish(p, frame);
     }
     if (regs[RV_A7] == UOS_SYS_WRITE) {
         uint64_t address = regs[RV_A0], length = regs[RV_A1];
@@ -159,5 +179,6 @@ bool rv_user_check(void)
     if (!tasks[0].faulted) { return false; }
     rv_print("PASS: RV64 U-mode write and exit on separate Sv39 roots, invalid buffers and supervisor access denied\n");
     rv_print("PASS: RV64 checked byte and word user copies, read-only pages and SUM restoration\n");
+    rv_print("PASS: RV64 user entry preserved stack and restored thread pointer on both kernel stack paths\n");
     return true;
 }

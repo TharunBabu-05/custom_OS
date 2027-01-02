@@ -11,6 +11,8 @@ enum { RV_A1 = 11, RV_A2, RV_A3, RV_A4, RV_A5 };
 #define RV_PLIC UINT64_C(0x0c000000)
 #define RV_USER_CODE UINT64_C(0x40000000)
 #define RV_USER_STACK (RV_USER_CODE + RV_PAGE)
+#define RV_FIXTURE_TLS UINT64_C(0x5678)
+#define RV_FIXTURE_TLS_RETURN UINT64_C(0x1234)
 #define RV_KERNEL UINT64_C(0x80200000)
 #define RV_ARENA UINT64_C(0x80600000)
 #define RV_ARENA_BYTES (32UL * 1024 * 1024)
@@ -64,7 +66,7 @@ void rv_smp_worker_kick(void);
 unsigned rv_smp_worker_hart(void);
 void rv_ipi(unsigned hart);
 void rv_user_init(const uint64_t *kernel_root);
-void rv_enter(uintptr_t entry, uintptr_t stack, uint64_t satp, unsigned argument, const uint64_t *registers);
+extern unsigned char process_arch_return[];
 void rv_fp_save(void *state);
 void rv_fp_restore(const void *state);
 struct memory_range;
