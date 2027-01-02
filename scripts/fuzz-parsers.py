@@ -46,6 +46,7 @@ TARGETS = {
     "shamir": ["lib/shamir.c"],
     "bech32": ["lib/bech32.c", "lib/sha256.c"],
     "qprint": ["user/runtime/qprint.c"],
+    "uucode": ["user/runtime/uucode.c"],
 }
 
 
@@ -243,6 +244,10 @@ def seeds(name):
     elif name == "qprint":
         yield "text", b"caf\xc3\xa9 = cr\xc3\xa8me \t\nline two\r\n" + b"x" * 90 + b" \n.\n"
         yield "encoded", b"caf=C3=A9 =3D soft=\nbreak=\r\n=4g =\rskip\nend_=20"
+        yield "binary", bytes(range(256))
+    elif name == "uucode":
+        yield "traditional", b"begin 644 a b\n#86)C\n`\nend\nbegin 600 c\n,:&5L;&\\*=V]R;&0*\n`\nend\n"
+        yield "base64", b"From: x\n\nbegin-base64 644 f\naGVsbG8Kd29ybGQK\nYQ==\n====\n-- \n"
         yield "binary", bytes(range(256))
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.

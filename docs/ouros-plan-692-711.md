@@ -48,8 +48,20 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 2 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 3 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **697 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/uucode.c` streams traditional uuencode (backtick for
+  zero, as `binascii.b2a_uu(backtick=True)`) and `begin-base64` with its
+  `====` end. `uuencode [-m] [FILE] NAME` writes the begin line with the
+  file's mode; `uudecode [-p] [-o FILE]` finds the begin line after any
+  leading text, accepts either form and refuses bad characters and a
+  missing end. Host cases (572): 170 binascii vectors fed in 1-, 64- and
+  4096-byte pieces, headers and errors. Fuzz target `uucode` found an
+  over-read after `end` (fixed, with a host case) and checks both round
+  trips. QEMU matches binascii and round-trips TSORT.ELF both ways.
+  Open: the historical `uuencode -r`.
 
 - **698 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/qprint.c` streams RFC 2045 quoted-printable the way

@@ -60,9 +60,34 @@
 #include "bech32.h"
 #elif FUZZ_KIND == 29
 #include "../user/runtime/qprint.h"
+#elif FUZZ_KIND == 30
+#include "../user/runtime/uucode.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 30
+struct fuzz_uu {
+    char data[1 << 18];
+    size_t used;
+    unsigned files;
+};
+static bool fuzz_uu_collect(void *context, const char *data, size_t bytes)
+{
+    struct fuzz_uu *s = context;
+    assert(bytes <= sizeof(s->data) - s->used);
+    memcpy(s->data + s->used, data, bytes);
+    s->used += bytes;
+    return true;
+}
+static bool fuzz_uu_begin(void *context, const char *name, unsigned mode)
+{
+    struct fuzz_uu *s = context;
+    assert(name[0] && strlen(name) <= UU_NAME_MAX && mode <= 0777777);
+    ++s->files;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 29
 struct fuzz_qp {
@@ -1129,6 +1154,31 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             assert(qp_decode_end(&decoder, fuzz_qp_collect, &back));
             assert(back.used == size && !memcmp(back.data, data, size));
         }
+    }
+#elif FUZZ_KIND == 30
+    /* uuencode and uudecode (task 697): arbitrary text decodes without
+     * overruns, and every input survives both encodings. */
+    static struct uu_decoder decoder;
+    static struct uu_encoder encoder;
+    static struct fuzz_uu text, back; /* 256 KiB each: not on the stack */
+    if (size > 8192) { return 0; } /* a 2-byte line "M\n" decodes to 45 bytes */
+    back.used = back.files = 0;
+    uu_decode_init(&decoder);
+    size_t cut = size / 3;
+    if (uu_decode_feed(&decoder, (const char *)data, cut, fuzz_uu_begin, fuzz_uu_collect, &back) &&
+        uu_decode_feed(&decoder, (const char *)data + cut, size - cut, fuzz_uu_begin, fuzz_uu_collect, &back)) {
+        (void)uu_decode_end(&decoder, fuzz_uu_begin, fuzz_uu_collect, &back);
+    }
+    assert(back.used <= 32 * size);
+    for (int base64 = 0; base64 < 2; ++base64) {
+        text.used = back.used = back.files = 0;
+        assert(uu_encode_begin(&encoder, base64, 0644, "fuzz name", fuzz_uu_collect, &text));
+        assert(uu_encode_feed(&encoder, data, size, fuzz_uu_collect, &text));
+        assert(uu_encode_end(&encoder, fuzz_uu_collect, &text));
+        uu_decode_init(&decoder);
+        assert(uu_decode_feed(&decoder, text.data, text.used, fuzz_uu_begin, fuzz_uu_collect, &back));
+        assert(uu_decode_end(&decoder, fuzz_uu_begin, fuzz_uu_collect, &back));
+        assert(back.files == 1 && back.used == size && !memcmp(back.data, data, size));
     }
 #endif
     return 0;

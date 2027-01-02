@@ -583,6 +583,42 @@ def check_qprint(guest):
         guest.send(f"rm {name}")
     print("PASS: qprint matches quopri (-t, -H, soft breaks) and round-trips TSORT.ELF with -b.", flush=True)
 
+
+def check_uuencode(guest):
+    """Task 697: uuencode and uudecode against Python's binascii, and round trips."""
+    import binascii
+    data = b"hello\n"
+    run(guest, "echo hello > /tmp/u1")
+    want = ["begin 644 u1", binascii.b2a_uu(data, backtick=True).decode().rstrip("\n"), "`", "end"]
+    got = output_lines(guest, "uuencode /tmp/u1 u1")
+    if got != want:
+        raise RuntimeError(f"uuencode: {got!r}, expected {want!r}")
+    want = ["begin-base64 644 u1", binascii.b2a_base64(data).decode().rstrip("\n"), "===="]
+    got = output_lines(guest, "uuencode -m /tmp/u1 u1")
+    if got != want:
+        raise RuntimeError(f"uuencode -m: {got!r}, expected {want!r}")
+    # Standard input, -p to standard output, and -o.
+    run(guest, "cat /tmp/u1 | uuencode name", [r"^begin 644 name$", r"^`$", r"^end$"])
+    run(guest, "uuencode /tmp/u1 name > /tmp/u2")
+    run(guest, "uudecode -p /tmp/u2", [r"^hello$"])
+    run(guest, "uudecode -o /tmp/u3 /tmp/u2")
+    run(guest, "cmp /tmp/u1 /tmp/u3")
+    # A binary file both ways, each decoded to the name in its begin line.
+    run(guest, "uuencode /boot/TSORT.ELF /data/u5 > /data/u4")
+    run(guest, "uudecode /data/u4")
+    run(guest, "cmp /boot/TSORT.ELF /data/u5")
+    run(guest, "uuencode -m /boot/TSORT.ELF /data/u7 > /data/u6")
+    run(guest, "uudecode < /data/u6")
+    run(guest, "cmp /boot/TSORT.ELF /data/u7")
+    # A changed character and a missing end line are refused.
+    run(guest, "echo begin 644 /tmp/u8 > /tmp/u9")
+    run(guest, "echo '#86)~' >> /tmp/u9")
+    run(guest, "uudecode /tmp/u9", [r"^uudecode: line 2: bad character$"], status=1)
+    run(guest, "uudecode /tmp/u1", [r"^uudecode: line 1: no begin line$"], status=1)
+    for name in ("/tmp/u1", "/tmp/u2", "/tmp/u3", "/tmp/u8", "/tmp/u9", "/data/u4", "/data/u5", "/data/u6", "/data/u7"):
+        guest.send(f"rm {name}")
+    print("PASS: uuencode matches binascii in both forms; uudecode round-trips TSORT.ELF both ways.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -594,7 +630,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "uhmac": check_uhmac,
             "ushamir": check_ushamir,
             "bech32": check_bech32,
-            "qprint": check_qprint}
+            "qprint": check_qprint,
+            "uuencode": check_uuencode}
 
 
 def main():
