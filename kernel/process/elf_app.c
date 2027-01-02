@@ -365,6 +365,16 @@ static bool relocate_table(
 #endif
         if (type == relative) {
             if (sym || addend >= APP_IMAGE_BYTES) { return false; }
+#ifdef OUROS_RV64_SHARED_CORE
+            /* RV64 SDK relocations must refer to a mapped image page. */
+            bool mapped = false;
+            uint64_t address = plan->bias + addend;
+            for (unsigned segment = 0; segment < plan->count; ++segment) {
+                const struct app_segment *s = &plan->segments[segment];
+                mapped |= address >= s->vaddr && address - s->vaddr < rounded(s->memsz);
+            }
+            if (!mapped) { return false; }
+#endif
         } else if (symbolic) {
             if (!sym || !d->symbols) { return false; }
 #if (defined(__riscv) && __riscv_xlen == 64) || (defined(__x86_64__) && !__STDC_HOSTED__)

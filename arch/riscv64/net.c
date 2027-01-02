@@ -6,6 +6,9 @@
 #include "udp.h"
 #include "virtio_mmio.h"
 #include "virtio_rng.h"
+#ifdef OUROS_RV64_SHARED_CORE
+#include "network_worker.h"
+#endif
 #include <string.h>
 
 enum { NET_HEADER = 12, MAC_FEATURE = 1u << 5 };
@@ -53,6 +56,9 @@ bool rv_net_irq(unsigned source)
     if (!net.base || source != irq_source) { return false; }
     virtio_mmio_ack(net.base);
     __atomic_add_fetch(&received_irqs, 1, __ATOMIC_RELEASE);
+#ifdef OUROS_RV64_SHARED_CORE
+    network_worker_kick(NETWORK_WORKER_DEFAULT);
+#endif
     return true;
 }
 bool rv_net_start(void)

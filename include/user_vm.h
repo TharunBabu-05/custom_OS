@@ -6,6 +6,9 @@
 #if defined(OUROS_ARCH_RISCV64)
 /* Sv39 slot 2 contains the RV64 kernel's identity-mapped RAM. */
 #define USER_MMAP_BASE (USER_VA_BASE + (2ULL << 30))
+#ifdef OUROS_RV64_SHARED_CORE
+_Static_assert(APP_LARGE_BASE == USER_MMAP_BASE, "RV64 large ELF mappings must use the shared VM arena");
+#endif
 #elif defined(OUROS_ARCH_X86_64)
 /* PDPT slots 5 and 6 contain storage and USB MMIO. */
 #define USER_MMAP_BASE (USER_VA_BASE + (3ULL << 30))

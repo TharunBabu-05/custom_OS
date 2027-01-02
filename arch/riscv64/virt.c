@@ -8,6 +8,7 @@
 #include "task.h"
 #include "irq.h"
 #ifdef OUROS_RV64_SHARED_CORE
+#include "network_worker.h"
 #include "process.h"
 #endif
 
@@ -190,7 +191,13 @@ static unsigned dispatch_trap(struct exception_frame *frame)
                                                                         : UINT64_MAX);
 #endif
                 return 0;
-            case 9: rv_plic_irq(rv_hart()); return 0;
+            case 9: rv_plic_irq(rv_hart());
+#ifdef OUROS_RV64_SHARED_CORE
+                if (arch_frame_to_user(frame) && network_worker_kicked()) {
+                    (void)process_exception(frame, IRQ_USER_WAKE, true);
+                }
+#endif
+                return 0;
             default: rv_fail("unexpected supervisor interrupt");
         }
     }
@@ -397,6 +404,13 @@ void rv_boot(unsigned long hart, const void *dtb)
         unsigned page = (unsigned)((address - RV_KERNEL) / RV_PAGE);
         kernel_pages[page / 512][page % 512] = leaf(address, address < (uintptr_t)__text_end ? 10 : 6);
     }
+#ifdef OUROS_RV64_SHARED_CORE
+    _Static_assert(TASK_GUARD_BYTES == RV_PAGE, "RV64 task stack guard size");
+    for (unsigned i = 0; i < TASK_STACK_COUNT; ++i) {
+        unsigned guard = ((uintptr_t)task_stacks[i] - RV_KERNEL) / RV_PAGE;
+        kernel_pages[guard / 512][guard % 512] = 0;
+    }
+#endif
     for (uint64_t address = RV_ARENA; address < RV_ARENA + RV_ARENA_BYTES; address += 1UL << 21) {
         ram[(address >> 21) & 511] = leaf(address, 6);
     }

@@ -190,9 +190,14 @@ static bool dynamic_link(
     const struct app_elf_dynamic *dynamic, const char *program, uint64_t *entry)
 {
     static const char interpreter[] = "/boot/LD-OUROS.SO";
-    if (plan->interpreter_bytes != sizeof(interpreter)) { return false; }
-    for (unsigned i = 0; i < sizeof(interpreter); ++i) {
-        if ((unsigned char)interpreter[i] != image[plan->interpreter + i]) { return false; }
+    bool interpreted = plan->interpreter_bytes != 0;
+    if (interpreted) {
+        if (plan->interpreter_bytes != sizeof(interpreter)) { return false; }
+        for (unsigned i = 0; i < sizeof(interpreter); ++i) {
+            if ((unsigned char)interpreter[i] != image[plan->interpreter + i]) { return false; }
+        }
+    } else if (!plan->bias || !dynamic->needed_count) {
+        return false;
     }
     struct link_job job = {.process = p};
     struct link_object loader = {0};
@@ -229,7 +234,8 @@ static bool dynamic_link(
         request_plan = &source->plan;
         needed = source->dynamic;
     }
-    if (!open_link_object(p, &loader, interpreter + 6, high, false, false, program) || loader.dynamic.needed_count) {
+    if (interpreted &&
+        (!open_link_object(p, &loader, interpreter + 6, high, false, false, program) || loader.dynamic.needed_count)) {
         goto done;
     }
     for (unsigned i = 0; i < job.count; ++i) {
@@ -237,15 +243,18 @@ static bool dynamic_link(
         if (!app_elf_relocate(m->image, &m->plan, &m->dynamic, link_symbol, link_store, &job)) { goto done; }
     }
     if (!app_elf_relocate(image, plan, dynamic, link_symbol, link_store, &job) ||
-        !app_elf_relocate(loader.image, &loader.plan, &loader.dynamic, link_symbol, link_store, &job)) {
+        (interpreted &&
+         !app_elf_relocate(loader.image, &loader.plan, &loader.dynamic, link_symbol, link_store, &job))) {
         goto done;
     }
     for (unsigned i = 0; i < job.count; ++i) {
         const struct link_object *module = &job.module[i];
         attest_elf(module->name, module->digest, module->verified);
     }
-    attest_elf(loader.name, loader.digest, loader.verified);
-    *entry = loader.plan.entry;
+    if (interpreted) {
+        attest_elf(loader.name, loader.digest, loader.verified);
+        *entry = loader.plan.entry;
+    }
     good = true;
 done:
     for (unsigned i = 0; i < job.count; ++i) { (void)kfree(job.module[i].image); }
@@ -331,7 +340,12 @@ static bool proc_load_at(
         app_elf_dynamic(image, &plan, &dynamic) &&
         load_segments(p, &plan, image, !p->debug_child && proc_ancestor("/boot", absolute), inode, vfs_v7_revision());
     if (loaded) {
-        loaded = plan.interpreter_bytes
+        bool link_needed = plan.interpreter_bytes != 0;
+#ifdef OUROS_RV64_SHARED_CORE
+        /* Preserve the RV64 SDK's interpreter-free PIE executable format. */
+        link_needed |= dynamic.needed_count != 0;
+#endif
+        loaded = link_needed
             ? dynamic_link(p, image, &plan, &dynamic, absolute, &entry)
             : !dynamic.needed_count && app_elf_relocate(image, &plan, &dynamic, NULL, relocation_store, p);
         if (!loaded) { console_write("ELF rejected: dynamic linking failed.\n"); }

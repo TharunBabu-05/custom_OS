@@ -13,6 +13,7 @@
 #include "framebuffer.h"
 #include "heap.h"
 #include "irq.h"
+#include "network_worker.h"
 #include "ourhv.h"
 #include "platform_boot.h"
 #include "platform_health.h"
@@ -20,7 +21,9 @@
 #include "qemu_peripherals.h"
 #include "ramfs.h"
 #include "smp.h"
+#include "task.h"
 #include "tick.h"
+#include "trust_time.h"
 #include "vfs.h"
 #include "virtio_net.h"
 #include "xhci_test.h"
@@ -117,9 +120,19 @@ void exception_dispatch_handoff(bool dispatch) { (void)dispatch; }
 /* Context switches and invalidations currently flush the whole TLB. */
 unsigned mmu_asid_bits(void) { return 8; }
 bool mmu_dma_compatible(void) { return mmu_enabled() && memory.size; }
+static bool range_contains(uint64_t first, uint64_t bytes, uint64_t p, size_t n)
+{ return n && p >= first && n <= bytes && p - first <= bytes - n; }
+
 bool mmu_dma_buffer(uint64_t p, size_t n)
-{ return n && p >= memory.base && n <= memory.size && p - memory.base <= memory.size - n; }
-bool mmu_user_page(uint64_t p) { return !(p & (PAGE_SIZE - 1)) && mmu_dma_buffer(p, PAGE_SIZE); }
+{
+    if (range_contains(memory.base, memory.size, p, n)) { return true; }
+    for (unsigned i = 0; i < TASK_STACK_COUNT; ++i) {
+        if (range_contains((uintptr_t)task_stacks[i] + TASK_GUARD_BYTES, TASK_STACK_BYTES, p, n)) { return true; }
+    }
+    return false;
+}
+bool mmu_user_page(uint64_t p)
+{ return !(p & (PAGE_SIZE - 1)) && range_contains(memory.base, memory.size, p, PAGE_SIZE); }
 
 /* This build qualifies the shared process runtime on the boot hart. */
 unsigned smp_current_slot(void) { return 0; }
@@ -305,6 +318,14 @@ void crash_user(
     (void)ctx;
 }
 
+static void network_poll(void *context)
+{
+    (void)context;
+    do {
+        rv_net_poll();
+    } while (network_worker_pause_until(rv_net_deadline));
+}
+
 void rv_shared_boot(const struct platform_boot *handoff, const struct memory_range *arena)
 {
     boot_ticks = timer_ticks();
@@ -327,9 +348,14 @@ void rv_shared_boot(const struct platform_boot *handoff, const struct memory_ran
     timer_ready = true;
     program_compare();
     irq_restore(flags);
+    uint64_t now = rv_utc_seconds();
+    if (now) { (void)system_utc_set(now, true); }
+    bool network = rv_net_start();
+    if (network && !network_worker_start(network_poll, NULL)) { rv_fail("RV64 VirtIO network worker"); }
     process_setup((uintptr_t)handoff->table.base);
     rv_print("OurOS: RV64 shared process, syscall and VFS core\n");
     if (process_shell()) { rv_fail("shared RV64 shell"); }
+    if (network && (!network_worker_stop() || !rv_net_stop())) { rv_fail("shared RV64 network shutdown"); }
     if ((vfs_data_mounted() && disk.write && vfs_data_sync() != FS_OK) || platform_storage_quiesce() != BLOCK_OK) {
         rv_fail("shared RV64 storage shutdown");
     }

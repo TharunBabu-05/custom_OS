@@ -86,7 +86,8 @@
 /* The boot CPU serializes ELF loads and bulk file syscalls. */
 
 union process_io_state {
-    unsigned char elf[APP_LEGACY_IMAGE_PAGES * PAGE_SIZE];
+    /* Larger files spill to kvmalloc in the loader. */
+    unsigned char elf[16 * PAGE_SIZE];
     unsigned char file[VFS_FILE_MAX];
 };
 

@@ -6,7 +6,12 @@
 
 #if defined(__riscv) && __riscv_xlen == 64
 #define APP_VA_BASE 0x40000000ULL
+#ifdef OUROS_RV64_SHARED_CORE
+/* Slot 3 of Sv39 holds the shared mmap and large ELF arena. */
+#define APP_LARGE_BASE 0xc0000000ULL
+#else
 #define APP_LARGE_BASE APP_VA_BASE
+#endif
 #elif defined(__x86_64__) && !__STDC_HOSTED__
 #define APP_VA_BASE 0x100000000ULL
 #define APP_LARGE_BASE APP_VA_BASE
@@ -16,7 +21,11 @@
 #endif
 enum {
     APP_PAGE_BYTES = 4096,
+#ifdef OUROS_RV64_SHARED_CORE
+    APP_LEGACY_IMAGE_PAGES = 192, /* Matches user/runtime/user-riscv64.ld. */
+#else
     APP_LEGACY_IMAGE_PAGES = 16,
+#endif
     APP_STACK_PAGES = 4,
     APP_IMAGE_BYTES = 16 * 1024 * 1024,
     APP_ELF_MAX_BYTES = APP_IMAGE_BYTES,

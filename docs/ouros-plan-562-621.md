@@ -459,9 +459,18 @@ what is still open.
   `scripts/build-riscv64.ps1 -SharedCore -Test` builds a separate image and
   boots the shared process, syscall and VFS core on the boot hart. QEMU
   checks the shell, exec, user pointers, fork and `waitpid`, pipelines, and
-  storage persistence across two boots of that image. The
-  standard RV64 image still uses the existing runtime pending parity for
-  secondary-hart scheduling, dynamic libraries, networking and OurHV.
+  storage persistence across two boots of that image. Its shared network
+  worker services VirtIO-net PLIC interrupts with guarded kernel stacks.
+  QEMU verifies wire ARP, ICMP and UDP, and TCP loopback with numbered
+  readiness and half-close. The shared ELF layout also accommodates the
+  RV64 SDK's large static images. The existing TCP wire and HTTP/TLS suite
+  verifies echo, refused connections, response bodies and certificate
+  hostname rejection. The SDK's interpreter-free PIEs use the same
+  dependency loader as interpreted executables. QEMU verifies static
+  relocations, rejection of an unmapped relocation, read-only library text,
+  and separate writable state in the two library clients. The standard
+  RV64 image still uses the existing
+  runtime pending parity for secondary-hart scheduling and OurHV.
   The RV64 build
   and its one- and two-hart QEMU boot,
   runtime, library, Wasm and filesystem suites passed. The shared

@@ -18,7 +18,7 @@ DISKS = {
 
 
 def start(arch, disk, log, kernel=None, *, serial_socket=False, network=False, drive_cache=None,
-          icount_shift=None):
+          icount_shift=None, rng=False):
     qemu = ROOT / f".dist/qemu/qemu-system-{arch}.exe"
     if os.name != "nt":
         qemu = Path(shutil.which(f"qemu-system-{arch}") or f"qemu-system-{arch}")
@@ -41,8 +41,8 @@ def start(arch, disk, log, kernel=None, *, serial_socket=False, network=False, d
     if network:
         nic="virtio-net-device" if arch=="riscv64" else "virtio-net-pci,disable-modern=on,vectors=0"
         command.extend(["-netdev","user,id=lan","-device",f"{nic},netdev=lan"])
-        if arch=="riscv64":
-            command.extend(["-device","virtio-rng-device"])
+    if arch == "riscv64" and (rng or network):
+        command.extend(["-device","virtio-rng-device"])
     return Guest(qemu, image, disk, 0, log, command=command, serial_socket=serial_socket)
 
 
@@ -67,7 +67,7 @@ def stop(guest, arch):
 
 
 def run(arch, disk, work, results, *, kernel=None, v7=False, boot_marker=None):
-    with start(arch, disk, work / f"{arch}-boot.log", kernel) as guest:
+    with start(arch, disk, work / f"{arch}-boot.log", kernel, rng=bool(boot_marker)) as guest:
         if boot_marker:
             guest.wait(boot_marker, 60)
         shell(guest, arch, v7)
@@ -79,6 +79,13 @@ def run(arch, disk, work, results, *, kernel=None, v7=False, boot_marker=None):
         results["User pointer containment"] = "PASS"
         if arch == "x86_64":
             guest.app("run /boot/XLIB.ELF", "PASS: x86_64 dependent PIE libraries and private relocation state.")
+        if arch == "riscv64" and boot_marker:
+            guest.app("run /boot/RVPIE.ELF", "PASS: RV64 static PIE applied a relative relocation.")
+            guest.expect("run /boot/RVBADPIE.ELF", "shell: launch/wait failed")
+            guest.expect("export PATH=/boot && getenv PATH", r"^/boot$")
+            guest.app("run /boot/RVLIBA.ELF fault", status=125)
+            guest.expect("/boot/RVLIBA.ELF | /boot/RVLIBB.ELF", "PASS: RV64 shared library calls and private globals.")
+            guest.wait(r"^pipeline exit=0$")
         guest.app("run /boot/FORKCHK.ELF", r"^PASS: .*fork (?:context|resumed)")
         if arch != "aarch64":
             name = "RV64" if arch == "riscv64" else "x86_64"

@@ -223,6 +223,10 @@ try {
     if ($Test -and $SharedCore) {
         & $python scripts/test-cross-arch.py --riscv-shared $out --report "$out/cross-arch.md"
         if ($LASTEXITCODE) { throw 'RV64 shared-core matrix failed' }
+        $qemuDir=if ($QemuExe) { Split-Path -Parent $QemuExe } else { '' }
+        $qemu=Find-Tool 'qemu-system-riscv64' $qemuDir
+        & $python scripts/test-riscv64-network.py $qemu $image $out --shared-ipv4
+        if ($LASTEXITCODE) { throw 'RV64 shared-core IPv4 checks failed' }
     } elseif ($Test) {
         $qemuDir=if ($QemuExe) { Split-Path -Parent $QemuExe } else { '' }
         $qemu=Find-Tool 'qemu-system-riscv64' $qemuDir
