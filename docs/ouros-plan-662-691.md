@@ -92,8 +92,21 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 19 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 20 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **681 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `lib/x509_info.c` is a new DER reader (the one in `pinned_cert.c` is
+  private) that prints an X.509 certificate's version, serial,
+  signature algorithm, issuer and subject, validity, key type and the
+  basic-constraints, key-usage and subject-alternative-name extensions
+  in the layout of `openssl x509 -text -noout`, plus the SHA-256
+  fingerprint. `ucert` reads PEM or DER from a file or standard input.
+  Host cases (44): six certificates (RSA, P-256, Ed25519 and Python-built
+  ones) byte-identical to OpenSSL 3.5.9, truncations and bit flips.
+  Control characters in names print as `\HH`. Fuzz target `x509_info`:
+  a refused certificate writes nothing. QEMU matches OpenSSL as PEM, DER
+  and standard input. Open: the other extensions.
 
 - **680 (2027-01-01): done; host and QEMU verified locally, CI pending.**
   `lib/shamir.c` splits and combines secrets over GF(2^8) with a

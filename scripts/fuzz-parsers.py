@@ -1,5 +1,6 @@
 """Compile independent native libFuzzer targets and run deterministic bounded sweeps."""
 import argparse
+import base64
 import json
 import os
 import re
@@ -49,6 +50,7 @@ TARGETS = {
     "uucode": ["user/runtime/uucode.c"],
     "hexrec": ["user/runtime/hexrec.c"],
     "crc_model": ["lib/crc_model.c"],
+    "x509_info": ["lib/x509_info.c", "lib/sha256.c"],
 }
 
 
@@ -264,6 +266,15 @@ def seeds(name):
         yield "crc32", b"32,04c11db7,ffffffff,1,1,ffffffff"
         yield "crc5", b"5,0x05,0x1f,1,1,0x1f"
         yield "crc64", b"64,42F0E1EBA9EA3693,FFFFFFFFFFFFFFFF,0,1,0"
+    elif name == "x509_info":
+        source = (ROOT / "tests/x509_info_host.c").read_text(encoding="utf-8")
+        fixtures = source.split("FIXTURES[] = {")[1].split("\n};")[0]
+        for index, block in enumerate(fixtures.split("-----BEGIN CERTIFICATE-----")[1:]):
+            body = block.split("-----END CERTIFICATE-----")[0]
+            pem = "".join(line.split('"')[1] for line in body.splitlines() if line.count('"') >= 2)
+            der = base64.b64decode(pem.replace("\\n", ""))
+            yield f"der{index}", der
+            yield f"pem{index}", b"-----BEGIN CERTIFICATE-----\n" + base64.encodebytes(der) + b"-----END CERTIFICATE-----\n"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

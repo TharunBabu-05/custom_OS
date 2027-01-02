@@ -66,9 +66,21 @@
 #include "../user/runtime/hexrec.h"
 #elif FUZZ_KIND == 32
 #include "crc_model.h"
+#elif FUZZ_KIND == 33
+#include "x509_info.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 33
+static bool fuzz_x509_info_count(void *context, const char *data, size_t bytes)
+{
+    size_t *written = context;
+    (void)data;
+    *written += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 31
 struct fuzz_hr {
@@ -1256,6 +1268,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         assert(crc_final(&whole) == crc_final(&pieces));
         assert(model.width == 64 || !(crc_final(&whole) >> model.width));
     }
+#elif FUZZ_KIND == 33
+    /* X.509 fields and PEM (task 681): the input as DER, and as PEM whose
+     * first certificate is printed too. A refused certificate writes nothing. */
+    static uint8_t der[65536];
+    size_t written = 0;
+    if (!x509_info_print(data, size, fuzz_x509_info_count, &written)) { assert(!written); }
+    size_t bytes = x509_info_pem((const char *)data, size, der, sizeof(der));
+    assert(bytes <= sizeof(der) && bytes <= size);
+    written = 0;
+    if (bytes && !x509_info_print(der, bytes, fuzz_x509_info_count, &written)) { assert(!written); }
 #endif
     return 0;
 }

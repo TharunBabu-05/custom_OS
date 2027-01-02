@@ -703,6 +703,60 @@ def check_crcsum(guest):
     guest.send("rm /tmp/k2")
     print("PASS: crcsum 20 catalogue check values, -t, zlib.crc32, CRC-5 and CRC-24 models, stdin, errors.", flush=True)
 
+
+def check_ucert(guest):
+    """Task 681: ucert on PEM, DER and standard input, against OpenSSL 3.5.9's own lines."""
+    pem = [
+        "-----BEGIN CERTIFICATE-----",
+        "MIIB+TCCAaugAwIBAgIBADAFBgMrZXAwbjETMBEGCgmSJomT8ixkARkWA29yZzEX",
+        "MBUGCgmSJomT8ixkARkWB2V4YW1wbGUxHzANBgNVBAsMBkN1cnZlczAOBgNVBAMM",
+        "B0Vkd2FyZHMxHTAbBgkqhkiG9w0BCQEWDmVkQGV4YW1wbGUub3JnMB4XDTI3MDEw",
+        "MTEyNTgwNloXDTI3MDEzMTEyNTgwNlowbjETMBEGCgmSJomT8ixkARkWA29yZzEX",
+        "MBUGCgmSJomT8ixkARkWB2V4YW1wbGUxHzANBgNVBAsMBkN1cnZlczAOBgNVBAMM",
+        "B0Vkd2FyZHMxHTAbBgkqhkiG9w0BCQEWDmVkQGV4YW1wbGUub3JnMCowBQYDK2Vw",
+        "AyEABfoTK3q58HLi83LXFVj5jVF+aqUXpKXK5dwUa/ndCtSjbjBsMB0GA1UdDgQW",
+        "BBSkeIJg4S/XJpzfXFYq40WN0waQhDAfBgNVHSMEGDAWgBSkeIJg4S/XJpzfXFYq",
+        "40WN0waQhDAPBgNVHRMBAf8EBTADAQH/MBkGA1UdEQQSMBCCDmVkLmV4YW1wbGUu",
+        "b3JnMAUGAytlcANBAAKwnHRt4d8KjnJWol/J+NimJyxRlfEAmHSUDrTuwkXFDPAG",
+        "uAf9d2cV9RkGLEFd+O7PWeoaAMZrjiMjNfB9QwM=",
+        "-----END CERTIFICATE-----",
+    ]
+    expected = [
+        "Certificate:",
+        "    Data:",
+        "        Version: 3 (0x2)",
+        "        Serial Number: 0 (0x0)",
+        "        Signature Algorithm: ED25519",
+        "        Issuer: DC=org, DC=example, OU=Curves + CN=Edwards, emailAddress=ed@example.org",
+        "        Validity",
+        "            Not Before: Jan  1 12:58:06 2027 GMT",
+        "            Not After : Jan 31 12:58:06 2027 GMT",
+        "        Subject: DC=org, DC=example, OU=Curves + CN=Edwards, emailAddress=ed@example.org",
+        "        Subject Public Key Info:",
+        "            Public Key Algorithm: ED25519",
+        "                ED25519 Public-Key:",
+        "        X509v3 extensions:",
+        "            X509v3 Basic Constraints: critical",
+        "                CA:TRUE",
+        "            X509v3 Subject Alternative Name: ",
+        "                DNS:ed.example.org",
+        "sha256 Fingerprint=E5:D3:5D:3C:1A:B6:2F:9A:1A:43:B7:2E:11:2F:9D:85:58:5D:6C:20:8C:A9:F7:F0:12:9E:36:FC:0D:17:74:FC",
+    ]
+    write(guest, "/tmp/c1", [f"'{line}'" for line in pem])
+    got = [line.rstrip() for line in output_lines(guest, "ucert /tmp/c1")]
+    if got != [line.rstrip() for line in expected]:
+        raise RuntimeError(f"ucert printed {got}")
+    # The same certificate as DER, from a file and from standard input.
+    write(guest, "/tmp/c2", [f"'{line}'" for line in pem[1:-1]])
+    run(guest, "base64 -d /tmp/c2 > /tmp/c3")
+    run(guest, "ucert /tmp/c3", [r"^Certificate:$", rf"^{expected[-1]}$"])
+    run(guest, "cat /tmp/c1 | ucert", [r"^        Serial Number: 0 \(0x0\)$", rf"^{expected[-1]}$"])
+    run(guest, "ucert /tmp/c2", [r"^ucert: /tmp/c2: not an X\.509 certificate$"], status=1)
+    run(guest, "ucert /tmp/none", [r"^ucert: /tmp/none: cannot open$"], status=1)
+    for i in range(1, 4):
+        guest.send(f"rm /tmp/c{i}")
+    print("PASS: ucert fields match OpenSSL for an Ed25519 certificate as PEM, DER and stdin; errors.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -718,7 +772,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "uuencode": check_uuencode,
             "uihex": check_uihex,
             "primes": check_primes,
-            "crcsum": check_crcsum}
+            "crcsum": check_crcsum,
+            "ucert": check_ucert}
 
 
 def main():
