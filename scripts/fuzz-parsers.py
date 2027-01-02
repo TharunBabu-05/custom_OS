@@ -45,6 +45,7 @@ TARGETS = {
     "look": ["user/runtime/look.c"],
     "shamir": ["lib/shamir.c"],
     "bech32": ["lib/bech32.c", "lib/sha256.c"],
+    "qprint": ["user/runtime/qprint.c"],
 }
 
 
@@ -239,6 +240,10 @@ def seeds(name):
         yield "v0", b"BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4"
         yield "base58check", b"1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
         yield "wif", b"5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ"
+    elif name == "qprint":
+        yield "text", b"caf\xc3\xa9 = cr\xc3\xa8me \t\nline two\r\n" + b"x" * 90 + b" \n.\n"
+        yield "encoded", b"caf=C3=A9 =3D soft=\nbreak=\r\n=4g =\rskip\nend_=20"
+        yield "binary", bytes(range(256))
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

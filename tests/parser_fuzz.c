@@ -58,9 +58,38 @@
 #include "shamir.h"
 #elif FUZZ_KIND == 28
 #include "bech32.h"
+#elif FUZZ_KIND == 29
+#include "../user/runtime/qprint.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 29
+struct fuzz_qp {
+    char data[1 << 17];
+    size_t used;
+};
+static bool fuzz_qp_collect(void *context, const char *data, size_t bytes)
+{
+    struct fuzz_qp *s = context;
+    assert(bytes <= sizeof(s->data) - s->used);
+    memcpy(s->data + s->used, data, bytes);
+    s->used += bytes;
+    return true;
+}
+/* Encoded text is printable ASCII, tabs and line ends, in lines of at most
+ * 78 characters (75 and a space that became "=20") before the line end. */
+static void fuzz_qp_check_lines(const struct fuzz_qp *s)
+{
+    size_t column = 0;
+    for (size_t i = 0; i < s->used; ++i) {
+        unsigned char c = (unsigned char)s->data[i];
+        assert(c == '\t' || c == '\r' || c == '\n' || (c >= 32 && c <= 126));
+        column = c == '\n' ? 0 : column + 1;
+        assert(column <= 79);
+    }
+}
+#endif
 
 #if FUZZ_KIND == 28
 static bool fuzz_bech32_lower_equal(const char *text, const uint8_t *data, size_t size)
@@ -1071,6 +1100,34 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             assert(
                 segwit_decode(&version, program, &n, "BC", text) && version == data[0] % 17 && n == take &&
                 !memcmp(program, data + 1, take));
+        }
+    }
+#elif FUZZ_KIND == 29
+    /* Quoted-printable (task 698): arbitrary text decodes, encoded text
+     * stays within its lines, and binary encodings decode back exactly. */
+    static struct qp_encoder encoder;
+    static struct qp_decoder decoder;
+    static struct fuzz_qp text, back; /* 128 KiB each: not on the stack */
+    if (size > 16384) { return 0; }
+    bool quotetabs = size && data[0] & 1, header = size && data[0] & 2;
+    size_t cut = size / 2;
+    back.used = 0;
+    qp_decode_init(&decoder, header);
+    assert(qp_decode_feed(&decoder, (const char *)data, cut, fuzz_qp_collect, &back));
+    assert(qp_decode_feed(&decoder, (const char *)data + cut, size - cut, fuzz_qp_collect, &back));
+    assert(qp_decode_end(&decoder, fuzz_qp_collect, &back) && back.used <= size);
+    for (int binary = 0; binary < 2; ++binary) {
+        text.used = back.used = 0;
+        qp_encode_init(&encoder, quotetabs, binary, header);
+        assert(qp_encode_feed(&encoder, data, cut, fuzz_qp_collect, &text));
+        assert(qp_encode_feed(&encoder, data + cut, size - cut, fuzz_qp_collect, &text));
+        assert(qp_encode_end(&encoder, fuzz_qp_collect, &text));
+        fuzz_qp_check_lines(&text);
+        if (binary) {
+            qp_decode_init(&decoder, header);
+            assert(qp_decode_feed(&decoder, text.data, text.used, fuzz_qp_collect, &back));
+            assert(qp_decode_end(&decoder, fuzz_qp_collect, &back));
+            assert(back.used == size && !memcmp(back.data, data, size));
         }
     }
 #endif

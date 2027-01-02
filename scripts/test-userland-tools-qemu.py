@@ -557,6 +557,32 @@ def check_bech32(guest):
         [r"^bech32: invalid Base58Check string or checksum$"], status=1)
     print("PASS: bech32 BIP-173/350 strings and addresses, segwit encoding, Base58 and Base58Check.", flush=True)
 
+
+def check_qprint(guest):
+    """Task 698: qprint against Python's quopri, and a binary round trip."""
+    import quopri
+    run(guest, "echo 'a=b tail ' > /tmp/q1")
+    want = quopri.encodestring(b"a=b tail \n").decode()          # "a=3Db tail=20"
+    run(guest, "qprint /tmp/q1", ["^" + want.rstrip("\n") + "$"])
+    line = "x" * 100
+    run(guest, f"echo {line} > /tmp/q2")
+    want = quopri.encodestring(line.encode() + b"\n").decode().splitlines()  # a soft break at 76
+    run(guest, "qprint /tmp/q2", [f"^{want[0]}$", f"^{want[1]}$"])
+    tabs = quopri.encodestring(b"a=b tail \n", quotetabs=True).decode().rstrip("\n")  # "a=3Db=20tail=20"
+    run(guest, "qprint -t /tmp/q1", ["^" + tabs + "$"])
+    header = quopri.encodestring(b"a=b tail \n", header=True).decode().rstrip("\n")  # "a=3Db_tail_"
+    run(guest, "qprint -H /tmp/q1", ["^" + header + "$"])
+    # Decoding: escapes in either case, a soft break, and "=" before other text kept.
+    write(guest, "/tmp/q4", ["'Hello=20World=21 =4f=4B'", "'soft='", "'break =G1'"])
+    run(guest, "qprint -d /tmp/q4", [r"^Hello World! OK$", r"^softbreak =G1$"])
+    # Binary data encodes line ends too and decodes back byte for byte.
+    run(guest, "qprint -b /boot/TSORT.ELF > /data/q5")
+    run(guest, "qprint -d /data/q5 > /data/q6")
+    run(guest, "cmp /boot/TSORT.ELF /data/q6")
+    for name in ("/tmp/q1", "/tmp/q2", "/tmp/q4", "/data/q5", "/data/q6"):
+        guest.send(f"rm {name}")
+    print("PASS: qprint matches quopri (-t, -H, soft breaks) and round-trips TSORT.ELF with -b.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -567,7 +593,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "ukdf": check_ukdf,
             "uhmac": check_uhmac,
             "ushamir": check_ushamir,
-            "bech32": check_bech32}
+            "bech32": check_bech32,
+            "qprint": check_qprint}
 
 
 def main():

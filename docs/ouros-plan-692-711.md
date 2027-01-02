@@ -48,8 +48,20 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 1 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 2 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **698 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/qprint.c` streams RFC 2045 quoted-printable the way
+  Python's `quopri` (binascii) writes it: soft breaks at 76, a space or
+  tab encoded before a line end and at the end of the data, and `.` alone
+  on a line encoded. Lines end as the first one does. `qprint` has `-d`,
+  `-t`, `-H` (RFC 2047 `_`) and `-b` (binary). Decoding takes either case
+  of hex and soft breaks, and leaves a malformed `=` as it is. Host cases
+  (2,625): 375 quopri vectors fed in 7 piece sizes. Fuzz target `qprint`
+  checks line lengths and the binary round trip. QEMU matches quopri and
+  round-trips TSORT.ELF with `-b`. Open: a first line over 4 KiB gets LF
+  endings.
 
 - **696 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `lib/bech32.c` has Bech32 and Bech32m (BIP-173, BIP-350), segwit
