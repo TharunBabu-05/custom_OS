@@ -655,6 +655,27 @@ def check_uihex(guest):
         guest.send(f"rm {name}")
     print("PASS: uihex on Wikipedia's example, S-records, TSORT.ELF round trip, refused checksums.", flush=True)
 
+
+def check_primes(guest):
+    """Task 701: primes against known values of pi(x) and primes near 2^32 and 2^64."""
+    run(guest, "primes 0 30", [rf"^{p}$" for p in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29)])
+    # pi(10^5) = 9592 through a pipe, and pi(10^7) = 664579 counted by -c.
+    run(guest, "primes 0 100001 | wc -l", [r"^9592$"])
+    run(guest, "primes -c 0 10000001", [r"^664579$"], timeout=120)
+    # 2^32 - 5 and 2^32 + 15; STOP is not included.
+    run(guest, "primes 4294967280 4294967311", [r"^4294967291$"])
+    run(guest, "primes 4294967280 4294967312", [r"^4294967291$", r"^4294967311$"])
+    # The last primes below 2^64 (2^64 less 95, 83 and 59), STOP left out.
+    run(guest, "primes 18446744073709551500",
+        [r"^18446744073709551521$", r"^18446744073709551533$", r"^18446744073709551557$"])
+    # START from standard input, hex, and gaps.
+    run(guest, "echo 18446744073709551550 > /tmp/p1")
+    run(guest, "primes < /tmp/p1", [r"^18446744073709551557$"])
+    run(guest, "primes -h -d 10 30", [r"^b$", r"^d \(2\)$", r"^11 \(4\)$", r"^13 \(2\)$", r"^17 \(4\)$", r"^1d \(6\)$"])
+    run(guest, "primes 30 10", [r"^primes: start value must be less than stop value$"], status=1)
+    guest.send("rm /tmp/p1")
+    print("PASS: primes, pi(10^5) and pi(10^7), primes around 2^32 and below 2^64, -h -d and stdin.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -668,7 +689,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "bech32": check_bech32,
             "qprint": check_qprint,
             "uuencode": check_uuencode,
-            "uihex": check_uihex}
+            "uihex": check_uihex,
+            "primes": check_primes}
 
 
 def main():

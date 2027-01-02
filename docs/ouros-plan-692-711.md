@@ -48,8 +48,20 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 4 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 5 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **701 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/sieve.c` is a segmented sieve of Eratosthenes over odd
+  numbers, 65,536 to a segment, for any 64-bit range; past 65537^2,
+  `numtheory`'s Miller-Rabin confirms the survivors. `primes [-h] [-d]
+  [-c] [START [STOP]]` follows BSD: STOP is excluded and defaults to
+  2^64-1, and START comes from standard input when it is not given. `-c`
+  (count) is an OurOS addition. Host cases (27): pi(10^k) to 10^9 and
+  pi(2^k) to 2^30 against OEIS, and windows near 2^32, 10^12, 10^18 and
+  2^64 against a Python Miller-Rabin. QEMU counts pi(10^5) and pi(10^7)
+  and checks primes around 2^32 and below 2^64. Open: a wheel for counts
+  past 10^10.
 
 - **699 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/hexrec.c` reads Intel HEX (types 00 to 05, with segment
