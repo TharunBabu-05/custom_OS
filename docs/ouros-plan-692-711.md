@@ -48,8 +48,19 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 11 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 12 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **709 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/sync_plan.c` merges sorted source and target listings
+  into a plan: copy new files, update a file whose size or SHA-256
+  differs, and with `--delete` remove extras. The plan never depends on
+  an action having run, so `usync -n` reports exactly what a real run
+  does. `usync` copies through `DIR/.usync.tmp` and `uos_publish`, and
+  refuses a source and target that overlap. Host cases (59), including
+  300 random tree pairs: the target ends up equal to the source, and a
+  second run does nothing. QEMU checks new, same-size changed and extra
+  files, `-n`, `--delete` and an idle second run. Open: modes and times.
 
 - **708 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/tree_view.c` prints tree 2.x's layout from an abstract

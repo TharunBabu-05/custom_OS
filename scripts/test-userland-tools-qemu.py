@@ -926,6 +926,39 @@ def check_tree(guest):
         guest.send(f"rmdir {name}")
     print("PASS: tree layout, -L, -a, -d, -s, the summary line and a missing root.", flush=True)
 
+
+def check_usync(guest):
+    """Task 709: usync copies new files, finds a same-size change by SHA-256,
+    deletes extras with --delete, changes nothing with -n, and a second run
+    copies nothing."""
+    guest.expect("mkdir /tmp/s && echo :s1", r"^:s1$")
+    guest.expect("mkdir /tmp/s/d && echo :s2", r"^:s2$")
+    run(guest, "echo one > /tmp/s/a")
+    run(guest, "echo two > /tmp/s/d/b")
+    plan = [r"^mkdir \.$", r"^copy a$", r"^mkdir d$", r"^copy d/b$"]
+    run(guest, "usync -n /tmp/s /tmp/c", plan + [r"^usync: 2 copied, 0 updated, 0 deleted, 0 unchanged \(dry run\)$"])
+    guest.expect("stat /tmp/c || echo absent", r"^absent$")
+    run(guest, "usync /tmp/s /tmp/c", plan + [r"^usync: 2 copied, 0 updated, 0 deleted, 0 unchanged$"])
+    run(guest, "cmp /tmp/s/d/b /tmp/c/d/b")
+    run(guest, "usync /tmp/s /tmp/c", [r"^usync: 0 copied, 0 updated, 0 deleted, 2 unchanged$"])
+    guest.send("rm /tmp/s/a")
+    run(guest, "echo ONE > /tmp/s/a")
+    run(guest, "echo extra > /tmp/c/x")
+    run(guest, "usync /tmp/s /tmp/c", [r"^update a$", r"^usync: 0 copied, 1 updated, 0 deleted, 1 unchanged$"])
+    guest.expect("cat /tmp/c/a", r"^ONE$")
+    guest.expect("cat /tmp/c/x", r"^extra$")
+    run(guest, "usync -n --delete /tmp/s /tmp/c",
+        [r"^delete x$", r"^usync: 0 copied, 0 updated, 1 deleted, 2 unchanged \(dry run\)$"])
+    run(guest, "usync --delete /tmp/s /tmp/c", [r"^delete x$", r"^usync: 0 copied, 0 updated, 1 deleted, 2 unchanged$"])
+    guest.expect("stat /tmp/c/x || echo gone", r"^gone$")
+    run(guest, "usync /tmp/s /tmp/s/d", [r"^usync: SOURCE and TARGET overlap$"], status=2)
+    run(guest, "usync /tmp/none /tmp/c", [r"^usync: /tmp/none: not a directory$"], status=1)
+    for name in ("/tmp/s/a", "/tmp/s/d/b", "/tmp/c/a", "/tmp/c/d/b"):
+        guest.send(f"rm {name}")
+    for name in ("/tmp/s/d", "/tmp/s", "/tmp/c/d", "/tmp/c"):
+        guest.send(f"rmdir {name}")
+    print("PASS: usync new, changed (same size) and extra files, -n, --delete and an idle second run.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -947,7 +980,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "ugraph": check_ugraph,
             "uhuff": check_uhuff,
             "rgrep": check_rgrep,
-            "tree": check_tree}
+            "tree": check_tree,
+            "usync": check_usync}
 
 
 def main():
