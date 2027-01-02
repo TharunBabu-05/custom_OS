@@ -1576,6 +1576,20 @@ int64_t proc_general_vm_call(struct process *p, const struct exception_frame *f)
                     &p->vm, user_mmu_directory(&p->tables), address, bytes, ARCH_SYSCALL_ARG(f, 2), flags,
                     (struct user_shm *)(uintptr_t)shm.token, ARCH_SYSCALL_ARG(f, 5), !(shm.flags & NUMBERED_NO_WRITE));
             }
+            if (flags == (UOS_MAP_ANON | UOS_MAP_SHARED)) {
+                if (handle || ARCH_SYSCALL_ARG(f, 5) || !bytes) { return UOS_ERROR; }
+                struct user_shm *anonymous = user_shm_create();
+                if (!anonymous) { return UOS_ENOMEM; }
+                user_shm_set_release(proc_pi_forget);
+                int64_t result = user_shm_resize(anonymous, bytes);
+                if (!result) {
+                    result = user_vm_map_shm(
+                        &p->vm, user_mmu_directory(&p->tables), address, bytes, ARCH_SYSCALL_ARG(f, 2), UOS_MAP_SHARED,
+                        anonymous, 0, true);
+                }
+                (void)user_shm_put(anonymous);
+                return result;
+            }
             return user_vm_map(
                 &p->vm, user_mmu_directory(&p->tables), address, bytes, ARCH_SYSCALL_ARG(f, 2), flags, owner, handle,
                 ARCH_SYSCALL_ARG(f, 5), (p->permissions & UOS_ALLOW_FILE_WRITE) != 0);

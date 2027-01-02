@@ -28,7 +28,9 @@
 #include "tick.h"
 #include "trust_time.h"
 #include "vfs.h"
+#include "virtio_mmio.h"
 #include "virtio_net.h"
+#include "virtio_rng.h"
 #include "xhci_test.h"
 
 static struct block_device disk;
@@ -502,12 +504,18 @@ void rv_shared_boot(const struct platform_boot *handoff, const struct memory_ran
         rv_fail("shared boot setup");
     }
     enum fs_result data = vfs_mount_data(&disk);
-    if (data != FS_OK && data != FS_NOT_FOUND && data != FS_UNSUPPORTED) { rv_fail("shared /data mount"); }
-    if (data == FS_OK && vfs_data_v7()) {
+    if (data != FS_OK) {
+        rv_print("RV64 persistent /data unavailable\n");
+    } else if (vfs_data_v7()) {
         bool writable = disk.write && disk.flush;
         if (writable && vfs_data_enable_writes(false) != FS_OK) { rv_fail("shared /data write enable"); }
         rv_print(writable ? "/data: OurFS v7 writable\n" : "/data: OurFS v7 read-only\n");
     }
+    (void)virtio_rng_ready();
+    bool network = rv_net_start();
+    virtio_mmio_inventory(rv_print);
+    if (!platform_bringup(rv_print, &rv_platform_ops)) { rv_fail("shared RV64 platform checks"); }
+    platform_memory_report(rv_print);
     if (!tick_init(timer_frequency(), 100, timer_ticks(), &periodic)) { rv_fail("shared tick initialization"); }
     uint64_t flags = irq_save();
     timer_ready = true;
@@ -515,7 +523,6 @@ void rv_shared_boot(const struct platform_boot *handoff, const struct memory_ran
     irq_restore(flags);
     uint64_t now = rv_utc_seconds();
     if (now) { (void)system_utc_set(now, true); }
-    bool network = rv_net_start();
     if (network && !network_worker_start(network_poll, NULL)) { rv_fail("RV64 VirtIO network worker"); }
     namespace_init("qemu-rv64");
     process_setup((uintptr_t)handoff->table.base);

@@ -83,6 +83,7 @@ def run(arch, disk, work, results, *, kernel=None, v7=False, boot_marker=None):
         if arch == "x86_64":
             guest.app("run /boot/XLIB.ELF", "PASS: x86_64 dependent PIE libraries and private relocation state.")
         if arch == "riscv64" and boot_marker:
+            guest.app("run /boot/RVMAP.ELF", "PASS: RV64 shared anonymous fork and private COW.")
             guest.app("run /boot/RVPIE.ELF", "PASS: RV64 static PIE applied a relative relocation.")
             guest.expect("run /boot/RVBADPIE.ELF", "shell: launch/wait failed")
             guest.expect("export PATH=/boot && getenv PATH", r"^/boot$")

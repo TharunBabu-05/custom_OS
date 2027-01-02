@@ -483,8 +483,17 @@ what is still open.
   the common descriptor and VFS paths. Its checkpoint test saves a four-hart
   guest to OurFS v7, restores guest memory and VirtIO state after reboot,
   rejects a corrupted checkpoint, and verifies the volume offline. The
-  standard RV64 image still uses the existing runtime pending the default
-  build and release-check cutover.
+  shared core now backs anonymous shared mappings with the existing shared
+  memory object. The RV64 fixture checks a page first touched after fork,
+  private copy-on-write, PI mutexes, and a futex timeout. Platform reports,
+  library rejection, and OurFS v7 journal recovery, descriptor writes and
+  read-only restart are covered on the shared image. The kernel-memory CI
+  job uses that image for the matrix and syscall conformance. The default
+  image cutover and old runtime removal remain open. A 1 MiB redirection
+  probe with 512-byte pipe writes completed on the shared image, but a later
+  pipeline that exited with status 7 still modified the append destination.
+  The default image's release suite requires the original file to survive
+  that failure.
   The RV64 build
   and its one- and two-hart QEMU boot,
   runtime, library, Wasm and filesystem suites passed. The shared

@@ -136,12 +136,14 @@ try {
     & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_smp.c $runtime -o $smpCheck
     if ($LASTEXITCODE) { throw 'RV64 SMP fixture build failed' }
     $applications+=$smpCheck
+    $fixtureFlags=@()
+    if ($SharedCore) { $fixtureFlags+='-DOUROS_RV64_SHARED_CORE' }
     $v7Check="$out/RVV7.ELF"
-    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_storage.c $runtime -o $v7Check
+    & $clang @flags @link @fixtureFlags -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_storage.c $runtime -o $v7Check
     if ($LASTEXITCODE) { throw 'RV64 v7 fixture build failed' }
     $applications+=$v7Check
     $mapCheck="$out/RVMAP.ELF"
-    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_mapping.c $runtime -o $mapCheck
+    & $clang @flags @link @fixtureFlags -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_mapping.c $runtime -o $mapCheck
     if ($LASTEXITCODE) { throw 'RV64 mapping fixture build failed' }
     $applications+=$mapCheck
     $mixedPoll="$out/MIXPOLL.ELF"
@@ -227,8 +229,8 @@ try {
         $qemu=Find-Tool 'qemu-system-riscv64' $qemuDir
         & $python scripts/test-riscv64-network.py $qemu $image $out --shared-ipv4
         if ($LASTEXITCODE) { throw 'RV64 shared-core IPv4 checks failed' }
-        & $python scripts/test-riscv64-runtime.py $qemu $image $disk --host-compiler $clang --shared-checkpoint
-        if ($LASTEXITCODE) { throw 'RV64 shared-core OurHV checkpoint checks failed' }
+        & $python scripts/test-riscv64-runtime.py $qemu $image $disk --host-compiler $clang --shared
+        if ($LASTEXITCODE) { throw 'RV64 shared-core runtime checks failed' }
     } elseif ($Test) {
         $qemuDir=if ($QemuExe) { Split-Path -Parent $QemuExe } else { '' }
         $qemu=Find-Tool 'qemu-system-riscv64' $qemuDir
