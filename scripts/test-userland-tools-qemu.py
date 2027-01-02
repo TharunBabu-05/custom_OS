@@ -1126,6 +1126,31 @@ def check_utags(guest):
     guest.send("rm /tmp/t.c")
     print("PASS: utags numbered and pattern tags, -L from a pipe, and errors.", flush=True)
 
+
+def check_uloc(guest):
+    """Task 688: uloc counts a small tree written on OurOS, per file and in
+    total, and an assembly file on the boot volume is found by extension."""
+    guest.send("mkdir /tmp/u")
+    guest.send("mkdir /tmp/u/sub")
+    write(guest, "/tmp/u/a.c", ["'/* header */'", "''", "'int x; // note'", "'char *s = \"/* no */\";'"])
+    write(guest, "/tmp/u/sub/t.py", ["'\"\"\"Doc.\"\"\"'", "'# comment'", "'x = 1'", "''", "''"])
+    write(guest, "/tmp/u/sub/r.md", ["'# Title'", "'<!-- hidden -->'", "'text'"])
+    write(guest, "/tmp/u/skip.txt", ["'not counted'"])
+    # a.c: 1 blank, 1 comment, 2 code; t.py: 2 blank, 2 comment, 1 code; r.md: 1 comment, 2 code.
+    run(guest, "uloc /tmp/u", [r"^language\s+files\s+blank\s+comment\s+code$",
+                               r"^C\s+1\s+1\s+1\s+2$", r"^Python\s+1\s+2\s+2\s+1$", r"^Markdown\s+1\s+0\s+1\s+2$",
+                               r"^total\s+3\s+3\s+4\s+5$"])
+    # Directory order is not sorted, so -f checks one file's line and the total.
+    run(guest, "uloc -f /tmp/u/sub", [r"^Python\s+2\s+2\s+1\s+/tmp/u/sub/t\.py$", r"^total\s+2\s+2\s+3\s+3$"])
+    run(guest, "uloc /tmp/u/a.c /tmp/u/sub/r.md", [r"^total\s+2\s+1\s+2\s+4$"])
+    run(guest, "uloc /tmp/none", [r"^uloc: /tmp/none: path unavailable$"], status=1)
+    run(guest, "uloc -x", [r"^Usage: uloc"], status=2)
+    for name in ("a.c", "sub/t.py", "sub/r.md", "skip.txt"):
+        guest.send(f"rm /tmp/u/{name}")
+    guest.send("rmdir /tmp/u/sub")
+    guest.send("rmdir /tmp/u")
+    print("PASS: uloc per-language totals, -f per-file lines, file arguments and errors.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -1155,7 +1180,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "numfmt": check_numfmt,
             "sort_keys": check_sort_keys,
             "ustats": check_ustats,
-            "utags": check_utags}
+            "utags": check_utags,
+            "uloc": check_uloc}
 
 
 def main():

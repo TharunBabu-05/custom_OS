@@ -88,9 +88,25 @@
 #include "ustats.h"
 #elif FUZZ_KIND == 43
 #include "../user/runtime/ctags.h"
+#elif FUZZ_KIND == 44
+#include "../user/runtime/sloc.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 44
+static struct sl_counts fuzz_uloc_count(enum sl_language language, const uint8_t *data, size_t size, size_t piece)
+{
+    static struct sl_file file;
+    struct sl_counts counts = {0};
+    sl_begin(&file, language);
+    for (size_t at = 0; at < size; at += piece) {
+        sl_feed(&file, (const char *)data + at, size - at < piece ? size - at : piece);
+    }
+    sl_end(&file, &counts);
+    return counts;
+}
+#endif
 
 #if FUZZ_KIND == 43
 static bool fuzz_utags_count(void *context, const char *data, size_t bytes)
@@ -1700,6 +1716,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         size_t n = a->name_bytes < b->name_bytes ? a->name_bytes : b->name_bytes;
         int order = memcmp(tags.pool + a->name, tags.pool + b->name, n);
         assert(order < 0 || (!order && a->name_bytes <= b->name_bytes));
+    }
+#elif FUZZ_KIND == 44
+    /* Source files in every language (task 688): each line is counted once,
+     * and the size of the pieces the input arrives in changes nothing. */
+    uint64_t lines = 0;
+    for (size_t i = 0; i < size; ++i) { lines += data[i] == '\n'; }
+    lines += size && data[size - 1] != '\n';
+    for (int language = 0; language < SL_LANGUAGES; ++language) {
+        struct sl_counts whole = fuzz_uloc_count((enum sl_language)language, data, size, size ? size : 1);
+        struct sl_counts small = fuzz_uloc_count((enum sl_language)language, data, size, 1 + size % 13);
+        assert(whole.files == 1 && whole.blank + whole.comment + whole.code == lines);
+        assert(small.blank == whole.blank && small.comment == whole.comment && small.code == whole.code);
     }
 #endif
     return 0;

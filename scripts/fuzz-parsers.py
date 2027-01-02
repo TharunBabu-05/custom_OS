@@ -61,6 +61,7 @@ TARGETS = {
     "sortkey": ["user/runtime/sortkey.c"],
     "ustats": ["lib/ustats.c", "lib/bigint.c"],
     "utags": ["user/runtime/ctags.c"],
+    "uloc": ["user/runtime/sloc.c"],
 }
 
 
@@ -330,6 +331,9 @@ def seeds(name):
     elif name == "utags":
         yield "declarations", b"#define A(x) x\nstruct s { union u { int a; } u; enum e { X, Y = 2 } e; };\ntypedef int (*fn)(int), t[3];\nstatic int f(void) { return '}'; }\nvoid (*g(int n))(int) { return 0; }\n"
         yield "preprocessor", b"#if 0\nint h(void) {}\n#elif B\nint i(void) {\n#else\nint i(int x) {\n#endif\n return 0; }\nextern \"C\" { typedef char c; }\n/* { */ char *s = \"{\\\"\";\n"
+    elif name == "uloc":
+        yield "c", b"#include <a.h>\n/* block\n\n */ int x; // c\nchar *s = \"/* no\\\n*/\";\n"
+        yield "scripts", b"#!/bin/sh\n\"\"\"doc\"\"\"\ncat <<EOF\n# x\nEOF\n$h = @'\n<# y\n'@\n<!-- z -->\nx = ('''a''' # b\n)\n"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

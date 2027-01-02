@@ -92,8 +92,21 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 21 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 22 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **688 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/sloc.c` counts blank, comment and code lines for C,
+  assembly, Python (docstrings count as comments), PowerShell, shell
+  (with here-documents) and Markdown, following cloc's rules, from
+  pieces of any size. `uloc [-f] [PATH...]` walks trees with `dir_walk`
+  and prints totals per language, or per file with `-f`. Host cases
+  (11): hand-labelled fixtures for six languages fed in pieces of 1 to
+  8,192 bytes, and every OurOS script checked against an independent
+  tokenizer (Python's `tokenize` for `.py`, PowerShell's `PSParser` for
+  `.ps1`; 435 files, none differ). Fuzz target `uloc`: counts do not
+  depend on piece size. QEMU counts a tree written on OurOS. Open: more
+  languages.
 
 - **687 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/ctags.c` tags functions, structs, unions, enums,
