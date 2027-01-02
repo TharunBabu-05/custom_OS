@@ -64,6 +64,7 @@ TARGETS = {
     "uloc": ["user/runtime/sloc.c"],
     "utest": ["user/runtime/utest.c"],
     "umaze": ["user/runtime/maze.c", "user/runtime/shuffle.c"],
+    "ucdecl": ["user/runtime/cdecl.c"],
 }
 
 
@@ -342,6 +343,9 @@ def seeds(name):
     elif name == "umaze":
         yield "maze", b"#######\n#.  # #\n#.### #\n#.....#\n#######\n"
         yield "loop", b"#######\r\n#     #\r\n# ### #\r\n#     #\r\n#######"
+    elif name == "ucdecl":
+        yield "c", b"void (*signal(int sig, void (*func)(int)))(int);"
+        yield "english", b"declare x as array 3 of const pointer to function (n as size_t, ...) returning pointer to struct node"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

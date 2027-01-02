@@ -94,9 +94,26 @@
 #include "../user/runtime/utest.h"
 #elif FUZZ_KIND == 46
 #include "../user/runtime/maze.h"
+#elif FUZZ_KIND == 47
+#include "../user/runtime/cdecl.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 47
+struct fuzz_cdecl_text {
+    char data[8192];
+    size_t used;
+};
+static bool fuzz_cdecl_collect(void *context, const char *data, size_t bytes)
+{
+    struct fuzz_cdecl_text *t = context;
+    if (bytes > sizeof(t->data) - t->used) { return false; }
+    memcpy(t->data + t->used, data, bytes);
+    t->used += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 46
 struct fuzz_maze_text {
@@ -1789,6 +1806,23 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         memcpy(&seed, data, size < 8 ? size : 8);
         assert(mz_generate(&maze, 1 + data[0] % 40, 1 + data[1] % 40, data[2] & 1 ? MZ_PRIM : MZ_BACKTRACKER, seed));
         assert(mz_perfect(&maze));
+    }
+#elif FUZZ_KIND == 47
+    /* C declarations and cdecl English (task 706): whatever either side
+     * accepts round-trips, C -> English -> C -> English giving the same
+     * English both times. */
+    static struct fuzz_cdecl_text english, c, again;
+    const char *error;
+    for (int side = 0; side < 2; ++side) {
+        english.used = c.used = again.used = 0;
+        bool ok = side ? cd_declare((const char *)data, size, fuzz_cdecl_collect, &c, &error)
+                       : cd_explain((const char *)data, size, fuzz_cdecl_collect, &english, &error);
+        if (!ok) { continue; }
+        if (side) { assert(cd_explain(c.data, c.used, fuzz_cdecl_collect, &english, &error)); }
+        c.used = 0;
+        assert(cd_declare(english.data, english.used, fuzz_cdecl_collect, &c, &error));
+        assert(cd_explain(c.data, c.used, fuzz_cdecl_collect, &again, &error));
+        assert(again.used == english.used && !memcmp(again.data, english.data, english.used));
     }
 #endif
     return 0;

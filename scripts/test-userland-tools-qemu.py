@@ -1237,6 +1237,30 @@ def check_umaze(guest):
     guest.send("rm /tmp/m2")
     print("PASS: umaze backtracker and Prim mazes perfect with shortest paths, seeds, and -r solving.", flush=True)
 
+
+def check_ucdecl(guest):
+    """Task 706: ucdecl explains C in English and back, from arguments, a
+    command file and a pipe, and refuses what cdecl refuses."""
+    run(guest, "ucdecl explain 'char *(*f)(int)'", [r"^declare f as pointer to function \(int\) returning pointer to char$"])
+    run(guest, "ucdecl 'declare f as pointer to function (int) returning pointer to char'", [r"^char \*\(\*f\)\(int\)$"])
+    run(guest, "ucdecl declare p as const pointer to char", [r"^char \*const p$"])
+    write(guest, "/tmp/d1", ["'explain int (*daytab)[13]'", "'# a comment'",
+                             "'declare x as array 3 of pointer to function returning pointer to array 5 of char'",
+                             "'explain void (*signal(int sig, void (*func)(int)))(int)'"])
+    signal = (r"^declare signal as function \(sig as int, func as pointer to function \(int\) returning void\) "
+              r"returning pointer to function \(int\) returning void$")
+    run(guest, "ucdecl /tmp/d1", [r"^declare daytab as pointer to array 13 of int$", r"^char \(\*\(\*x\[3\]\)\(\)\)\[5\]$",
+                                  signal])
+    run(guest, "cat /tmp/d1 | ucdecl", [r"^declare daytab as pointer to array 13 of int$"])
+    run(guest, "ucdecl explain 'int f()[3]'", [r"^ucdecl: function returning array is not allowed$"], status=1)
+    write(guest, "/tmp/d2", ["'explain char **argv'", "'declare p pointer to int'"])
+    run(guest, "ucdecl /tmp/d2", [r"^declare argv as pointer to pointer to char$", r"^ucdecl: line 2: 'as' expected$"],
+        status=1)
+    run(guest, "ucdecl -x", [r"^Usage: ucdecl"], status=2)
+    guest.send("rm /tmp/d1")
+    guest.send("rm /tmp/d2")
+    print("PASS: ucdecl explain and declare from arguments, a file and a pipe, and cdecl's errors.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -1269,7 +1293,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "utags": check_utags,
             "uloc": check_uloc,
             "utest": check_utest,
-            "umaze": check_umaze}
+            "umaze": check_umaze,
+            "ucdecl": check_ucdecl}
 
 
 def main():

@@ -48,8 +48,21 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 18 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 19 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **706 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/cdecl.c` explains C declarations in cdecl's English and
+  writes canonical C back: pointers, qualifiers, arrays, functions with
+  named or unnamed parameters, storage classes and tags, up to 24
+  nesting levels. It refuses functions that return arrays or functions,
+  as cdecl does. `ucdecl explain DECL`, `ucdecl declare NAME as ...`, or
+  command lines from a file or standard input. Host cases (7): 30
+  declarations from K&R 5.12, C11 6.7.6.3 and 7.14.1.1 and the cdecl
+  manual are explained and declared back to the same C, and GCC
+  `-fsyntax-only` accepts all 30. Fuzz target `ucdecl`. QEMU runs both
+  directions from arguments, a file and a pipe, and the errors. Open:
+  casts and `typedef` names.
 
 - **705 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `lib/ustats.c` holds numbers as 128-bit fixed point (at most 9
