@@ -32,6 +32,8 @@ struct cpu_local {
     struct cpu_local *self;
     uint64_t user_return_sp;
     void (*user_exception)(struct exception_frame *);
+    struct exception_frame *user_trap;
+    uint64_t broker_rsp, broker_fs;
     uint64_t gdt[7];
     _Alignas(16) unsigned char tss[104];
     struct process *volatile active;

@@ -58,6 +58,7 @@ static bool dma_identity(void *context, const void *address, size_t length, uint
     return true;
 }
 
+#ifndef OUROS_X86_SHARED_CORE
 /* Reuse the shared xHCI diagnostics with the x86 console backend. */
 void console_write(const char *s) { x86_console_print(s); }
 void console_hex(uint64_t value) { x86_print_hex64(value); }
@@ -72,6 +73,8 @@ void console_u64(uint64_t value)
     } while (value);
     x86_console_print(text + at);
 }
+
+#endif
 
 static uintptr_t map_bar(const struct x86_efi_handoff *boot, uint64_t base, uint64_t span)
 {

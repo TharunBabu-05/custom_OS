@@ -173,16 +173,8 @@ static inline void arch_frame_set_debug(struct exception_frame *f, bool enabled,
 { f->rflags = enabled && step ? f->rflags | X86_RFLAGS_TF : f->rflags & ~(uint64_t)X86_RFLAGS_TF; }
 static inline bool arch_frame_stepping(const struct exception_frame *f) { return (f->rflags & X86_RFLAGS_TF) != 0; }
 
-static inline void arch_user_registers_save(uint64_t *sp, uint64_t *thread_pointer)
-{
-    *sp = 0; /* the trap frame holds rsp; FS base moves with the thread record */
-    *thread_pointer = 0;
-}
-static inline void arch_user_registers_restore(uint64_t sp, uint64_t thread_pointer)
-{
-    (void)sp;
-    (void)thread_pointer;
-}
+void arch_user_registers_save(uint64_t *sp, uint64_t *thread_pointer);
+void arch_user_registers_restore(uint64_t sp, uint64_t thread_pointer);
 
 static inline uint64_t arch_address_space_current(void)
 {

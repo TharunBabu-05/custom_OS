@@ -90,6 +90,9 @@ static void handle_timer_irq(struct exception_frame *frame)
         x86_unlock(guard);
     }
     ++cpu->ticks;
+#ifdef OUROS_X86_SHARED_CORE
+    if (x86_shared_timer(frame)) { return; }
+#endif
     if ((frame->cs & 3) != 3 || !cpu->active) { return; }
 
     __atomic_add_fetch(&cpu->user_ticks, 1, __ATOMIC_RELAXED);

@@ -316,7 +316,8 @@ task_context_switch:
     mov %r13,X86_CONTEXT_R13(%rdi)
     mov %r14,X86_CONTEXT_R14(%rdi)
     mov %r15,X86_CONTEXT_R15(%rdi)
-    mov %rsp,X86_CONTEXT_SP(%rdi)
+    lea 8(%rsp),%rax      /* Save the aligned caller stack pointer. */
+    mov %rax,X86_CONTEXT_SP(%rdi)
     movq $0,X86_CONTEXT_ENTRY(%rdi)
     mov X86_CONTEXT_RBX(%rsi),%rbx
     mov X86_CONTEXT_RBP(%rsi),%rbp
@@ -328,6 +329,7 @@ task_context_switch:
     mov X86_CONTEXT_ENTRY(%rsi),%rax
     test %rax,%rax
     jnz .Ltask_entry
+    sub $8,%rsp          /* Restore the call site's saved return address. */
     ret
 .Ltask_entry:
     call *%rax           /* A fresh context starts at an aligned stack top. */

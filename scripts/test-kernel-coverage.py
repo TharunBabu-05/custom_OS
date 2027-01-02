@@ -36,6 +36,10 @@ SUITES = {
     "sandbox": ["scripts/test-sandbox-qemu.py", "{image}"],
     "checkpoint": ["scripts/test-checkpoint-qemu.py", "{image}"],
     "secmon": ["scripts/test-secmon-qemu.py", "{image}"],
+    # Without a profiled child, kernel/process/profile.c ran only when a timer
+    # interrupt happened to end a user slice, so its floor failed at random.
+    # uprof samples a 3 s hot loop, which runs start, sample, copy and free.
+    "uprof": ["scripts/test-uprof-qemu.py", "{image}"],
 }
 
 

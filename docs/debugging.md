@@ -508,8 +508,10 @@ python scripts/test-kernel-coverage.py build/ci-fixture/work.img [--update]
 ```
 
 That builds the kernel, boots it once to check `kcov`, runs nine process,
-syscall and scheduler suites on it (one retry for a suite that misses a
-timing budget), and merges. The CI `kernel-memory` group runs it. On
+syscall and scheduler suites and the `uprof` profiler test on it (one retry
+for a suite that misses a timing budget), and merges. The `uprof` run makes
+the `profile.c` floor independent of timer timing. The CI `kernel-memory`
+group runs it. On
 2026-12-27 the shared core reached 39.5% of its 12,501 blocks and the
 kernel 23.1% of 56,460.
 

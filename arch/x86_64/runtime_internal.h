@@ -163,6 +163,10 @@ bool x86_pmm_free(uint64_t physical);
 uint64_t x86_pmm_free_pages(void);
 bool x86_kheap_check(void);
 void x86_poll_net(void);
+#ifdef OUROS_X86_SHARED_CORE
+void x86_shared_boot(const struct block_device *, const struct partition_id *, const struct memory_range *);
+bool x86_shared_timer(struct exception_frame *);
+#endif
 bool x86_boot_path_copy(struct addr_space *mm, uint64_t source, uint64_t bytes, char out[RAMFS_PATH_MAX]);
 bool x86_data_path(struct addr_space *mm, uint64_t source, uint64_t bytes, char out[RAMFS_PATH_MAX]);
 int64_t x86_data_result(enum fs_result result);

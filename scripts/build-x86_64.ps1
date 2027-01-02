@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Test,[switch]$Archive,[switch]$TestIntel)
+param([switch]$Test,[switch]$Archive,[switch]$TestIntel,[switch]$SharedCore)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 Push-Location $ProjectRoot
@@ -12,7 +12,10 @@ try {
     $ar=Join-Path $bin "llvm-ar$ToolSuffix"
     if (!(Test-Path -LiteralPath $copy)) { $copy=(Get-Command llvm-objcopy -ErrorAction Stop).Source }
     if (!(Test-Path -LiteralPath $ar)) { $ar=(Get-Command llvm-ar -ErrorAction Stop).Source }
-    $out='build/x86_64-virt'
+    $out=if ($SharedCore) { 'build/x86_64-shared' } else { 'build/x86_64-virt' }
+    if ($SharedCore -and ($TestIntel -or $Archive)) {
+        throw 'The shared x86_64 runtime build supports the QEMU smoke test only.'
+    }
     New-Item -ItemType Directory -Force -Path $out | Out-Null
     . "$PSScriptRoot/reproducible.ps1"
     $commit=Get-OurOSSourceCommit $ProjectRoot
@@ -84,7 +87,7 @@ try {
     foreach ($name in @('QTESTJIT.BIN','QTESTJOP.BIN','QTESTWLP.BIN','QTESTWNM.BIN','QTESTWOB.BIN','QTESTWNF.BIN','QTESTWIO.BIN','QTESTIN.BIN')) {
         $applications+=(Join-Path $wasmDir $name)
     }
-    Native $clang ($flags+$link+@('-DOUROS_ARCH_X86_64','-include',$sourceHeader,'-Wl,-T,linker/x86_64-virt.ld','arch/x86_64/boot.S','arch/x86_64/virt.c','arch/x86_64/process.c','arch/x86_64/syscall.c','arch/x86_64/irq.c','arch/x86_64/smp.c','arch/x86_64/console.c',
+    $kernelSources=@('arch/x86_64/boot.S','arch/x86_64/virt.c','arch/x86_64/process.c','arch/x86_64/syscall.c','arch/x86_64/irq.c','arch/x86_64/smp.c','arch/x86_64/console.c',
         'arch/x86_64/user_mmu.c','arch/x86_64/user_entry.c','kernel/core/platform_boot.c','kernel/memory/pages.c','kernel/memory/map.c','kernel/memory/heap.c','filesystem/ramfs.c',
         'drivers/display/simple_framebuffer.c','drivers/display/framebuffer_terminal.c','arch/x86_64/usb_keyboard.c',
         'drivers/usb/xhci_test.c','drivers/usb/xhci_observe.c','drivers/usb/xhci_enumerate.c','drivers/usb/usb_descriptors.c','drivers/storage/usb_bot.c','drivers/audio/media_audio.c',
@@ -92,7 +95,17 @@ try {
           'filesystem/fat32.c','drivers/storage/partition.c','drivers/storage/block.c','arch/x86_64/virtio_pci.c','arch/x86_64/e1000.c',
         'arch/x86_64/pc_storage.c','drivers/storage/nvme_core.c','kernel/memory/acpi.c','drivers/input/ps2_keyboard.c',
         'network/ethernet_ipv4.c','network/udp.c','network/tcp.c','lib/crypto.c','filesystem/persist.c','filesystem/ourfs_v7.c','lib/sha256.c','lib/compress.c',
-        '-o',"$out/kernel.elf"))
+        'drivers/storage/block_queue.c')
+    $kernelFlags=@('-DOUROS_ARCH_X86_64','-include',$sourceHeader,'-Wl,-T,linker/x86_64-virt.ld')
+    if ($SharedCore) {
+        $lists=Import-PowerShellDataFile (Join-Path $PSScriptRoot 'kernel-sources.psd1')
+        $exclude=@('arch/riscv64/shared.c','drivers/virtio/virtio_balloon.c')
+        $kernelSources+=@($lists.RiscvShared | Where-Object { $_ -notin $exclude })
+        $kernelSources+=$lists.X86Shared
+        $kernelFlags+=@('-DOUROS_X86_SHARED_CORE','-DOUROS_KERNEL_EXEC_VERIFY')
+    }
+    $kernelSources=@($kernelSources | Select-Object -Unique)
+    Native $clang ($flags+$link+$kernelFlags+$kernelSources+@('-o',"$out/kernel.elf"))
     Native $copy @('-O','binary',"$out/kernel.elf","$out/OurOS-QEMU-x86_64.img")
     $nm=Join-Path $bin "llvm-nm$ToolSuffix"
     if (!(Test-Path -LiteralPath $nm)) { $nm=(Get-Command llvm-nm -ErrorAction Stop).Source }
@@ -120,8 +133,11 @@ try {
     [IO.File]::WriteAllBytes((Join-Path $ProjectRoot $data),(New-OurOSDataPartition -Version 5))
     $parameters=@("$out/OurOS-QEMU-x86_64.img",$data)+$applications+@('--efi',$efi,'--library',$leaf,'--library',$wrap,
         '--library',"$out/libuos.so")
-    if ($Test) { $parameters+='--test' }
+    if ($Test -and !$SharedCore) { $parameters+='--test' }
     if ($TestIntel) { $parameters+='--test-intel' }
     if ($Archive) { $parameters+=@('--archive','image_files/OurOS-QEMU-x86_64.zip') }
     Native python (@('scripts/test-x86_64.py')+$parameters)
+    if ($SharedCore -and $Test) {
+        Native python @('scripts/test-x86-shared.py',$out)
+    }
 } finally { Pop-Location }

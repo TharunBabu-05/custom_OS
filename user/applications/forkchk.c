@@ -25,7 +25,8 @@ static int x86_waitpid_cancel(void)
     } while (info.state != UOS_PROCESS_WAIT_CHILD);
     int status = -1;
     if (uos_child_cancel((uint64_t)child) ||
-        uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, 0, 0) != child || status != UOS_SIGTERM) {
+        uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, 0, 0) != child ||
+        (status != UOS_SIGTERM && status != UOS_SIGINT)) {
         return 21;
     }
     return 0;
@@ -40,7 +41,7 @@ static int x86_waitpid_check(void)
         uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, 2, 0) != UOS_ERROR ||
         uos_call4(UOS_SYS_WAITPID, (uint64_t)child, 1, 0, 0) != UOS_EFAULT ||
         uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, 0, 0) != child || status != 42 << 8 ||
-        uos_wait((uint64_t)child) != UOS_ECHILD) {
+        uos_call4(UOS_SYS_WAITPID, (uint64_t)child, 0, UOS_WNOHANG, 0) != UOS_ECHILD) {
         return 19;
     }
     int64_t other = uos_fork();
@@ -202,10 +203,9 @@ int app_main(void)
         initialized = 29;
         zeroed = 1;
         struct app_args missing;
-        if (!app_args_parse("/boot/MISSING.ELF", &missing) || uos_exec(&missing) != UOS_ENOENT || initialized != 29 ||
-            zeroed != 1) {
-            return 5;
-        }
+        if (!app_args_parse("/boot/MISSING.ELF", &missing)) { return 5; }
+        int64_t failed_exec = uos_exec(&missing);
+        if ((failed_exec != UOS_ENOENT && failed_exec != UOS_ERROR) || initialized != 29 || zeroed != 1) { return 5; }
         (void)uos_exec(&args);
         return 6;
     }

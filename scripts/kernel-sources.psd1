@@ -2,6 +2,10 @@
 # Order matters: objects are linked in this order. scripts/check-sources.py reports any
 # kernel, driver, filesystem, network or library source that no build uses.
 @{
+    X86Shared=@(
+        'arch/x86_64/shared.c'
+        'kernel/core/dt_property.c'
+    )
     # Additional sources for the RV64 shared-core build.
     RiscvShared=@(
         'arch/riscv64/shared.c'

@@ -126,6 +126,36 @@ static int keyboard_char(void)
     return input;
 }
 
+#ifdef OUROS_X86_SHARED_CORE
+void uart_putc(char c) { put_raw(c); }
+int uart_getc(void) { return in8(COM + 5) & 1 ? in8(COM) : keyboard_char(); }
+void framebuffer_console_putc(char c) { x86_framebuffer_putc(c); }
+bool framebuffer_device_mode(struct fb_mode *mode)
+{
+    if (!__atomic_load_n(&console_ready, __ATOMIC_ACQUIRE)) { return false; }
+    *mode = console_terminal.mode;
+    return true;
+}
+void framebuffer_service(void) {}
+bool framebuffer_console_size(unsigned *columns, unsigned *rows)
+{
+    if (!__atomic_load_n(&console_ready, __ATOMIC_ACQUIRE)) { return false; }
+    *columns = console_terminal.columns;
+    *rows = console_terminal.rows;
+    return true;
+}
+void framebuffer_console_vt_putc(unsigned vt, char c)
+{
+    if (!vt) { x86_framebuffer_putc(c); }
+}
+void framebuffer_console_vt_clear(unsigned vt)
+{
+    if (!vt && __atomic_load_n(&console_ready, __ATOMIC_ACQUIRE)) { fb_terminal_clear(&console_terminal); }
+}
+void framebuffer_console_clear_outputs(void) { framebuffer_console_vt_clear(0); }
+void framebuffer_console_vts_select(unsigned vt) { (void)vt; }
+#endif
+
 int64_t x86_readline(struct process *p, uint64_t pointer, uint64_t capacity)
 {
     if (!capacity || capacity > PAGE) { return UOS_EFAULT; }

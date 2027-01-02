@@ -1218,6 +1218,11 @@ void x86_main(uint32_t boot_magic, const struct x86_efi_handoff *boot)
             at += size;
         }
     }
+#ifdef OUROS_X86_SHARED_CORE
+    x86_shared_boot(&boot_device, &boot_id, &arena);
+    platform_shutdown(x86_console_print, x86_ops.shutdown, NULL);
+    return;
+#endif
     enum fs_result mounted = boot_id.scheme ? fat32_mount_id(&x86_boot_volume, &boot_device, &boot_id)
                                             : fat32_mount(&x86_boot_volume, &boot_device);
     if (mounted != FS_OK) { x86_fault_msg("FAIL: could not mount the FAT32 boot volume.\n"); }
