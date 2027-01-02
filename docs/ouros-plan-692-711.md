@@ -48,8 +48,22 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 16 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 17 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **695 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/sortkey.c` ports GNU's key handling: begfield, limfield,
+  keycompare with the last-resort comparison, key options inherited from
+  the global ones, and gnulib's strnumcmp. `sort` gains `-b -f -n -s -t
+  -k` with a stable merge sort, and `uniq` gains `-i -f -s -w`. The old
+  behaviour scripts rely on stays: byte order, `-r -u`, the 32 KiB and
+  1,024-line limit and its message, exit status 2 and `uniq -c`'s
+  unpadded `N line`. Host cases (719): 708 outputs recorded from GNU
+  coreutils 9.0 with `LC_ALL=C`, 300 of them random, and 11 key errors.
+  Fuzz target `sortkey`. QEMU checks the new orders; the RV64 and x86-64
+  builds link the engine too (a one-element `$extra` list in their build
+  scripts was splatted as characters and is now an array). Open: `-g`,
+  `-h`, `-M`, `-V` and several files.
 
 - **694 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `lib/numfmt.c` follows coreutils 9.0's numfmt: suffix parsing

@@ -58,6 +58,7 @@ TARGETS = {
     "jfmt": ["lib/json_format.c", "lib/bigint.c"],
     "units": ["lib/units.c", "lib/bigint.c"],
     "numfmt": ["lib/numfmt.c", "lib/bigint.c"],
+    "sortkey": ["user/runtime/sortkey.c"],
 }
 
 
@@ -316,6 +317,10 @@ def seeds(name):
         yield "from-auto", b"\x04" + b"  1.5Mi"
         yield "long", b"\x3b" + b"-123456789012345678901234567.123"
         yield "suffix", b"\xc6" + b"12KB x"
+    elif name == "sortkey":
+        yield "numeric", b"-k2,2n -k1,1r\nb 10\na -2.5\nc 007\nd -0\ne .5\nf 1e3\n"
+        yield "fields", b"-t: -k3,3nr -s\nroot:x:0:0\nbin:x:1:1\nuser:x:1000:1000\n"
+        yield "blanks", b"-bf -k1.2b,1.3 -u -f1 -s1 -w2 -i\n  b 2\n a 1\n\tc 3\nB 1\n"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

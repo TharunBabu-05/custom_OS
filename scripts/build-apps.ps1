@@ -31,7 +31,7 @@ try {
     # The C library subset formats doubles, so it keeps FP/SIMD enabled.
     $fpFlags=@($flags | Where-Object { $_ -ne '-mgeneral-regs-only' })
     Invoke-Tool gcc ($fpFlags+@('-c','user/runtime/libc.c','-o',"$out/libc.o"))
-    foreach ($source in @('scan','time','tz','math','regex','sed_engine','shutil','textcols','encode','filesplit','checksums','filetype','charconv','tabulate','numtheory','shuffle','look','dc_engine','life','markdown','xxd_engine','qprint','uucode','hexrec','sieve','sudoku','graph','huffman','rgrep_engine','tree_view','sync_plan','pwgen')) {
+    foreach ($source in @('scan','time','tz','math','regex','sed_engine','shutil','textcols','encode','filesplit','checksums','filetype','charconv','tabulate','numtheory','shuffle','look','dc_engine','life','markdown','xxd_engine','qprint','uucode','hexrec','sieve','sudoku','graph','huffman','rgrep_engine','tree_view','sync_plan','pwgen','sortkey')) {
         $runtimeFlags=if ($source -in @('scan','math','shutil')) { $fpFlags } else { $flags }
         Invoke-Tool gcc ($runtimeFlags+@('-c',"user/runtime/$source.c",'-o',"$out/$source.o"))
     }
@@ -67,7 +67,7 @@ try {
     foreach ($source in @('native_dev','native_object','dwarf','attest_doc','unified_diff','ucc_preprocess','ucc_digit','ucc_number','pledge')) {
         Invoke-Tool gcc ($flags+@('-c',"user/runtime/$source.c",'-o',"$out/$source.o"))
     }
-    $runtimeObjects=@('memory','allocator','allocator-svc','libc','scan','time','tz','math','regex','sed_engine','shutil','textcols','encode','filesplit','checksums','filetype','charconv','tabulate','numtheory','shuffle','look','dc_engine','life','markdown','xxd_engine','qprint','uucode','hexrec','sieve','sudoku','graph','huffman','rgrep_engine','tree_view','sync_plan','pwgen','setjmp','app_args','sha256','crypto-ce','crypto-ce-asm','tls_net',
+    $runtimeObjects=@('memory','allocator','allocator-svc','libc','scan','time','tz','math','regex','sed_engine','shutil','textcols','encode','filesplit','checksums','filetype','charconv','tabulate','numtheory','shuffle','look','dc_engine','life','markdown','xxd_engine','qprint','uucode','hexrec','sieve','sudoku','graph','huffman','rgrep_engine','tree_view','sync_plan','pwgen','sortkey','setjmp','app_args','sha256','crypto-ce','crypto-ce-asm','tls_net',
         'tcp_io','udp_io','ipv6','dns','dir_walk','wave','wave_mix','text_io','ustar','elf_app','audio_client','gui_client',
         'crypto','p256','ecdsa','x25519','rsa_verify','sha384','sigverify','trust_time','pinned_cert','tls13_auth','tls13_keys','aes','aes_gcm',
         'tls13_client','http_download','http_net','http1','http2','websocket','ssh2','compress','image_decode','audio_stream','synth','btree','gfx3d','ui','chacha_aead','json','blake2s','wireguard','bigint','image_pnm','png_write','json_patch','blake2b','kdf','hmac','shamir','bech32','crc_model','x509_info','json_format','units','numfmt','native_dev','native_object','dwarf','attest_doc','unified_diff','ucc_preprocess','ucc_digit','ucc_number','pledge')

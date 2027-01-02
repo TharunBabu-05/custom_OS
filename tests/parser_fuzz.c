@@ -82,9 +82,24 @@
 #include "units.h"
 #elif FUZZ_KIND == 40
 #include "numfmt.h"
+#elif FUZZ_KIND == 41
+#include "../user/runtime/sortkey.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 41
+struct fuzz_sort {
+    const char *text[64];
+    size_t bytes[64];
+    const struct sk_order *order;
+};
+static int fuzz_sort_compare(void *context, uint32_t a, uint32_t b)
+{
+    const struct fuzz_sort *s = context;
+    return sk_compare(s->order, s->text[a], s->bytes[a], s->text[b], s->bytes[b]);
+}
+#endif
 
 #if FUZZ_KIND == 40
 static bool fuzz_numfmt_count(void *context, const char *data, size_t bytes)
@@ -1558,6 +1573,63 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         size_t written = 0;
         enum nf_status status = nf_line(&o, (const char *)data + 1, size - 1, fuzz_numfmt_count, &written, error);
         assert(status == NF_OK ? written >= 1 : strlen(error) < NF_OUTPUT_BYTES && error[0]);
+    }
+#elif FUZZ_KIND == 41
+    /* sort keys and uniq fields (task 695): the first line holds options
+     * (words such as "-nr", "-k2,3b" or "-t:"), the rest are the lines. */
+    if (size <= 8192) {
+        static char copy[8193];
+        memcpy(copy, data, size);
+        copy[size] = 0;
+        size_t n = 0;
+        while (n < size && copy[n] != '\n' && copy[n]) { ++n; }
+        static struct sk_order order;
+        sk_init(&order);
+        char words[8][64];
+        unsigned count = 0;
+        for (size_t at = 0; at < n && count < 8;) {
+            while (at < n && copy[at] == ' ') { ++at; }
+            size_t k = 0;
+            while (at < n && copy[at] != ' ' && k < 63) { words[count][k++] = copy[at++]; }
+            words[count][k] = 0;
+            if (k) { ++count; }
+            while (at < n && copy[at] != ' ') { ++at; }
+        }
+        bool valid = true, took;
+        for (unsigned i = 0; i < count && valid; i += 1 + took) {
+            valid = !sk_argument(&order, words[i], i + 1 < count ? words[i + 1] : NULL, &took);
+        }
+        struct uq_options u;
+        uq_init(&u);
+        for (unsigned i = 0; i < count; i += 1 + took) {
+            if (uq_argument(&u, words[i], i + 1 < count ? words[i + 1] : NULL, &took)) { break; }
+        }
+        sk_finish(&order);
+        static struct fuzz_sort s;
+        s.order = &order;
+        uint32_t index[64], temp[64];
+        size_t lines = 0;
+        for (size_t at = n + (n < size); at < size && lines < 64; ++lines) {
+            size_t end = at;
+            while (end < size && copy[end] != '\n') { ++end; }
+            s.text[lines] = copy + at;
+            s.bytes[lines] = end - at;
+            index[lines] = (uint32_t)lines;
+            at = end + 1;
+        }
+        if (valid) {
+            sk_merge_sort(index, temp, lines, fuzz_sort_compare, &s);
+            for (size_t i = 0; i < lines; ++i) {
+                int self = fuzz_sort_compare(&s, index[i], index[i]);
+                assert(!self);
+                if (i) {
+                    int forward = fuzz_sort_compare(&s, index[i - 1], index[i]);
+                    int backward = fuzz_sort_compare(&s, index[i], index[i - 1]);
+                    assert(forward <= 0 && (forward < 0) == (backward > 0));
+                }
+            }
+        }
+        for (size_t i = 0; i < lines; ++i) { assert(uq_same(&u, s.text[i], s.bytes[i], s.text[i], s.bytes[i])); }
     }
 #endif
     return 0;

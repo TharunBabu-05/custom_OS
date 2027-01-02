@@ -1061,6 +1061,30 @@ def check_numfmt(guest):
     print("PASS: numfmt SI, IEC and IEC-i both ways, rounding, padding, suffix, fields and errors as GNU.",
           flush=True)
 
+
+def check_sort_keys(guest):
+    """Task 695: sort -n -k -t -f -s and uniq -i -f -s, with the order GNU
+    coreutils 9.0 gives in the C locale (recorded on the host)."""
+    write(guest, "/tmp/k1", ["'banana 3'", "'apple 10'", "'Cherry 2'", "'apple 2'"])
+    run(guest, "sort -k2,2n /tmp/k1", [r"^Cherry 2$", r"^apple 2$", r"^banana 3$", r"^apple 10$"])
+    run(guest, "sort -k1,1 -k2,2nr /tmp/k1", [r"^Cherry 2$", r"^apple 10$", r"^apple 2$", r"^banana 3$"])
+    run(guest, "sort -f /tmp/k1", [r"^apple 10$", r"^apple 2$", r"^banana 3$", r"^Cherry 2$"])
+    write(guest, "/tmp/k2", ["'root:x:0'", "'user:x:1000'", "'bin:x:1'"])
+    run(guest, "sort -t: -k3n /tmp/k2", [r"^root:x:0$", r"^bin:x:1$", r"^user:x:1000$"])
+    run(guest, "seq 1 12 | sort -nr", [r"^12$", r"^11$", r"^10$", r"^9$"])
+    # The old options keep working: byte order, -r and -u.
+    run(guest, "sort -r -u /tmp/k1", [r"^banana 3$", r"^apple 2$", r"^apple 10$", r"^Cherry 2$"])
+    write(guest, "/tmp/k3", ["'a 1'", "'b 1'", "'A 2'", "'a 2'"])
+    run(guest, "uniq -f1 /tmp/k3", [r"^a 1$", r"^A 2$"])
+    write(guest, "/tmp/k4", ["Apple", "apple", "APPLE", "banana"])
+    run(guest, "uniq -i -c /tmp/k4", [r"^3 Apple$", r"^1 banana$"])
+    write(guest, "/tmp/k5", ["x-one", "y-one", "z-two"])
+    run(guest, "uniq -s1 -c /tmp/k5", [r"^2 x-one$", r"^1 z-two$"])
+    run(guest, "sort -k0 /tmp/k1", [r"^sort: field number is zero$", r"^Usage: sort"], status=2)
+    for i in range(1, 6):
+        guest.send(f"rm /tmp/k{i}")
+    print("PASS: sort numeric, keyed, separated, folded and stable orders, and uniq -i -f -s, as GNU.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -1087,7 +1111,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "upwgen": check_upwgen,
             "jfmt": check_jfmt,
             "units": check_units,
-            "numfmt": check_numfmt}
+            "numfmt": check_numfmt,
+            "sort_keys": check_sort_keys}
 
 
 def main():
