@@ -273,8 +273,10 @@ what is still open.
   a child collectable when status copyout fails, handles nonblocking and
   namespace-local waits, and distinguishes signal termination from an
   ordinary exit. The four-CPU QEMU suite covers cancellation while blocked
-  in `waitpid`. Moving process and scheduler policy to the shared core
-  remains open.
+  in `waitpid`. Shared VM code now builds and interprets user page-table
+  entries through the architecture interface. Host tests verify the x86-64
+  descriptor bits, including user access and the large-page flag. The
+  four-level table allocator and shared process runtime remain open.
 
 - **568 (2027-01-02), done.** The shared file-descriptor layer now
   opens and reads existing sparse v7 files with 64-bit offsets. Raw and
@@ -429,8 +431,11 @@ what is still open.
   writable stack copies, read-only code rejection, invalid ranges,
   and restoration of supervisor interrupt and SUM state.
   The shared process and scheduler code now interprets saved IRQ state
-  through the architecture interface on all targets. The existing
-  RV64 runtime and its VFS remain in use until the shared kernel can
+  through the architecture interface on all targets. The shared VM also
+  uses architecture-specific page-table encodings. Host tests verify Sv39
+  physical page numbers, writable and executable bits, and access tracking.
+  AArch64 QEMU verified huge-page allocation and splitting after the change.
+  The existing RV64 runtime and its VFS remain in use until the shared kernel can
   replace them. The RV64 build and its one- and two-hart QEMU boot,
   runtime, library, Wasm and filesystem suites passed. The shared
   shell, exec, pointer containment, fork, pipeline and persistence

@@ -9,6 +9,26 @@
 #ifndef OUROS_ARCH_X86_64_H
 #define OUROS_ARCH_X86_64_H
 
+#define ARCH_PTE_ADDRESS_MASK UINT64_C(0x000ffffffffff000)
+#define ARCH_PTE_ADDRESS_SHIFT 0
+#define ARCH_PTE_TABLE_BITS UINT64_C(7) /* Present, writable, user */
+#define ARCH_PTE_VALID_BIT UINT64_C(1)
+#define ARCH_PTE_ACCESSED_BIT (UINT64_C(1) << 5)
+#define ARCH_PTE_WRITE_BIT (UINT64_C(1) << 1)
+#define ARCH_PTE_READONLY_BITS UINT64_C(0)
+#define ARCH_PTE_EXEC_BIT (UINT64_C(1) << 63)
+#define ARCH_PTE_EXEC_BITS UINT64_C(0)
+
+static inline uint64_t arch_user_pte_map(uint64_t physical, bool writable, bool executable, bool huge)
+{
+    const uint64_t user = UINT64_C(1) << 2, page_size = UINT64_C(1) << 7;
+    return physical | ARCH_PTE_VALID_BIT | user | ARCH_PTE_ACCESSED_BIT | (writable ? ARCH_PTE_WRITE_BIT : 0) |
+        (executable ? 0 : ARCH_PTE_EXEC_BIT) | (huge ? page_size : 0);
+}
+
+static inline bool arch_user_pte_is_block(uint64_t entry)
+{ return (entry & (ARCH_PTE_VALID_BIT | UINT64_C(0x80))) == (ARCH_PTE_VALID_BIT | UINT64_C(0x80)); }
+
 enum { X86_RFLAGS_IF = 1u << 9, X86_RFLAGS_TF = 1u << 8, X86_USER_CS = 0x23, X86_KERNEL_CS = 0x08 };
 enum { X86_PAGE_FAULT = 14, X86_DEBUG = 1, X86_BREAKPOINT = 3, X86_DEVICE_NOT_AVAILABLE = 7, X86_SYSCALL = 0x80 };
 enum { X86_PF_PRESENT = 1, X86_PF_WRITE = 2, X86_PF_USER = 4, X86_PF_FETCH = 16 };

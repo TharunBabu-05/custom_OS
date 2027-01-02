@@ -111,6 +111,32 @@ struct arch_fault {
 #include "arch_aarch64.h"
 #endif
 
+/* User mapping descriptors. Physical addresses are page-aligned. A block
+ * is a 2 MiB leaf in the middle table. The caller publishes table changes
+ * and synchronizes TLBs after changing access or permission bits. */
+static inline uint64_t arch_user_pte_table(uint64_t physical)
+{ return (physical >> ARCH_PTE_ADDRESS_SHIFT) | ARCH_PTE_TABLE_BITS; }
+
+static inline uint64_t arch_user_pte_physical(uint64_t entry)
+{ return (entry & ARCH_PTE_ADDRESS_MASK) << ARCH_PTE_ADDRESS_SHIFT; }
+
+static inline uint64_t arch_user_pte_relocate(uint64_t entry, uint64_t physical)
+{ return (entry & ~ARCH_PTE_ADDRESS_MASK) | (physical >> ARCH_PTE_ADDRESS_SHIFT); }
+
+static inline bool arch_user_pte_valid(uint64_t entry) { return (entry & ARCH_PTE_VALID_BIT) != 0; }
+static inline bool arch_user_pte_writable(uint64_t entry)
+{ return (entry & ARCH_PTE_WRITE_BIT) != ARCH_PTE_READONLY_BITS; }
+
+static inline bool arch_user_pte_executable(uint64_t entry)
+{ return (entry & ARCH_PTE_EXEC_BIT) == ARCH_PTE_EXEC_BITS; }
+
+static inline uint64_t arch_user_pte_readonly(uint64_t entry)
+{ return (entry & ~ARCH_PTE_WRITE_BIT) | ARCH_PTE_READONLY_BITS; }
+
+static inline bool arch_user_pte_accessed(uint64_t entry) { return (entry & ARCH_PTE_ACCESSED_BIT) != 0; }
+static inline uint64_t arch_user_pte_set_accessed(uint64_t entry, bool accessed)
+{ return accessed ? entry | ARCH_PTE_ACCESSED_BIT : entry & ~ARCH_PTE_ACCESSED_BIT; }
+
 /* Out-of-line operations. scripts/check-arch-interface.py reads the names
  * between the marks; each one is declared in the header named beside it.
  * arch-interface: begin

@@ -6,6 +6,26 @@
 #ifndef OUROS_ARCH_STUB_H
 #define OUROS_ARCH_STUB_H
 
+/* Deliberately use a different layout from any hardware variant. */
+#define ARCH_PTE_ADDRESS_MASK UINT64_C(0x0000fffffffff000)
+#define ARCH_PTE_ADDRESS_SHIFT 0
+#define ARCH_PTE_VALID_BIT (UINT64_C(1) << 4)
+#define ARCH_PTE_TABLE_BITS (ARCH_PTE_VALID_BIT | (UINT64_C(1) << 5))
+#define ARCH_PTE_ACCESSED_BIT (UINT64_C(1) << 6)
+#define ARCH_PTE_WRITE_BIT (UINT64_C(1) << 7)
+#define ARCH_PTE_READONLY_BITS UINT64_C(0)
+#define ARCH_PTE_EXEC_BIT (UINT64_C(1) << 8)
+#define ARCH_PTE_EXEC_BITS ARCH_PTE_EXEC_BIT
+
+static inline uint64_t arch_user_pte_map(uint64_t physical, bool writable, bool executable, bool huge)
+{
+    return physical | ARCH_PTE_VALID_BIT | ARCH_PTE_ACCESSED_BIT | (writable ? ARCH_PTE_WRITE_BIT : 0) |
+        (executable ? ARCH_PTE_EXEC_BIT : 0) | (huge ? UINT64_C(1) << 9 : 0);
+}
+
+static inline bool arch_user_pte_is_block(uint64_t entry)
+{ return (entry & ARCH_PTE_VALID_BIT) && (entry & (UINT64_C(1) << 9)); }
+
 struct exception_frame {
     uint64_t gpr[32];
     uint64_t pc, status, cause, fault_address;

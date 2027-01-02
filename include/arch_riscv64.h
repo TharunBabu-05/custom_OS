@@ -15,6 +15,28 @@
 
 #ifndef __ASSEMBLER__
 
+/* Sv39 stores a 44-bit physical page number in bits 10-53. */
+#define ARCH_PTE_ADDRESS_MASK UINT64_C(0x003ffffffffffc00)
+#define ARCH_PTE_ADDRESS_SHIFT 2
+#define ARCH_PTE_TABLE_BITS UINT64_C(1)
+#define ARCH_PTE_VALID_BIT UINT64_C(1)
+#define ARCH_PTE_ACCESSED_BIT (UINT64_C(1) << 6)
+#define ARCH_PTE_WRITE_BIT (UINT64_C(1) << 2)
+#define ARCH_PTE_READONLY_BITS UINT64_C(0)
+#define ARCH_PTE_EXEC_BIT (UINT64_C(1) << 3)
+#define ARCH_PTE_EXEC_BITS ARCH_PTE_EXEC_BIT
+
+static inline uint64_t arch_user_pte_map(uint64_t physical, bool writable, bool executable, bool huge)
+{
+    (void)huge; /* A leaf at the middle level is a superpage. */
+    const uint64_t readable = UINT64_C(1) << 1, user = UINT64_C(1) << 4, dirty = UINT64_C(1) << 7;
+    return (physical >> ARCH_PTE_ADDRESS_SHIFT) | ARCH_PTE_VALID_BIT | readable | user | ARCH_PTE_ACCESSED_BIT |
+        (writable ? ARCH_PTE_WRITE_BIT | dirty : 0) | (executable ? ARCH_PTE_EXEC_BIT : 0);
+}
+
+static inline bool arch_user_pte_is_block(uint64_t entry)
+{ return (entry & ARCH_PTE_VALID_BIT) && (entry & UINT64_C(0x0e)); }
+
 enum { RV_RA = 1, RV_SP = 2, RV_TP = 4, RV_A0 = 10, RV_A7 = 17 };
 enum { RV_ARCH_SSTATUS_SPP = 1u << 8, RV_SCAUSE_INTERRUPT_SHIFT = 63 };
 enum {

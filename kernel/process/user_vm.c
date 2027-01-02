@@ -1,4 +1,5 @@
 #include "user_vm.h"
+#include "arch.h"
 #include "fault_inject.h"
 #include "user_abi.h"
 #include "heap.h"
@@ -11,7 +12,6 @@
 #include <string.h>
 
 enum { ROOT_SLOT = USER_MMAP_BASE >> 30, LEAF_PAGES = 512, VM_EXEC = UOS_PROT_EXEC, JIT_MAX_PAGES = 16 };
-#define ACCESS_FLAG (1ULL << 10)
 struct mapped_file {
     uint64_t owner, pin;
     const void *identity;
@@ -115,7 +115,7 @@ static void clean_file_page(struct vm_page *page)
     for (struct user_vm_leaf *leaf = cache_leaves; leaf; leaf = leaf->cache_next) {
         for (unsigned i = 0; i < LEAF_PAGES; ++i) {
             if (leaf->pages[i] == page && leaf->entries[i]) {
-                leaf->entries[i] |= 1ULL << 7; /* AP[2]: read-only, preserve AP[1]. */
+                leaf->entries[i] = arch_user_pte_readonly(leaf->entries[i]);
             }
         }
     }
@@ -334,7 +334,7 @@ bool user_vm_install(const struct user_vm_space *vm, uint64_t root[512])
 {
     if (!vm->middle) { return true; }
     if (root[ROOT_SLOT]) { return false; }
-    root[ROOT_SLOT] = (uintptr_t)vm->middle | 3;
+    root[ROOT_SLOT] = arch_user_pte_table((uintptr_t)vm->middle);
     return true;
 }
 
@@ -373,19 +373,19 @@ bool user_vm_lookup(const struct user_vm_space *vm, uint64_t address, struct use
 {
     if (!user_mmap_address(address)) { return false; }
     uint64_t middle = vm->middle ? vm->middle[leaf_slot(address)] : 0;
-    if ((middle & 3) == 1) {
+    if (arch_user_pte_is_block(middle)) {
         *out = (struct user_translation){
-            (middle & MMU_OUTPUT_MASK) | (address & (UOS_HUGE_PAGE_SIZE - 1)), middle,
-            middle & (1ULL << 7) ? USER_PAGE_RO : USER_PAGE_RW};
+            arch_user_pte_physical(middle) | (address & (UOS_HUGE_PAGE_SIZE - 1)), middle,
+            arch_user_pte_writable(middle) ? USER_PAGE_RW : USER_PAGE_RO};
         return true;
     }
     const struct user_vm_leaf *leaf = leaf_at(vm, leaf_slot(address));
     uint64_t entry = leaf ? leaf->entries[page_slot(address)] : 0;
-    if (!(entry & 1)) { return false; }
-    enum user_page_kind kind = !(entry & (1ULL << 54)) ? USER_PAGE_RX
-        : entry & (1ULL << 7)                          ? USER_PAGE_RO
-                                                       : USER_PAGE_RW;
-    *out = (struct user_translation){(entry & MMU_OUTPUT_MASK) | (address & (PAGE_SIZE - 1)), entry, kind};
+    if (!arch_user_pte_valid(entry)) { return false; }
+    enum user_page_kind kind = arch_user_pte_executable(entry) ? USER_PAGE_RX
+        : arch_user_pte_writable(entry)                        ? USER_PAGE_RW
+                                                               : USER_PAGE_RO;
+    *out = (struct user_translation){arch_user_pte_physical(entry) | (address & (PAGE_SIZE - 1)), entry, kind};
     return true;
 }
 
@@ -460,7 +460,7 @@ int64_t user_vm_map(
          (!anon || shared || huge || protection != (UOS_READ | UOS_WRITE) || length > JIT_MAX_PAGES * PAGE_SIZE)) ||
         (huge && (!anon || bytes % alignment || address % alignment)) ||
         (anon ? handle || offset || shared : !handle || offset % PAGE_SIZE) ||
-        (root[ROOT_SLOT] != (vm->middle ? ((uintptr_t)vm->middle | 3) : 0))) {
+        (root[ROOT_SLOT] != (vm->middle ? arch_user_pte_table((uintptr_t)vm->middle) : 0))) {
         return UOS_ERROR;
     }
     struct user_vma **link;
@@ -676,16 +676,11 @@ static struct vm_page *read_page(const struct user_vma *area, uint64_t address, 
 static uint64_t descriptor(const struct vm_page *page, unsigned protection)
 {
     if (!protection || page->swap) { return 0; }
-    uint64_t entry =
-        mmu_page_descriptor(page->physical, protection & UOS_WRITE ? MMU_RW : MMU_RO) | (1ULL << 6) | (1ULL << 11);
-    return protection & VM_EXEC ? entry & ~(1ULL << 54) : entry;
+    return arch_user_pte_map(page->physical, protection & UOS_WRITE, protection & VM_EXEC, false);
 }
 
 static uint64_t block_descriptor(uint64_t physical, unsigned protection)
-{
-    const struct vm_page page = {.physical = physical};
-    return descriptor(&page, protection) & ~2ULL;
-}
+{ return protection ? arch_user_pte_map(physical, protection & UOS_WRITE, protection & VM_EXEC, true) : 0; }
 
 static struct user_vm_block *block_at(const struct user_vm_space *vm, unsigned index)
 {
@@ -769,7 +764,7 @@ static enum user_vm_fault_result fault_block(
         }
         if (!vm->middle) {
             vm->middle = middle;
-            root[ROOT_SLOT] = (uintptr_t)middle | 3;
+            root[ROOT_SLOT] = arch_user_pte_table((uintptr_t)middle);
             ++vm->table_pages;
         }
         block->transparent = transparent;
@@ -917,12 +912,12 @@ enum user_vm_fault_result user_vm_fault_accounted(
     if (fresh) {
         leaf->next = vm->leaves;
         vm->leaves = leaf;
-        middle[index] = (uintptr_t)leaf->entries | 3;
+        middle[index] = arch_user_pte_table((uintptr_t)leaf->entries);
         ++vm->table_pages;
     }
     if (!vm->middle) {
         vm->middle = middle;
-        root[ROOT_SLOT] = (uintptr_t)middle | 3;
+        root[ROOT_SLOT] = arch_user_pte_table((uintptr_t)middle);
         ++vm->table_pages;
     }
     if (asid) { mmu_invalidate_asid(asid); }
@@ -950,8 +945,8 @@ void user_vm_touch(struct user_vm_space *vm, uint16_t asid, uint64_t address)
     struct user_vm_leaf *leaf = leaf_at(vm, leaf_slot(address));
     if (!leaf) { return; }
     uint64_t *entry = &leaf->entries[page_slot(address)];
-    if ((*entry & 1) && !(*entry & ACCESS_FLAG)) {
-        *entry |= ACCESS_FLAG;
+    if (arch_user_pte_valid(*entry) && !arch_user_pte_accessed(*entry)) {
+        *entry = arch_user_pte_set_accessed(*entry, true);
         mmu_invalidate_asid(asid);
     }
 }
@@ -1038,9 +1033,9 @@ bool user_vm_reclaim(struct user_vm_space *vm, uint16_t asid, uint64_t skip, boo
                 continue;
             }
             uint64_t *entry = &leaf->entries[i];
-            if (*entry & ACCESS_FLAG) {
+            if (arch_user_pte_accessed(*entry)) {
                 if (age) {
-                    *entry &= ~ACCESS_FLAG;
+                    *entry = arch_user_pte_set_accessed(*entry, false);
                     aged = true;
                 }
                 continue;
@@ -1190,7 +1185,7 @@ bool user_vm_move_page(struct user_vm_space *vm, uint16_t asid, uint64_t source,
         for (unsigned i = 0; i < LEAF_PAGES; ++i) {
             struct vm_page *page = leaf->pages[i];
             if (!page || page->swap || page->physical != source || page->refs != 1 || page->identity || page->image ||
-                (leaf->entries[i] && !(leaf->entries[i] & (1ULL << 54)))) {
+                (leaf->entries[i] && arch_user_pte_executable(leaf->entries[i]))) {
                 continue;
             }
             uint64_t address = leaf_base(leaf) + i * PAGE_SIZE;
@@ -1203,7 +1198,7 @@ bool user_vm_move_page(struct user_vm_space *vm, uint16_t asid, uint64_t source,
                 memcpy((void *)(uintptr_t)destination, (const void *)(uintptr_t)source, PAGE_SIZE);
                 page->physical = destination;
                 if (entry) {
-                    leaf->entries[i] = (entry & ~MMU_OUTPUT_MASK) | destination;
+                    leaf->entries[i] = arch_user_pte_relocate(entry, destination);
                     mmu_invalidate_asid(asid);
                 }
             }
@@ -1375,7 +1370,7 @@ replace_block_with_leaf(struct user_vm_space *vm, uint16_t asid, struct user_vm_
     *link = block->next;
     vm->middle[block->index] = 0; /* break before make */
     if (asid) { mmu_invalidate_asid(asid); }
-    vm->middle[block->index] = (uintptr_t)leaf->entries | 3;
+    vm->middle[block->index] = arch_user_pte_table((uintptr_t)leaf->entries);
     leaf->next = vm->leaves;
     vm->leaves = leaf;
     ++vm->table_pages;
@@ -1839,7 +1834,7 @@ bool user_vm_clone(struct user_vm_space *target, uint64_t *root, const struct us
         if (!copy) { goto fail; }
         copy->next = target->leaves;
         target->leaves = copy;
-        target->middle[copy->index] = (uintptr_t)copy->entries | 3;
+        target->middle[copy->index] = arch_user_pte_table((uintptr_t)copy->entries);
         ++target->table_pages;
         for (unsigned i = 0; i < LEAF_PAGES; ++i) {
             struct vm_page *page = leaf->pages[i];
@@ -2050,7 +2045,7 @@ int64_t user_vm_map_shm(
     bool shared = flags == UOS_MAP_SHARED;
     if (!rights(protection) || !rounded(bytes, &length) || (!shared && flags != UOS_MAP_PRIVATE) ||
         offset % PAGE_SIZE || offset > USER_SHM_MAX_BYTES || length > USER_SHM_MAX_BYTES - offset ||
-        (root[ROOT_SLOT] != (vm->middle ? ((uintptr_t)vm->middle | 3) : 0))) {
+        (root[ROOT_SLOT] != (vm->middle ? arch_user_pte_table((uintptr_t)vm->middle) : 0))) {
         return UOS_ERROR;
     }
     unsigned ceiling = shared && !writable ? UOS_READ : UOS_READ | UOS_WRITE;

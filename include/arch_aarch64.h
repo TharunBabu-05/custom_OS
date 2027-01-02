@@ -3,6 +3,28 @@
  * used inline before ADR 0007 stage 2, moved here unchanged. */
 #ifndef OUROS_ARCH_AARCH64_H
 #define OUROS_ARCH_AARCH64_H
+#include "mmu.h"
+
+#define ARCH_PTE_ADDRESS_MASK MMU_OUTPUT_MASK
+#define ARCH_PTE_ADDRESS_SHIFT 0
+#define ARCH_PTE_TABLE_BITS UINT64_C(3)
+#define ARCH_PTE_VALID_BIT UINT64_C(1)
+#define ARCH_PTE_ACCESSED_BIT (UINT64_C(1) << 10)
+#define ARCH_PTE_WRITE_BIT (UINT64_C(1) << 7)
+#define ARCH_PTE_READONLY_BITS ARCH_PTE_WRITE_BIT
+#define ARCH_PTE_EXEC_BIT (UINT64_C(1) << 54)
+#define ARCH_PTE_EXEC_BITS UINT64_C(0)
+
+static inline uint64_t arch_user_pte_map(uint64_t physical, bool writable, bool executable, bool huge)
+{
+    uint64_t entry = mmu_page_descriptor(physical, writable ? MMU_RW : MMU_RO);
+    if (!entry) { return 0; }
+    entry |= (UINT64_C(1) << 6) | (UINT64_C(1) << 11); /* EL0, non-global */
+    if (executable) { entry &= ~ARCH_PTE_EXEC_BIT; }
+    return huge ? entry & ~UINT64_C(2) : entry;
+}
+
+static inline bool arch_user_pte_is_block(uint64_t entry) { return (entry & 3) == 1; }
 
 /* The frame vectors.S saves: x0..x30, ELR_EL1, SPSR_EL1, ESR_EL1, FAR_EL1
  * and the vector slot (8 = synchronous and 9 = IRQ from a lower EL). */
