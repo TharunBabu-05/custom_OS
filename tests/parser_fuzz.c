@@ -68,6 +68,8 @@
 #include "crc_model.h"
 #elif FUZZ_KIND == 33
 #include "x509_info.h"
+#elif FUZZ_KIND == 34
+#include "../user/runtime/sudoku.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
@@ -1278,6 +1280,28 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     assert(bytes <= sizeof(der) && bytes <= size);
     written = 0;
     if (bytes && !x509_info_print(der, bytes, fuzz_x509_info_count, &written)) { assert(!written); }
+#elif FUZZ_KIND == 34
+    /* Sudoku puzzle text (task 702): every puzzle read is solved, and what
+     * the solver returns keeps the givens and repeats no digit. A character
+     * that is not puzzle text is skipped, so reading goes on past it. */
+    static struct sdk_solver solver;
+    struct sdk_reader reader;
+    uint8_t puzzle[SDK_CELLS], solution[SDK_CELLS];
+    sdk_reader_init(&reader);
+    size_t at = 0;
+    unsigned puzzles = 0;
+    while (at < size && puzzles < 8) {
+        size_t used;
+        int r = sdk_read(&reader, (const char *)data + at, size - at, &used, puzzle);
+        assert(used <= size - at && (r >= 0 || used < size - at));
+        at += used + (r < 0);
+        if (r <= 0) { continue; }
+        ++puzzles;
+        for (unsigned i = 0; i < SDK_CELLS; ++i) { assert(puzzle[i] <= 9); }
+        unsigned count = sdk_solve(&solver, puzzle, 2, solution);
+        assert(count <= 2);
+        assert(!count || (sdk_check(puzzle, solution) && !sdk_conflicts(puzzle, NULL)));
+    }
 #endif
     return 0;
 }

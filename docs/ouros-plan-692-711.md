@@ -48,8 +48,21 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 6 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 7 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **702 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/sudoku.c` propagates naked and hidden singles and
+  branches on the most constrained cell or unit digit over 82 explicit
+  levels, without recursion; it stops at a second solution. `usudoku`
+  reads puzzles on one line or drawn as grids, prints `# unique`,
+  `# not unique` or `# no solution` as comments so its output reads back,
+  pretty-prints with `-p` and checks grids with `-c`. Host cases (466): 20
+  known puzzles (Inkala, AI Escargot, Easter Monster, Golden Nugget and
+  others) against an independent Python exact-cover solver, several- and
+  no-solution puzzles, conflicts, the reader and 400 random cuts. Fuzz
+  target `sudoku`. QEMU solves, prints, reads back and checks grids.
+  Open: other sizes than 9x9.
 
 - **700 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `lib/crc_model.c` is a parametric CRC of width 1 to 64 (Williams's

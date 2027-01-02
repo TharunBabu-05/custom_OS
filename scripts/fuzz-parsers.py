@@ -51,6 +51,7 @@ TARGETS = {
     "hexrec": ["user/runtime/hexrec.c"],
     "crc_model": ["lib/crc_model.c"],
     "x509_info": ["lib/x509_info.c", "lib/sha256.c"],
+    "sudoku": ["user/runtime/sudoku.c"],
 }
 
 
@@ -275,6 +276,11 @@ def seeds(name):
             der = base64.b64decode(pem.replace("\\n", ""))
             yield f"der{index}", der
             yield f"pem{index}", b"-----BEGIN CERTIFICATE-----\n" + base64.encodebytes(der) + b"-----END CERTIFICATE-----\n"
+    elif name == "sudoku":
+        yield "line", b"53..7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79\n"
+        yield "grid", b"# Inkala\n8 . . | . . . | . . .\n. . 3 | 6 . . | . . .\n. 7 . | . 9 . | 2 . .\n------+-------+------\n. 5 . | . . 7 | . . .\n. . . | . 4 5 | 7 . .\n. . . | 1 . . | . 3 .\n------+-------+------\n. . 1 | . . . | . 6 8\n. . 8 | 5 . . | . 1 .\n. 9 . | . . . | 4 . .\n"
+        yield "sparse", b"000000010400000000020000000000050407008000300001090000300400200050100000000806000\n" + b"0" * 81 + b"\n"
+        yield "unsolvable", b".....5.8....6.1.43..........1.5........1.6...3.......553.....61........4.........\n"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

@@ -757,6 +757,45 @@ def check_ucert(guest):
         guest.send(f"rm /tmp/c{i}")
     print("PASS: ucert fields match OpenSSL for an Ed25519 certificate as PEM, DER and stdin; errors.", flush=True)
 
+
+def check_usudoku(guest):
+    """Task 702: usudoku solves known puzzles and tells unique from not unique.
+
+    Solutions come from an independent exact-cover solver (Python). The
+    output of a solve reads back as puzzles, so -c checks it."""
+    write(guest, "/tmp/s1", [
+        "'53..7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79'",
+        "'8..........36......7..9.2...5...7.......457.....1...3...1....68..85...1..9....4..'",
+    ])
+    wikipedia = "534678912672195348198342567859761423426853791713924856961537284287419635345286179"
+    inkala = "812753649943682175675491283154237896369845721287169534521974368438526917796318452"
+    run(guest, "usudoku /tmp/s1", [rf"^{wikipedia}$", r"^# unique$", rf"^{inkala}$", r"^# unique$"])
+    run(guest, "usudoku -p /tmp/s1", [r"^5 3 4 \| 6 7 8 \| 9 1 2$", r"^6 7 2 \| 1 9 5 \| 3 4 8$",
+                                      r"^1 9 8 \| 3 4 2 \| 5 6 7$", r"^------\+-------\+------$",
+                                      r"^3 4 5 \| 2 8 6 \| 1 7 9$", r"^# unique$", r"^8 1 2 \| 7 5 3 \| 6 4 9$"])
+    run(guest, "cat /tmp/s1 | usudoku", [rf"^{wikipedia}$", r"^# unique$", rf"^{inkala}$", r"^# unique$"])
+    # A printed grid reads back: check the pretty solutions.
+    run(guest, "usudoku -p /tmp/s1 > /tmp/s2")
+    run(guest, "usudoku -c /tmp/s2", [r"^valid$", r"^valid$"])
+    run(guest, "usudoku -c /tmp/s1", [r"^incomplete: 51 empty cells$", r"^incomplete: 60 empty cells$"], status=1)
+    # An empty grid has many solutions; Norvig's "impossible" puzzle has none.
+    write(guest, "/tmp/s3", ["'" + "0" * 81 + "'",
+                             "'.....5.8....6.1.43..........1.5........1.6...3.......553.....61........4.........'",
+                             "'55" + "." * 79 + "'"])
+    run(guest, "usudoku /tmp/s3", [r"^\d{81}$", r"^# not unique$", r"^# no solution$",
+                                   r"^# no solution: row 1 has two 5s$"], status=1)
+    run(guest, "usudoku -c /tmp/s3", [r"^incomplete: 81 empty cells$", r"^incomplete: 64 empty cells$",
+                                      r"^invalid: row 1 has two 5s$"], status=1)
+    run(guest, "echo 12x > /tmp/s4")
+    run(guest, "usudoku /tmp/s4", [r"^usudoku: line 1: unexpected character 0x78$"], status=2)
+    run(guest, "echo 123 > /tmp/s5")
+    run(guest, "usudoku /tmp/s5", [r"^usudoku: incomplete puzzle at the end$"], status=2)
+    run(guest, "usudoku -x", [r"^Usage: usudoku \[-c\] \[-p\] \[FILE\]$"], status=2)
+    for path in ("/tmp/s1", "/tmp/s2", "/tmp/s3", "/tmp/s4", "/tmp/s5"):
+        guest.send(f"rm {path}")
+    print("PASS: usudoku solves known puzzles, tells unique, several and no solutions apart, and checks grids.",
+          flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -773,7 +812,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "uihex": check_uihex,
             "primes": check_primes,
             "crcsum": check_crcsum,
-            "ucert": check_ucert}
+            "ucert": check_ucert,
+            "usudoku": check_usudoku}
 
 
 def main():
