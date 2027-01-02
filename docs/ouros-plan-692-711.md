@@ -48,8 +48,20 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 15 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 16 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **694 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `lib/numfmt.c` follows coreutils 9.0's numfmt: suffix parsing
+  (`--from=si|iec|iec-i|auto`), scaling with a tenth below 10, the five
+  `--round` modes, `--padding` and auto-padding, `--suffix`, unit sizes,
+  and GNU's limits and messages, in exact fractions where GNU uses long
+  double. `numfmt` converts its arguments or the first field of each
+  input line. Host cases (617): 616 outputs and error messages recorded
+  from GNU numfmt 9.0, 400 of them random. Fuzz target `numfmt`. QEMU
+  checks SI, IEC and IEC-i both ways, rounding, padding, suffixes,
+  fields and the errors. Open: `--field`, `--format`, `--grouping`,
+  `--header` and `--invalid`.
 
 - **693 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `lib/units.c` converts between 84 units of length, mass, time, volume,

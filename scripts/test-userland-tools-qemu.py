@@ -1042,6 +1042,25 @@ def check_units(guest):
     guest.send("rm /tmp/u1")
     print("PASS: units length, temperature, data, prefixes, plurals, batch input and errors.", flush=True)
 
+
+def check_numfmt(guest):
+    """Task 694: numfmt against GNU coreutils 9.0 numfmt, whose output for
+    these commands was recorded on the host."""
+    run(guest, "numfmt --to=si 1000 999999 1536", [r"^1\.0K$", r"^1\.0M$", r"^1\.6K$"])
+    run(guest, "numfmt --to=iec-i 1048576", [r"^1\.0Mi$"])
+    run(guest, "numfmt --from=iec 1.5K", [r"^1536$"])
+    run(guest, "numfmt --from=auto 2Mi", [r"^2097152$"])
+    run(guest, "numfmt --to=si --round=down 1999", [r"^1\.9K$"])
+    run(guest, "numfmt --to=si --padding=8 --suffix=B 1234", [r"^   1\.3KB$"])
+    # A field that starts with blanks keeps its width; the rest of the line stays.
+    write(guest, "/tmp/n1", ["'  4096 a.txt'", "'123456789 b.bin'"])
+    run(guest, "numfmt --to=iec < /tmp/n1", [r"^  4\.0K a\.txt$", r"^118M b\.bin$"])
+    run(guest, "numfmt 12x", [r"^numfmt: invalid suffix in input: '12x'$"], status=2)
+    run(guest, "numfmt --round=sideways 5", [r"^numfmt: invalid argument 'sideways' for '--round'$"], status=1)
+    guest.send("rm /tmp/n1")
+    print("PASS: numfmt SI, IEC and IEC-i both ways, rounding, padding, suffix, fields and errors as GNU.",
+          flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -1067,7 +1086,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "usync": check_usync,
             "upwgen": check_upwgen,
             "jfmt": check_jfmt,
-            "units": check_units}
+            "units": check_units,
+            "numfmt": check_numfmt}
 
 
 def main():

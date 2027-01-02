@@ -57,6 +57,7 @@ TARGETS = {
     "rgrep": ["-iquote", "user/runtime/posix", "user/runtime/rgrep_engine.c", "user/runtime/regex.c"],
     "jfmt": ["lib/json_format.c", "lib/bigint.c"],
     "units": ["lib/units.c", "lib/bigint.c"],
+    "numfmt": ["lib/numfmt.c", "lib/bigint.c"],
 }
 
 
@@ -310,6 +311,11 @@ def seeds(name):
         yield "temperature", b"-40\0degF\0\xc2\xb0C\0\x28"
         yield "fraction", b"-22/7\0kibibytes\0Mbit\0\x05"
         yield "tiny", b"1e-400\0\xc2\xb5s\0millennia\0\x28"
+    elif name == "numfmt":
+        yield "to-si", b"\x01" + b"999999 rest of line"
+        yield "from-auto", b"\x04" + b"  1.5Mi"
+        yield "long", b"\x3b" + b"-123456789012345678901234567.123"
+        yield "suffix", b"\xc6" + b"12KB x"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

@@ -80,9 +80,21 @@
 #include "json_format.h"
 #elif FUZZ_KIND == 39
 #include "units.h"
+#elif FUZZ_KIND == 40
+#include "numfmt.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 40
+static bool fuzz_numfmt_count(void *context, const char *data, size_t bytes)
+{
+    size_t *written = context;
+    (void)data;
+    *written += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 39
 static bool fuzz_units_count(void *context, const char *data, size_t bytes)
@@ -1530,6 +1542,22 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             size_t written = 0;
             assert(kind < UN_KINDS && un_list(kind, fuzz_units_count, &written) && written);
         }
+    }
+#elif FUZZ_KIND == 40
+    /* numfmt (task 694): the first byte picks the options, the rest is a line. */
+    if (size && size <= 4096) {
+        struct nf_options o;
+        nf_defaults(&o);
+        o.from = (enum nf_scale)(data[0] % 5);
+        o.to = (enum nf_scale)(data[0] / 5 % 4);
+        o.round = (enum nf_round)(data[0] / 20 % 5);
+        o.padding = data[0] & 0x80 ? (data[0] & 1 ? -9 : 9) : 0;
+        o.suffix = data[0] & 0x40 ? "B" : NULL;
+        o.to_unit = data[0] & 0x20 ? 7 : 1;
+        char error[NF_OUTPUT_BYTES];
+        size_t written = 0;
+        enum nf_status status = nf_line(&o, (const char *)data + 1, size - 1, fuzz_numfmt_count, &written, error);
+        assert(status == NF_OK ? written >= 1 : strlen(error) < NF_OUTPUT_BYTES && error[0]);
     }
 #endif
     return 0;
