@@ -70,6 +70,8 @@
 #include "x509_info.h"
 #elif FUZZ_KIND == 34
 #include "../user/runtime/sudoku.h"
+#elif FUZZ_KIND == 35
+#include "../user/runtime/graph.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
@@ -1301,6 +1303,35 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         unsigned count = sdk_solve(&solver, puzzle, 2, solution);
         assert(count <= 2);
         assert(!count || (sdk_check(puzzle, solution) && !sdk_conflicts(puzzle, NULL)));
+    }
+#elif FUZZ_KIND == 35
+    /* Edge lists (task 703): each line is parsed into a graph (directed when
+     * the first byte is odd), then every algorithm runs and its results are
+     * checked against each other. */
+    static struct graph graph;
+    static int64_t distance[GR_NODES];
+    static int32_t previous[GR_NODES];
+    static uint32_t list[GR_NODES], cycle_edges[GR_EDGES], cycle_nodes[GR_EDGES + 1];
+    gr_init(&graph, size && (data[0] & 1));
+    for (size_t at = 0; at < size;) {
+        size_t end = at;
+        while (end < size && data[end] != '\n') { ++end; }
+        (void)gr_parse_line(&graph, (const char *)data + at, end - at);
+        at = end + 1;
+    }
+    assert(graph.nodes <= GR_NODES && graph.edges <= GR_EDGES);
+    unsigned count, trees, length;
+    (void)gr_spanning(&graph, list, &count, &trees);
+    assert(count + trees == graph.nodes);
+    assert(gr_components(&graph, list) == trees);
+    if (gr_cycle(&graph, cycle_edges, cycle_nodes, &length)) {
+        assert(length >= 1 && length <= graph.nodes && cycle_nodes[0] == cycle_nodes[length]);
+    }
+    if (graph.nodes && gr_shortest(&graph, 0, distance, previous)) {
+        for (unsigned n = 0; n < graph.nodes; ++n) {
+            unsigned steps = gr_path(previous, 0, n, list);
+            assert((steps == 0) == (distance[n] == GR_UNREACHABLE) && (!steps || list[steps - 1] == n));
+        }
     }
 #endif
     return 0;

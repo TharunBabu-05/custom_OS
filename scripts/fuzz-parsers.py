@@ -52,6 +52,7 @@ TARGETS = {
     "crc_model": ["lib/crc_model.c"],
     "x509_info": ["lib/x509_info.c", "lib/sha256.c"],
     "sudoku": ["user/runtime/sudoku.c"],
+    "graph": ["user/runtime/graph.c"],
 }
 
 
@@ -281,6 +282,10 @@ def seeds(name):
         yield "grid", b"# Inkala\n8 . . | . . . | . . .\n. . 3 | 6 . . | . . .\n. 7 . | . 9 . | 2 . .\n------+-------+------\n. 5 . | . . 7 | . . .\n. . . | . 4 5 | 7 . .\n. . . | 1 . . | . 3 .\n------+-------+------\n. . 1 | . . . | . 6 8\n. . 8 | 5 . . | . 1 .\n. 9 . | . . . | 4 . .\n"
         yield "sparse", b"000000010400000000020000000000050407008000300001090000300400200050100000000806000\n" + b"0" * 81 + b"\n"
         yield "unsolvable", b".....5.8....6.1.43..........1.5........1.6...3.......553.....61........4.........\n"
+    elif name == "graph":
+        yield "weighted", b"\x01\ns t 10\ns y 5\nt x 1\nt y 2\ny t 3\ny x 9\ny z 2\nx z 4\nz x 6\nz s 7\n"
+        yield "undirected", b"a b 4\na h 8\nb c 8\nb h 11\nc d 7 # comment\nc f 4\nc i 2\nd e 9\nd f 14\ne f 10\nlone\nf g -2\ng h +1\n"
+        yield "loops", b"a a\na b\nb a 3\nc d 1000000000000\nd c 1000000000001\n"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

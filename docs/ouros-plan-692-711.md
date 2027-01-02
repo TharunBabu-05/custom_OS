@@ -48,8 +48,20 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 7 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 8 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **703 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/graph.c` reads `FROM TO [WEIGHT]` edge lists (at most
+  1,024 nodes and 4,096 edges) and has Dijkstra, Kruskal spanning
+  forests, union-find components and DFS cycles, with cycles returned as
+  edges. `ugraph [-d] path|mst|comp|cycle FILE` runs them, directed with
+  `-d`. Host cases (12,112): the CLRS figure 24.6 and 23.4 examples, and
+  3,000 random graphs against brute force (Floyd-Warshall, the lightest
+  of all acyclic edge subsets, transitive closure). Fuzz target `graph`.
+  QEMU runs the CLRS examples, components, unreachable nodes and the
+  errors. Open: strongly connected components and negative-weight
+  shortest paths.
 
 - **702 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/sudoku.c` propagates naked and hidden singles and

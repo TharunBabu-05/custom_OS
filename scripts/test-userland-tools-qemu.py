@@ -796,6 +796,38 @@ def check_usudoku(guest):
     print("PASS: usudoku solves known puzzles, tells unique, several and no solutions apart, and checks grids.",
           flush=True)
 
+
+def check_ugraph(guest):
+    """Task 703: ugraph on CLRS figure 24.6 (Dijkstra) and figure 23.4 (Kruskal, weight 37)."""
+    write(guest, "/tmp/u1", ["'s t 10'", "'s y 5'", "'t x 1'", "'t y 2'", "'y t 3'", "'y x 9'", "'y z 2'",
+                             "'x z 4'", "'z x 6'", "'z s 7'"])
+    run(guest, "ugraph -d path /tmp/u1 s", [r"^s 0$", r"^t 8$", r"^y 5$", r"^x 9$", r"^z 7$"])
+    run(guest, "ugraph -d path /tmp/u1 s x", [r"^s y t x$", r"^distance 9$"])
+    # Undirected, t and x come closer: s-y-t is 7, then x is 8.
+    run(guest, "ugraph path /tmp/u1 s", [r"^s 0$", r"^t 7$", r"^y 5$", r"^x 8$", r"^z 7$"])
+    run(guest, "ugraph -d cycle /tmp/u1", [r"^x z x$"])
+    write(guest, "/tmp/u2", ["'a b 4'", "'a h 8'", "'b c 8'", "'b h 11'", "'c d 7'", "'c f 4'", "'c i 2'",
+                             "'d e 9'", "'d f 14'", "'e f 10'", "'f g 2'", "'g h 1'", "'g i 6'", "'h i 7'"])
+    run(guest, "ugraph mst /tmp/u2", [r"^g h 1$", r"^c i 2$", r"^f g 2$", r"^a b 4$", r"^c f 4$", r"^c d 7$",
+                                      r"^a h 8$", r"^d e 9$", r"^total 37$", r"^trees 1$"])
+    run(guest, "cat /tmp/u2 | ugraph mst -", [r"^total 37$", r"^trees 1$"])
+    run(guest, "ugraph cycle /tmp/u2", [r"^c d e f c$"])
+    write(guest, "/tmp/u3", ["'a b'", "c", "'d e'", "'b f'"])
+    run(guest, "ugraph comp /tmp/u3", [r"^a b f$", r"^c$", r"^d e$"])
+    run(guest, "ugraph cycle /tmp/u3", [r"^no cycle$"], status=1)
+    run(guest, "ugraph path /tmp/u3 a", [r"^a 0$", r"^b 1$", r"^c unreachable$", r"^f 2$"])
+    run(guest, "ugraph -d path /tmp/u3 c a", [r"^ugraph: no path from c to a$"], status=1)
+    run(guest, "ugraph path /tmp/u1 q", [r"^ugraph: no node q$"], status=2)
+    run(guest, "echo 'a b -1' > /tmp/u4")
+    run(guest, "ugraph path /tmp/u4 a", [r"^ugraph: a negative edge weight"], status=2)
+    run(guest, "ugraph mst /tmp/u4", [r"^a b -1$", r"^total -1$"])
+    run(guest, "echo 'a b c d' > /tmp/u5")
+    run(guest, "ugraph mst /tmp/u5", [r"^ugraph: line 1: expected FROM TO \[WEIGHT\]$"], status=2)
+    run(guest, "ugraph path /tmp/u1", [r"^Usage: ugraph "], status=2)
+    for path in ("/tmp/u1", "/tmp/u2", "/tmp/u3", "/tmp/u4", "/tmp/u5"):
+        guest.send(f"rm {path}")
+    print("PASS: ugraph shortest paths, spanning forest, components and cycles on the CLRS examples.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -813,7 +845,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "primes": check_primes,
             "crcsum": check_crcsum,
             "ucert": check_ucert,
-            "usudoku": check_usudoku}
+            "usudoku": check_usudoku,
+            "ugraph": check_ugraph}
 
 
 def main():
