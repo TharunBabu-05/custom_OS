@@ -35,9 +35,12 @@ def output_lines(guest, command, timeout=30):
     """Sends a command and returns its output lines up to its exit line."""
     guest.send(command)
     lines = []
+    seen = False
     while True:
         match = guest.wait(r"^(.*)$", timeout)
-        if match[1] == command or match[1].endswith("$ " + command):
+        if not seen:
+            if match[1] == command or match[1].endswith("$ " + command):
+                seen = True
             continue
         if match[1] in ("child exit=0", "pipeline exit=0"):
             return lines
