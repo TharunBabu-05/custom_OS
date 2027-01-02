@@ -90,9 +90,22 @@
 #include "../user/runtime/ctags.h"
 #elif FUZZ_KIND == 44
 #include "../user/runtime/sloc.h"
+#elif FUZZ_KIND == 45
+#include "../user/runtime/utest.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 45
+static bool fuzz_utest_read(struct ut_tap *tap, const uint8_t *data, size_t size, size_t piece)
+{
+    ut_tap_begin(tap);
+    for (size_t at = 0; at < size; at += piece) {
+        ut_tap_feed(tap, (const char *)data + at, size - at < piece ? size - at : piece);
+    }
+    return ut_tap_end(tap);
+}
+#endif
 
 #if FUZZ_KIND == 44
 static struct sl_counts fuzz_uloc_count(enum sl_language language, const uint8_t *data, size_t size, size_t piece)
@@ -1729,6 +1742,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         assert(whole.files == 1 && whole.blank + whole.comment + whole.code == lines);
         assert(small.blank == whole.blank && small.comment == whole.comment && small.code == whole.code);
     }
+#elif FUZZ_KIND == 45
+    /* TAP streams (task 689): every test is counted once, in one class, and
+     * the pieces the stream arrives in change nothing. */
+    static struct ut_tap whole, small;
+    bool ok = fuzz_utest_read(&whole, data, size, size ? size : 1);
+    bool again = fuzz_utest_read(&small, data, size, 1 + size % 7);
+    assert(ok == again && whole.tests == small.tests && whole.failed == small.failed && whole.planned == small.planned);
+    assert(whole.passed + whole.failed + whole.skipped + whole.todo == whole.tests);
+    assert(!ok || (whole.plan_seen && whole.tests == whole.planned && !whole.failed));
 #endif
     return 0;
 }

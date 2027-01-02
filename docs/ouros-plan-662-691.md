@@ -92,8 +92,20 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 22 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 23 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **689 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/utest.c` is a small unit-test library: check macros,
+  `UT_REQUIRE`, skips, a fresh fixture per test with setup and teardown,
+  name filters, TAP 13 output and a TAP reader. `user/runtime/utest_suites.c`
+  holds 11 tests of the checksums, shuffle and look engines. `utest [-l]
+  [FILTER]` runs them on OurOS, and `utest -s [FILE]` summarizes a TAP
+  stream. Host cases (9): the exact TAP stream of a demo suite with every
+  check kind, fixtures, filters, and the reader on 10 streams including
+  the TAP 13 specification's example, in 4 piece sizes. Fuzz target
+  `utest` reads arbitrary TAP. QEMU runs the 11 tests and reads TAP from
+  a file and a pipe. Open: subtests and timing.
 
 - **688 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/sloc.c` counts blank, comment and code lines for C,

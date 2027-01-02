@@ -1151,6 +1151,28 @@ def check_uloc(guest):
     guest.send("rmdir /tmp/u")
     print("PASS: uloc per-language totals, -f per-file lines, file arguments and errors.", flush=True)
 
+
+def check_utest(guest):
+    """Task 689: the unit tests of checksums, shuffle and look run on OurOS as
+    TAP, and utest -s reads TAP back from a file and from a pipe."""
+    names = ["checksums.posix_check_value", "checksums.hello_in_pieces", "checksums.empty_input",
+             "checksums.fixture_is_fresh", "shuffle.xoshiro_reference", "shuffle.reproducible_permutation",
+             "shuffle.bounded_draws", "look.prefix", "look.fold", "look.dictionary", "look.absent_key"]
+    run(guest, "utest", [r"^TAP version 13$", r"^1\.\.11$"] +
+        [rf"^ok {i} - {name.replace('.', chr(92) + '.')}$" for i, name in enumerate(names, 1)] +
+        [r"^# 11 tests, 11 passed, 0 failed, 0 skipped$"])
+    run(guest, "utest -l shuffle", [r"^shuffle\.xoshiro_reference$", r"^shuffle\.reproducible_permutation$",
+                                    r"^shuffle\.bounded_draws$"])
+    run(guest, "utest look > /tmp/t1")
+    run(guest, "utest -s /tmp/t1", [r"^planned 4 tests 4 passed 4 failed 0 skipped 0 todo 0$", r"^PASS$"])
+    run(guest, "utest checksums | utest -s", [r"^planned 4 tests 4 passed 4 failed 0 skipped 0 todo 0$", r"^PASS$"])
+    write(guest, "/tmp/t2", ["'1..3'", "'ok 1'", "'not ok 2 - broken'", "'ok 3 # SKIP later'"])
+    run(guest, "utest -s /tmp/t2", [r"^planned 3 tests 3 passed 1 failed 1 skipped 1 todo 0$", r"^FAIL$"], status=1)
+    run(guest, "utest -x", [r"^Usage: utest"], status=2)
+    guest.send("rm /tmp/t1")
+    guest.send("rm /tmp/t2")
+    print("PASS: utest runs 11 library tests as TAP and reads TAP from a file and a pipe.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -1181,7 +1203,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "sort_keys": check_sort_keys,
             "ustats": check_ustats,
             "utags": check_utags,
-            "uloc": check_uloc}
+            "uloc": check_uloc,
+            "utest": check_utest}
 
 
 def main():

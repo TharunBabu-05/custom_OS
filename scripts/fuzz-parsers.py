@@ -62,6 +62,7 @@ TARGETS = {
     "ustats": ["lib/ustats.c", "lib/bigint.c"],
     "utags": ["user/runtime/ctags.c"],
     "uloc": ["user/runtime/sloc.c"],
+    "utest": ["user/runtime/utest.c"],
 }
 
 
@@ -334,6 +335,9 @@ def seeds(name):
     elif name == "uloc":
         yield "c", b"#include <a.h>\n/* block\n\n */ int x; // c\nchar *s = \"/* no\\\n*/\";\n"
         yield "scripts", b"#!/bin/sh\n\"\"\"doc\"\"\"\ncat <<EOF\n# x\nEOF\n$h = @'\n<# y\n'@\n<!-- z -->\nx = ('''a''' # b\n)\n"
+    elif name == "utest":
+        yield "stream", b"TAP version 13\n1..4\nok 1 - a\nnot ok 2 - b\n  ---\n  message: x\n  ...\nok 3 # SKIP c\nnot ok 4 # TODO d\n"
+        yield "odd", b"ok 1\r\nok\r\nnot ok 3 - \\# x\r\nBail out! e\r\n1..3\r\n1..3"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)
