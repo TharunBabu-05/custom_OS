@@ -313,6 +313,10 @@ static inline bool arch_random64(uint64_t *value)
     (void)value;
     return false; /* Zkr's seed CSR is optional */
 }
+#ifdef OUROS_RV64_SHARED_CORE
+void *arch_cpu_local(void);
+#else
 static inline void *arch_cpu_local(void) { return (void *)0; }
+#endif
 #endif /* __ASSEMBLER__ */
 #endif

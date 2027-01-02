@@ -119,14 +119,22 @@ def campaign(guest, arch, seconds, seed):
     return summary
 
 
-def run_arch(arch, image, seconds, seed, work):
+def run_arch(arch, image, seconds, seed, work, riscv_shared):
     disk = work / f"{arch}.img"
-    shutil.copyfile(image if arch == "aarch64" else ROOT / CROSS["DISKS"][arch], disk)
+    shared = arch == "riscv64" and riscv_shared is not None
     kernel = None
+    if shared:
+        source = riscv_shared / "OurOS-QEMU-RV64-root.img"
+        kernel = riscv_shared / "OurOS-QEMU-RV64.img"
+    else:
+        source = image if arch == "aarch64" else ROOT / CROSS["DISKS"][arch]
+    shutil.copyfile(source, disk)
     coverage = ROOT / "build/kcov/handoff-test/kernel.bin"
     if arch == "aarch64" and coverage.exists():
         kernel = coverage
     with CROSS["start"](arch, disk, work / f"{arch}-fuzz.log", kernel) as guest:
+        if shared:
+            guest.wait("OurOS: RV64 shared process, syscall and VFS core", 60)
         CROSS["shell"](guest, arch)
         if arch == "x86_64":
             guest.app("run -t 10 /boot/SYSFUZZ.ELF check-wait",
@@ -136,7 +144,7 @@ def run_arch(arch, image, seconds, seed, work):
         for line in entries(CORPUS / "conformance.txt"):
             text, *expected = line.split()
             per_arch = dict(item.split(":", 1) for item in expected if ":" in item)
-            listed = per_arch.get(arch) if per_arch else expected[0]
+            listed = per_arch.get("aarch64" if shared else arch) if per_arch else expected[0]
             if listed is None:
                 raise RuntimeError(f"{arch}: conformance.txt has no result for {text}")
             checks.append((text, [int(value) for value in listed.split(",")]))
@@ -158,6 +166,7 @@ def main():
     cli.add_argument("--seconds", type=int, default=60)
     cli.add_argument("--seed", type=int, default=int(time.time()) % 100000)
     cli.add_argument("--arch", default=",".join(CROSS["ARCH"]))
+    cli.add_argument("--riscv-shared", type=Path, metavar="BUILD_DIR", help="Check shared RV64 against the common ABI")
     args = cli.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     results, errors = {}, []
@@ -165,7 +174,8 @@ def main():
         work = Path(raw)
         for arch in args.arch.split(","):
             try:
-                results[arch] = run_arch(arch, args.image.resolve(strict=True), args.seconds, args.seed, work)
+                results[arch] = run_arch(arch, args.image.resolve(strict=True), args.seconds, args.seed, work,
+                                         args.riscv_shared.resolve(strict=True) if args.riscv_shared else None)
                 print(f"PASS: {arch}: {results[arch]}", flush=True)
             except (OSError, RuntimeError, TimeoutError, subprocess.TimeoutExpired) as error:
                 errors.append(str(error))

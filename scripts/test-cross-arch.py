@@ -54,12 +54,15 @@ def shell(guest, arch, v7=False):
         guest.wait("OurOS EL0 shell.", 60)
 
 
-def stop(guest, arch):
+def stop(guest, arch, *, require_worker=False):
     if arch == "aarch64":
         guest.expect("exit", "App resources restored")
         guest.poweroff()
     else:
         guest.send("exit")
+        if require_worker:
+            guest.wait(r"^Multicore EL0 workers=1 .*", 20)
+            guest.wait(r"^Run queues .* dispatches=\d+/[1-9]\d*/", 20)
         expected = 0 if arch == "riscv64" else 33
         actual = guest.process.wait(timeout=30)
         if actual != expected:
@@ -99,11 +102,16 @@ def run(arch, disk, work, results, *, kernel=None, v7=False, boot_marker=None):
         guest.send("echo matrix-chain | cat | cat")
         guest.wait(r"^matrix-chain$")
         guest.wait(r"^pipeline exit=0$")
+        rv_shared = arch == "riscv64" and bool(boot_marker)
+        if rv_shared:
+            guest.expect("/boot/RVSMP.ELF p | /boot/RVSMP.ELF c", r"^pipeline exit=0$")
+            # A broken pipe on the legacy stdout syscall sets the process I/O error status.
+            guest.expect("/boot/RVSMP.ELF e | /boot/RVSMP.ELF q", r"^pipeline exit=74$")
         results["Pipeline"] = "PASS"
         guest.expect("write /data/arch-check persistent-matrix && echo matrix-write-ok", r"^matrix-write-ok$")
         guest.expect("cat /data/arch-check", r"^persistent-matrix(?:\s*user:.*)?$")
         guest.expect("sync && echo matrix-sync-ok", r"^matrix-sync-ok$")
-        stop(guest, arch)
+        stop(guest, arch, require_worker=rv_shared)
     with start(arch, disk, work / f"{arch}-reopen.log", kernel) as guest:
         if boot_marker:
             guest.wait(boot_marker, 60)

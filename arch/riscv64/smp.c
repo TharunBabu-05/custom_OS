@@ -20,7 +20,7 @@ static void wait_for(const volatile unsigned *value, unsigned expected)
     }
 }
 
-static void send(unsigned hart)
+void rv_smp_send_ipi(unsigned hart)
 {
     if (rv_sbi(0x735049, 0, 1UL << hart, 0, 0)) { rv_fail("SBI send IPI"); }
 }
@@ -58,7 +58,7 @@ void rv_secondary(unsigned long hart, unsigned long boot)
         wait_for(&received[hart], 1);
         rv_user_run(__atomic_load_n(&dispatch[hart], __ATOMIC_ACQUIRE));
         __atomic_store_n(&finished[hart], 1, __ATOMIC_RELEASE);
-        send((unsigned)boot);
+        rv_smp_send_ipi((unsigned)boot);
     }
     worker_loop((unsigned)hart);
 }
@@ -93,7 +93,7 @@ bool rv_smp_start_hart(unsigned hart, void (*fn)(void *), void *arg)
     worker_fn[hart] = fn;
     worker_arg[hart] = arg;
     __atomic_store_n(&worker_seq[hart], seq, __ATOMIC_RELEASE);
-    send(hart);
+    rv_smp_send_ipi(hart);
     return true;
 }
 
@@ -106,7 +106,7 @@ void rv_smp_join_hart(unsigned hart)
         uint64_t now = rv_time();
         if (now >= deadline) { rv_fail("SBI secondary worker timeout"); }
         if (now >= kick) {
-            send(hart);
+            rv_smp_send_ipi(hart);
             kick = now + timer_frequency() / 100;
         }
     }
@@ -156,7 +156,7 @@ void rv_smp_run(unsigned boot)
     }
     run_queue_remove(&queue, &tasks[2]);
     __atomic_store_n(&dispatch[secondary], slots[secondary], __ATOMIC_RELEASE);
-    send(secondary);
+    rv_smp_send_ipi(secondary);
     rv_user_run(slots[boot]);
     wait_for(&received[boot], 1);
     wait_for(&finished[secondary], 1);

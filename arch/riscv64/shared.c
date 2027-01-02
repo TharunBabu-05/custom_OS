@@ -21,6 +21,7 @@
 #include "qemu_peripherals.h"
 #include "ramfs.h"
 #include "smp.h"
+#include "smp_lock.h"
 #include "task.h"
 #include "tick.h"
 #include "trust_time.h"
@@ -33,6 +34,7 @@ static struct memory_range memory;
 static struct tick_state periodic;
 static uint64_t boot_ticks, compare, timer_irq;
 static bool timer_ready, tickless;
+static unsigned boot_hart;
 unsigned flight_recording, flight_scripts;
 
 void uart_putc(char c) { rv_write(&c, 1); }
@@ -85,11 +87,11 @@ struct irq_counters irq_read_counters(void)
 
 unsigned rv_shared_timer_interrupt(void)
 {
-    ++timer_irq;
-    if (!timer_ready) {
+    if (rv_hart() != boot_hart || !timer_ready) {
         timer_set(UINT64_MAX);
         return 0;
     }
+    ++timer_irq;
     uint64_t now = timer_ticks();
     unsigned events = 0;
     if (compare && now >= compare) {
@@ -106,12 +108,13 @@ unsigned rv_shared_timer_interrupt(void)
 void irq_idle_wait(uint64_t saved, uint64_t deadline, bool poll)
 {
     if (ARCH_IRQ_MASKED(saved)) { return; }
+    uint64_t flags = irq_save();
     if (poll && (!deadline || periodic.deadline < deadline)) { deadline = periodic.deadline; }
     rv_wait_irq(deadline ? deadline : UINT64_MAX);
-    if (periodic.deadline <= timer_ticks() && tick_suppress(&periodic, timer_ticks()) != TICK_OK) {
-        rv_fail("RV64 idle timer");
-    }
+    enum tick_result tick = tick_suppress(&periodic, timer_ticks());
+    if (tick != TICK_OK && tick != TICK_EARLY) { rv_fail("RV64 idle timer"); }
     program_compare();
+    irq_restore(flags);
 }
 
 void irq_fatal_stop(void) { rv_fail("shared IRQ stop"); }
@@ -134,43 +137,131 @@ bool mmu_dma_buffer(uint64_t p, size_t n)
 bool mmu_user_page(uint64_t p)
 { return !(p & (PAGE_SIZE - 1)) && range_contains(memory.base, memory.size, p, PAGE_SIZE); }
 
-/* This build qualifies the shared process runtime on the boot hart. */
-unsigned smp_current_slot(void) { return 0; }
+/* Use the existing SBI worker loop and reserve scheduler lane 1 for its hart. */
+static struct {
+    struct smp_user_slice *slice;
+    uint64_t kernel_root;
+} user_job;
+static unsigned user_hart;
+static uint64_t cut_deadline;
+static bool user_worker_ready, user_worker_enabled, job_pending, job_finished, kick_pending;
+
+void *arch_cpu_local(void) { return rv_hart() != boot_hart ? &user_job : NULL; }
+
+unsigned smp_current_slot(void) { return rv_hart() == boot_hart ? SMP_LOCK_BOOT : 0; }
 unsigned smp_user_workers(unsigned *mask)
 {
-    *mask = 0;
-    return 0;
+    *mask = user_worker_enabled ? 1u : 0;
+    return *mask;
 }
-struct smp_worker_counts smp_count_workers(void) { return (struct smp_worker_counts){0}; }
+
+struct smp_worker_counts smp_count_workers(void)
+{
+    return (struct smp_worker_counts){
+        .ready = user_worker_enabled, .parked = user_worker_ready && !user_worker_enabled};
+}
+
 bool smp_set_cpu_online(unsigned slot, bool up, bool *routed)
 {
-    if (routed) { *routed = slot == 0 && up; }
-    return slot == 0 && up;
+    if (routed) { *routed = false; }
+    if (slot != 1 || !user_worker_ready || job_pending) { return false; }
+    user_worker_enabled = up;
+    if (routed) { *routed = up; }
+    return true;
 }
+
 unsigned smp_park_io_worker(unsigned mask, unsigned sequence)
 {
-    (void)mask;
     (void)sequence;
+    if (!(mask & 1) || !user_worker_enabled || job_pending) { return SMP_WORKER_LIMIT; }
+    user_worker_enabled = false;
     return 0;
 }
-bool smp_resume_io_worker(unsigned slot)
+bool smp_resume_io_worker(unsigned slot) { return !slot && smp_set_cpu_online(1, true, NULL); }
+void smp_user_cut(uint64_t at)
 {
-    (void)slot;
-    return false;
+    if (job_pending && at && (!cut_deadline || at < cut_deadline)) { cut_deadline = at; }
 }
-void smp_user_cut(uint64_t at) { (void)at; }
-void smp_user_kick(void) {}
+
+void smp_user_kick(void)
+{
+    if (!job_pending || !cut_deadline || timer_ticks() < cut_deadline ||
+        __atomic_load_n(&job_finished, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    if (!__atomic_exchange_n(&kick_pending, true, __ATOMIC_ACQ_REL)) { rv_smp_send_ipi(user_hart); }
+}
+
+bool rv_shared_user_trap(struct exception_frame *frame)
+{
+    if (rv_hart() == boot_hart) { return false; }
+    struct smp_user_slice *slice = user_job.slice;
+    if (!slice) { return false; }
+    enum arch_trap trap = arch_frame_trap(frame);
+    if (trap == ARCH_TRAP_SYSCALL) { frame->sepc += 4; }
+    if (trap != ARCH_TRAP_IRQ && process_slice_syscall(slice, frame)) { return true; }
+    if (trap == ARCH_TRAP_IRQ) {
+        unsigned cause = (unsigned)frame->scause;
+        if (cause == 1) {
+            rv_ipi(user_hart);
+            if (!__atomic_load_n(&kick_pending, __ATOMIC_ACQUIRE)) { return true; }
+        } else if (cause != 5) {
+            return false;
+        }
+        slice->deadline_hit = cause == 5 && slice->deadline && slice->deadline < slice->begin + slice->quantum;
+    }
+    slice->end = timer_ticks();
+    slice->irq_ok = true;
+    arch_user_registers_save(&slice->stack, &slice->thread_pointer);
+    *slice->frame = *frame;
+    timer_set(UINT64_MAX);
+    mmu_switch_context(user_job.kernel_root);
+    arch_frame_return_to_kernel(frame, (uintptr_t)process_arch_return);
+    return true;
+}
+
+static void run_remote(void *context)
+{
+    struct smp_user_slice *slice = context;
+    uint64_t flags = irq_save();
+    mmu_switch_context(slice->ttbr0);
+    process_slice_fp_enter(slice);
+    slice->begin = timer_ticks();
+    timer_set(smp_slice_deadline(slice, slice->begin));
+    arch_enter_user(slice->frame, slice->stack, slice->thread_pointer, slice->kernel_stack);
+    process_slice_fp_exit(slice);
+    __atomic_store_n(&job_finished, true, __ATOMIC_RELEASE);
+    rv_smp_send_ipi(boot_hart);
+    irq_restore(flags);
+}
+
 void smp_user_round(
     struct smp_user_slice *s, unsigned mask, uint64_t root, const struct smp_user_slice *boot, void (*run)(void *),
     void *ctx)
 {
-    (void)s;
-    (void)mask;
-    (void)root;
-    (void)boot;
-    (void)run;
-    (void)ctx;
-    rv_fail("shared SMP lanes not configured");
+    if (!mask) {
+        if (run) { run(ctx); }
+        return;
+    }
+    if (!user_worker_enabled || mask != 1 || job_pending) { rv_fail("invalid RV64 user round"); }
+    user_job.slice = s;
+    user_job.kernel_root = root;
+    cut_deadline = 0;
+    __atomic_store_n(&job_finished, false, __ATOMIC_RELAXED);
+    __atomic_store_n(&kick_pending, false, __ATOMIC_RELAXED);
+    job_pending = true;
+    if (!rv_smp_start_hart(user_hart, run_remote, s)) { rv_fail("RV64 user round dispatch"); }
+    if (run) { run(ctx); }
+    if (boot && boot->end < smp_slice_deadline(boot, boot->begin)) {
+        smp_user_cut(timer_ticks() + timer_frequency() / SMP_CUT_DIVISOR + 1);
+    }
+    while (cut_deadline && timer_ticks() < cut_deadline && !__atomic_load_n(&job_finished, __ATOMIC_ACQUIRE)) {
+        arch_cpu_relax();
+    }
+    smp_user_kick();
+    rv_smp_join_hart(user_hart);
+    user_job.slice = NULL;
+    job_pending = false;
 }
 
 bool arch_kernel_stack_alloc(uint64_t *top)
@@ -328,6 +419,8 @@ static void network_poll(void *context)
 
 void rv_shared_boot(const struct platform_boot *handoff, const struct memory_range *arena)
 {
+    boot_hart = rv_hart();
+    user_hart = boot_hart ^ 1;
     boot_ticks = timer_ticks();
     memory = *arena;
     struct memory_map map = {.ram = {*arena}, .ram_count = 1};
@@ -353,6 +446,8 @@ void rv_shared_boot(const struct platform_boot *handoff, const struct memory_ran
     bool network = rv_net_start();
     if (network && !network_worker_start(network_poll, NULL)) { rv_fail("RV64 VirtIO network worker"); }
     process_setup((uintptr_t)handoff->table.base);
+    user_worker_ready = rv_smp_ensure_worker(boot_hart);
+    user_worker_enabled = user_worker_ready;
     rv_print("OurOS: RV64 shared process, syscall and VFS core\n");
     if (process_shell()) { rv_fail("shared RV64 shell"); }
     if (network && (!network_worker_stop() || !rv_net_stop())) { rv_fail("shared RV64 network shutdown"); }

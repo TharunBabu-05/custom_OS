@@ -457,7 +457,9 @@ what is still open.
   verifies that first use clears the register file and control state, and
   that an unrelated illegal instruction takes the ordinary fault path.
   `scripts/build-riscv64.ps1 -SharedCore -Test` builds a separate image and
-  boots the shared process, syscall and VFS core on the boot hart. QEMU
+  boots the shared process, syscall and VFS core with one SBI user worker
+  when a second hart is available. The worker has its own timer and saves
+  user stack, thread pointer and FP context before returning to the broker. QEMU
   checks the shell, exec, user pointers, fork and `waitpid`, pipelines, and
   storage persistence across two boots of that image. Its shared network
   worker services VirtIO-net PLIC interrupts with guarded kernel stacks.
@@ -468,9 +470,12 @@ what is still open.
   hostname rejection. The SDK's interpreter-free PIEs use the same
   dependency loader as interpreted executables. QEMU verifies static
   relocations, rejection of an unmapped relocation, read-only library text,
-  and separate writable state in the two library clients. The standard
-  RV64 image still uses the existing
-  runtime pending parity for secondary-hart scheduling and OurHV.
+  and separate writable state in the two library clients. The matrix checks
+  byte parity in a 48 KiB pipeline, early pipe closure, and dispatch on the
+  second hart. `scripts/test-syscall-fuzz.py --riscv-shared` replays the
+  regression corpus and checks the shared RV64 dispatcher against the
+  AArch64 conformance values. The standard RV64 image still uses the existing
+  runtime pending OurHV parity and the default build cutover.
   The RV64 build
   and its one- and two-hart QEMU boot,
   runtime, library, Wasm and filesystem suites passed. The shared

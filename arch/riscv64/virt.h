@@ -83,6 +83,8 @@ struct platform_boot;
 #ifdef OUROS_RV64_SHARED_CORE
 void rv_shared_boot(const struct platform_boot *, const struct memory_range *);
 unsigned rv_shared_timer_interrupt(void);
+bool rv_shared_user_trap(struct exception_frame *);
+void rv_smp_send_ipi(unsigned hart);
 #else
 void rv_runtime_boot(const uint64_t *kernel_root, const struct platform_boot *, const struct memory_range *arena);
 bool rv_runtime_active(void);

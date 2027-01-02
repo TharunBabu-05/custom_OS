@@ -125,6 +125,11 @@ void rv_wait_irq(uint64_t deadline)
 }
 
 static struct exception_frame *user_frames[RV_HARTS];
+#ifdef OUROS_RV64_SHARED_CORE
+static struct {
+    uint64_t sp, tp;
+} broker_registers[RV_HARTS];
+#endif
 
 _Static_assert(offsetof(struct fp_state, fpsr) == RV_FP_FCSR, "RV64 FP state layout");
 
@@ -145,18 +150,31 @@ void fp_zero(void)
 
 void arch_user_registers_save(uint64_t *sp, uint64_t *thread_pointer)
 {
-    const struct exception_frame *frame = user_frames[rv_hart()];
+    unsigned hart = rv_hart();
+    const struct exception_frame *frame = user_frames[hart];
+#ifdef OUROS_RV64_SHARED_CORE
+    *sp = frame ? frame->regs[RV_SP] : broker_registers[hart].sp;
+    *thread_pointer = frame ? frame->regs[RV_TP] : broker_registers[hart].tp;
+#else
     *sp = frame ? frame->regs[RV_SP] : 0;
     *thread_pointer = frame ? frame->regs[RV_TP] : 0;
+#endif
 }
 
 void arch_user_registers_restore(uint64_t sp, uint64_t thread_pointer)
 {
-    struct exception_frame *frame = user_frames[rv_hart()];
+    unsigned hart = rv_hart();
+    struct exception_frame *frame = user_frames[hart];
     if (frame) {
         frame->regs[RV_SP] = sp;
         frame->regs[RV_TP] = thread_pointer;
     }
+#ifdef OUROS_RV64_SHARED_CORE
+    else {
+        broker_registers[hart].sp = sp;
+        broker_registers[hart].tp = thread_pointer;
+    }
+#endif
 }
 
 static unsigned dispatch_trap(struct exception_frame *frame)
@@ -235,7 +253,11 @@ unsigned rv_trap(struct exception_frame *frame)
     unsigned hart = rv_hart();
     struct exception_frame *previous = user_frames[hart];
     user_frames[hart] = frame;
+#ifdef OUROS_RV64_SHARED_CORE
+    unsigned result = rv_shared_user_trap(frame) ? 0 : dispatch_trap(frame);
+#else
     unsigned result = dispatch_trap(frame);
+#endif
     user_frames[hart] = previous;
     return result;
 }
