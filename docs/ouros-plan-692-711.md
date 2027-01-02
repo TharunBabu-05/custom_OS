@@ -48,8 +48,24 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 19 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 20 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **711 (2027-01-02): done; host fuzz sweeps verified locally, CI pending.**
+  Verified all 15 parsers of plan 692–711 (`jfmt`, `units`, `numfmt`,
+  `sortkey`, `bech32`, `uucode`, `qprint`, `hexrec`, `crc_model`, `sudoku`,
+  `graph`, `huffman`, `rgrep`, `ustats`, `ucdecl`) are registered in
+  `scripts/fuzz-parsers.py` (`FUZZ_KIND` 28–42 and 47; 48 targets total)
+  and automatically picked up by `.github/workflows/verify.yml` and
+  `.github/workflows/fuzz-long.yml` (`--list`). Each passed 10,000 Clang
+  ASan/UBSan runs via `scripts/fuzz-parsers.py`. Verified all 19 programs
+  of tasks 692–710 (`jfmt`, `units`, `numfmt`, `sort_keys`, `bech32`,
+  `uuencode`, `qprint`, `uihex`, `primes`, `crcsum`, `usudoku`, `ugraph`,
+  `uhuff`, `rgrep`, `tree`, `usync`, `upwgen`, `ustats`, `ucdecl`) have
+  sections in `scripts/test-userland-tools-qemu.py`. `primes`, `tree`,
+  `usync` and `upwgen` take integer ranges, directory trees or system
+  randomness rather than a file/text parser. Open: hosted CI run and the
+  first weekly one-million-input sweep.
 
 - **706 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/cdecl.c` explains C declarations in cdecl's English and
