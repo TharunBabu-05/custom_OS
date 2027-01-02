@@ -435,8 +435,13 @@ what is still open.
   uses architecture-specific page-table encodings. Host tests verify Sv39
   physical page numbers, writable and executable bits, and access tracking.
   AArch64 QEMU verified huge-page allocation and splitting after the change.
-  The existing RV64 runtime and its VFS remain in use until the shared kernel can
-  replace them. The RV64 build and its one- and two-hart QEMU boot,
+  The RV64 boot fixture now constructs its private Sv39 tables using the
+  same checked builder as AArch64. It audits user and supervisor mappings
+  and switches between kernel and user roots through the shared MMU
+  interface before entering user mode. The RV64 mmap window also avoids
+  the identity-mapped RAM slot. The existing RV64 runtime and its VFS
+  remain in use until the shared kernel can replace them. The RV64 build
+  and its one- and two-hart QEMU boot,
   runtime, library, Wasm and filesystem suites passed. The shared
   shell, exec, pointer containment, fork, pipeline and persistence
   matrix passed on all three architectures. The architecture interface

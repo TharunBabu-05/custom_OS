@@ -1,31 +1,78 @@
 #include "virt.h"
 #include "user_abi.h"
+#include "user_vm.h"
 
 extern char __user_start[], __user_end[];
 extern void rv_user_fixture(unsigned);
 
 struct task {
-    _Alignas(RV_PAGE) uint64_t root[512], level1[512], level0[512];
+    _Alignas(RV_PAGE) uint64_t table_pages[3][512];
     _Alignas(RV_PAGE) unsigned char stack[RV_PAGE];
+    struct user_tables tables;
     int64_t status;
-    unsigned hart;
+    unsigned hart, used_tables;
     bool fault_test, faulted, exited;
 };
 static struct task tasks[RV_HARTS];
 static struct task *current[RV_HARTS];
+static struct task *building;
 
-static uint64_t table(const void *ptr) { return ((uintptr_t)ptr >> 12) << 10 | 1; }
+static bool fixture_table_alloc(struct user_table_page *page)
+{
+    for (unsigned i = 0; i < sizeof(building->table_pages) / sizeof(building->table_pages[0]); ++i) {
+        if (building->used_tables & (1u << i)) { continue; }
+        uint64_t *entries = building->table_pages[i];
+        building->used_tables |= 1u << i;
+        *page = (struct user_table_page){(uintptr_t)entries, entries};
+        return true;
+    }
+    return false;
+}
+
+static bool fixture_table_free(uint64_t physical)
+{
+    for (unsigned i = 0; i < sizeof(building->table_pages) / sizeof(building->table_pages[0]); ++i) {
+        if ((uintptr_t)building->table_pages[i] != physical || !(building->used_tables & (1u << i))) { continue; }
+        building->used_tables &= ~(1u << i);
+        return true;
+    }
+    return false;
+}
 
 void rv_user_init(const uint64_t *kernel_root)
 {
+    uint64_t kernel_context = arch_address_space_current();
+    if (kernel_root[USER_MMAP_BASE >> 30]) { rv_fail("RV64 kernel occupies user mmap slot"); }
     for (unsigned slot = 0; slot < RV_HARTS; ++slot) {
         struct task *p = &tasks[slot];
-        for (unsigned i = 0; i < 512; ++i) { p->root[i] = kernel_root[i]; }
-        p->root[RV_USER_CODE >> 30] = table(p->level1);
-        p->level1[0] = table(p->level0);
-        p->level0[0] = table(__user_start) | 0x5a; /* U, RX, accessed */
-        p->level0[1] = table(p->stack) | 0xd6; /* U, RW, accessed and dirty */
+        const struct user_mapping maps[] = {
+            {RV_USER_CODE, (uintptr_t)__user_start, USER_PAGE_RX}, {RV_USER_STACK, (uintptr_t)p->stack, USER_PAGE_RW}};
+        const struct user_table_ops ops = {fixture_table_alloc, fixture_table_free};
+        building = p;
+        if (user_mmu_build(&p->tables, kernel_root, maps, 2, (struct memory_range){0}, &ops) != USER_MMU_OK) {
+            rv_fail("RV64 private user page tables");
+        }
+        building = NULL;
+        struct user_translation mapped;
+        struct user_mmu_audit audit;
+        if (!user_mmu_lookup(&p->tables, RV_USER_CODE, &mapped) || mapped.physical != (uintptr_t)__user_start ||
+            mapped.kind != USER_PAGE_RX || !user_mmu_lookup(&p->tables, RV_USER_STACK, &mapped) ||
+            mapped.physical != (uintptr_t)p->stack || mapped.kind != USER_PAGE_RW ||
+            user_mmu_lookup(&p->tables, RV_KERNEL, &mapped)) {
+            rv_fail("RV64 user page-table lookup");
+        }
+        user_mmu_audit(p->tables.root.physical, RV_USER_CODE, RV_USER_STACK + RV_PAGE, &audit);
+        if (audit.el0_pages != 2 || audit.el0_outside || audit.el0_wx || !audit.kernel_pages) {
+            rv_fail("RV64 user page-table audit");
+        }
+        uint64_t context = mmu_tagged_root(p->tables.root.physical, 0);
+        mmu_switch_context(context);
+        bool switched = arch_address_space_current() == context && arch_user_page_accessible(RV_USER_STACK, true) &&
+            !arch_user_page_accessible(RV_USER_CODE, true);
+        mmu_switch_context(kernel_context);
+        if (!switched || arch_address_space_current() != kernel_context) { rv_fail("RV64 address-space switch"); }
     }
+    rv_print("PASS: RV64 private Sv39 tables have checked RX code, RW stack and supervisor mappings\n");
 }
 
 static void enter(unsigned slot, unsigned argument)
@@ -35,7 +82,7 @@ static void enter(unsigned slot, unsigned argument)
     p->exited = false;
     current[p->hart] = p;
     uintptr_t entry = RV_USER_CODE + ((uintptr_t)rv_user_fixture - (uintptr_t)__user_start);
-    rv_enter(entry, RV_USER_STACK + RV_PAGE, UINT64_C(8) << 60 | ((uintptr_t)p->root >> 12), argument, NULL);
+    rv_enter(entry, RV_USER_STACK + RV_PAGE, UINT64_C(8) << 60 | (p->tables.root.physical >> 12), argument, NULL);
     current[p->hart] = NULL;
 }
 

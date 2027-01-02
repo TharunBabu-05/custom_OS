@@ -21,7 +21,7 @@ try {
         '-Iinclude','-Iuser/runtime/freestanding')
     $link=@('-nostdlib','-fuse-ld=lld',"-B$(Split-Path -Parent $clang)",'-Wl,--gc-sections,--build-id=none')
     & $clang @flags @link -DOUROS_ARCH_RISCV64 -include $sourceHeader '-Wl,-T,linker/riscv64-virt.ld' `
-        arch/riscv64/start.S arch/riscv64/virt.c arch/riscv64/plic.c arch/riscv64/smp.c arch/riscv64/user.c `
+        arch/riscv64/start.S arch/riscv64/virt.c arch/riscv64/plic.c arch/riscv64/smp.c arch/riscv64/user.c arch/riscv64/user_mmu.c `
         arch/riscv64/hypervisor.c arch/riscv64/hv_devices.c arch/riscv64/hypervisor_entry.S `
         arch/riscv64/runtime.c arch/riscv64/runtime_syscall.c arch/riscv64/runtime_vfs.c arch/riscv64/net.c tests/riscv64_user.c kernel/scheduler/run_queue.c kernel/core/dt_property.c kernel/core/platform_boot.c `
         kernel/memory/pages.c kernel/memory/map.c kernel/memory/fdt_memory.c kernel/memory/heap.c `

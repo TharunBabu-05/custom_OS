@@ -185,7 +185,7 @@ static void boot_selftest(unsigned hart)
     irq_restore(flags);
     uint64_t restored = irq_save();
     irq_restore(restored);
-    if (!masked || ARCH_IRQ_MASKED(restored) || !switched || arch_address_space_current() != rv_kernel_satp) {
+    if (!masked || ARCH_IRQ_MASKED(restored) || !switched || arch_address_space_current() != (uintptr_t)root) {
         rv_fail("RV64 architecture context switch");
     }
     rv_print("PASS: RV64 shared architecture context switched 1000 times\n");

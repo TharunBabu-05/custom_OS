@@ -3,7 +3,12 @@
 #include "user_mmu.h"
 #include "futex_queue.h"
 
+#if defined(OUROS_ARCH_RISCV64)
+/* Sv39 slot 2 contains the RV64 kernel's identity-mapped RAM. */
+#define USER_MMAP_BASE (USER_VA_BASE + (2ULL << 30))
+#else
 #define USER_MMAP_BASE (USER_VA_BASE + (1ULL << 30))
+#endif
 #define USER_MMAP_SIZE (1ULL << 30)
 struct user_vma;
 struct user_vm_leaf;

@@ -14,6 +14,10 @@
 #define RV_FRAME_BYTES 288
 
 #ifndef __ASSEMBLER__
+#include "mmu.h"
+
+#define RV_SATP_SV39 (UINT64_C(8) << 60)
+#define RV_SATP_PPN_MASK ((UINT64_C(1) << 44) - 1)
 
 /* Sv39 stores a 44-bit physical page number in bits 10-53. */
 #define ARCH_PTE_ADDRESS_MASK UINT64_C(0x003ffffffffffc00)
@@ -167,11 +171,17 @@ static inline void arch_user_registers_restore(uint64_t sp, uint64_t thread_poin
     (void)thread_pointer;
 }
 
-static inline uint64_t arch_address_space_current(void)
+static inline uint64_t rv_read_satp(void)
 {
     uint64_t root;
     __asm__ volatile("csrr %0,satp" : "=r"(root));
     return root;
+}
+
+static inline uint64_t arch_address_space_current(void)
+{
+    uint64_t satp = rv_read_satp();
+    return (satp >> 60) == 8 ? mmu_tagged_root((satp & RV_SATP_PPN_MASK) << 12, (uint16_t)(satp >> 44)) : 0;
 }
 
 /* The RV64 kernel identity maps its page tables. Walk the active Sv39
@@ -179,14 +189,13 @@ static inline uint64_t arch_address_space_current(void)
  * The caller holds the address space stable until the copy finishes. */
 static inline bool arch_user_page_accessible(uint64_t page, bool write)
 {
-    const uint64_t ppn_mask = (1ULL << 44) - 1;
-    uint64_t satp = arch_address_space_current();
+    uint64_t satp = rv_read_satp();
     if (satp >> 60 != 8 || page >= ARCH_USER_ADDRESS_LIMIT) { return false; }
-    const volatile uint64_t *table = (const volatile uint64_t *)(uintptr_t)((satp & ppn_mask) << 12);
+    const volatile uint64_t *table = (const volatile uint64_t *)(uintptr_t)((satp & RV_SATP_PPN_MASK) << 12);
     for (int level = 2; level >= 0; --level) {
         uint64_t pte = table[(page >> (12 + level * 9)) & 511];
         if (!(pte & 1) || (pte >> 54) || ((pte & 4) && !(pte & 2))) { return false; }
-        uint64_t ppn = (pte >> 10) & ppn_mask;
+        uint64_t ppn = (pte >> 10) & RV_SATP_PPN_MASK;
         if (pte & 14) {
             uint64_t low = (1ULL << (level * 9)) - 1;
             unsigned required = write ? 0x16 : 0x12; /* U, R and optionally W */

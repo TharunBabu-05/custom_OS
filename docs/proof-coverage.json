@@ -36,7 +36,7 @@
     },
     "RISC-V 64": {
       "maturity": "partial",
-      "source_sha256": "cd292565111ee9b0022733c94d34bc58a6129ae6e7cd0b3f87ce2aee09c1e82f",
+      "source_sha256": "6fb9c40bdb92c41ab2ef4fad4092cba0282cfd0677d979a9ecd5ae1d3cc06b68",
       "physical_captures": 0,
       "documentation_links": 1,
       "last_capture": null,
@@ -78,7 +78,7 @@
     },
     "Memory and scheduling": {
       "maturity": "works",
-      "source_sha256": "f2c163f8216689fc5ca14d5b51f034d5e8c3b7ec0b3877a3f013b552ba824d3b",
+      "source_sha256": "0cd5ae964d6d9ebe3924ef9411df3621a4ae7bc003d1c2228014b55574f3cd89",
       "physical_captures": 1,
       "documentation_links": 2,
       "last_capture": "proofs/pi5-core-smp-vm-dma-2026-11-27.txt",
