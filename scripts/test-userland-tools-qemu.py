@@ -959,6 +959,42 @@ def check_usync(guest):
         guest.send(f"rmdir {name}")
     print("PASS: usync new, changed (same size) and extra files, -n, --delete and an idle second run.", flush=True)
 
+
+def password_bits(length, sizes):
+    """log2 of the passwords of length with at least one of each class (sizes)."""
+    import math
+    total = sum(sizes)
+    count = 0
+    for subset in range(1 << len(sizes)):
+        removed = sum(s for i, s in enumerate(sizes) if subset & (1 << i))
+        count += (-1) ** bin(subset).count("1") * (total - removed) ** length
+    return f"{math.log2(count):.1f}"
+
+
+def check_upwgen(guest):
+    """Task 710: passwords with every chosen class, -B, passphrases and
+    entropy estimates that match Python's exact count."""
+    run(guest, "upwgen", [r"^[A-Za-z0-9]{16}$"])
+    lines = output_lines(guest, "upwgen -l 24 -c luds -n 5 -e")
+    passwords, entropy = lines[:-1], lines[-1]
+    if len(passwords) != 5 or len(set(passwords)) != 5:
+        raise RuntimeError(f"upwgen passwords: {lines}")
+    for p in passwords:
+        if len(p) != 24 or not (any(c.islower() for c in p) and any(c.isupper() for c in p) and
+                                any(c.isdigit() for c in p) and any(not c.isalnum() for c in p)):
+            raise RuntimeError(f"upwgen password lacks a class: {p!r}")
+    if entropy != f"entropy: {password_bits(24, [26, 26, 10, 32])} bits":
+        raise RuntimeError(f"upwgen entropy: {entropy!r}")
+    run(guest, "upwgen -B -l 40 -n 3", [r"^[^B8G6I1l0OQDS5Z2]{40}$"] * 3)
+    run(guest, "upwgen -c d -l 8 -e", [r"^[0-9]{8}$", r"^entropy: 26\.6 bits$"])
+    lines = output_lines(guest, "upwgen -p 6 -e")
+    if len(lines) != 2 or len(lines[0].split("-")) != 6 or lines[1] != "entropy: 48.0 bits":
+        raise RuntimeError(f"upwgen passphrase: {lines}")
+    run(guest, "upwgen -p 4 -s .", [r"^[a-z]+\.[a-z]+\.[a-z]+\.[a-z]+$"])
+    run(guest, "upwgen -l 3 -c luds", [r"^upwgen: LENGTH must be at least the number of classes$"], status=2)
+    run(guest, "upwgen -p 3 -B", [r"^Usage: upwgen"], status=2)
+    print("PASS: upwgen classes, -B, passphrases and entropy against Python's exact count.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -981,7 +1017,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "uhuff": check_uhuff,
             "rgrep": check_rgrep,
             "tree": check_tree,
-            "usync": check_usync}
+            "usync": check_usync,
+            "upwgen": check_upwgen}
 
 
 def main():

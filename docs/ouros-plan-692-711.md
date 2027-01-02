@@ -48,8 +48,19 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 12 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 13 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **710 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/pwgen.c` draws from `uos_random` by rejection, with no
+  modulo bias, and holds a 256-word list for passphrases. `upwgen`
+  takes `-l`, `-c luds` (lower, upper, digits, symbols), `-B` (no
+  look-alike characters), `-n`, `-p WORDS`, `-s SEPARATOR` and `-e`. Each
+  password holds every chosen class, and the entropy is the exact log2
+  of the number of such passwords, in fixed point. Host cases (47): every
+  1- and 2-byte draw is unbiased, and the entropy matches Python's
+  `math.log2` of the exact count. QEMU checks classes, `-B`, passphrases
+  and the entropy against Python. Open: a larger word list.
 
 - **709 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/sync_plan.c` merges sorted source and target listings
