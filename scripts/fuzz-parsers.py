@@ -55,6 +55,7 @@ TARGETS = {
     "graph": ["user/runtime/graph.c"],
     "huffman": ["user/runtime/huffman.c"],
     "rgrep": ["-iquote", "user/runtime/posix", "user/runtime/rgrep_engine.c", "user/runtime/regex.c"],
+    "jfmt": ["lib/json_format.c", "lib/bigint.c"],
 }
 
 
@@ -298,6 +299,11 @@ def seeds(name):
         yield "basic", b"*.c\nerr[o]r\nno error here\nerror: line 2\n\nwarn\n"
         yield "extended", b"\x2b[!a-c]*.[ch]\n(ab|cd)+e$\nababe\ncdx\n"
         yield "globs", b"[]a]?*[!]-z]\n^$\n]aq-\n[\n\n"
+    elif name == "jfmt":
+        yield "document", b'{"b": [1, -0, 1.5e300, 2.5E-310, 1e400, 9007199254740993.0], "a": {"\\ud83d\\ude00": "\\u00e9\\n", "a": null, "a": true}}'
+        yield "numbers", b"[0.1, 1e23, 5e-324, 123456789012345678901234567890e-10, -0.0, 7e22, 4.9406564584124654e-324]"
+        yield "finite", b'{"z": [1e308, 2.2250738585072011e-308, "\\u0000\\u001f\\u007f", "\\ud800x"], "y": {}}'
+        yield "invalid", b'{"a": [1, 2,\n "b" "\\ud800\\u12"'
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

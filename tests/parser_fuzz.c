@@ -76,9 +76,30 @@
 #include "../user/runtime/huffman.h"
 #elif FUZZ_KIND == 37
 #include "../user/runtime/rgrep_engine.h"
+#elif FUZZ_KIND == 38
+#include "json_format.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 38
+struct fuzz_jfmt {
+    char data[6 * 16384 + 64]; /* \u escapes make text at most six times longer */
+    size_t used;
+    bool full;
+};
+static bool fuzz_jfmt_collect(void *context, const char *data, size_t bytes)
+{
+    struct fuzz_jfmt *s = context;
+    if (bytes > sizeof(s->data) - s->used) {
+        s->full = true;
+        return true;
+    }
+    memcpy(s->data + s->used, data, bytes);
+    s->used += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 37
 static bool fuzz_rgrep_count(void *context, const char *data, size_t bytes)
@@ -1433,6 +1454,46 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
     } else {
         (void)rg_glob(text, text);
+    }
+#elif FUZZ_KIND == 38
+    /* jfmt (task 692): a document is read, written in four styles, and the
+     * compact sorted form is read again and must come back unchanged. */
+    static struct jf_node nodes[6 * 16384 / 2 + 34];
+    static char text[6 * 16384 + 64];
+    static struct jf_doc doc;
+    static struct fuzz_jfmt first, second;
+    if (size <= 16384) {
+        /* The documented budget: half a node per byte, text as large as the input. */
+        jf_init(&doc, nodes, (uint32_t)(size / 2 + 2), text, size + 1);
+        enum jf_status status = jf_parse(&doc, (const char *)data, size);
+        assert(status != JF_FULL);
+        if (status == JF_OK) {
+            for (int style = 0; style < 4; ++style) {
+                struct jf_style s = {style == 1 ? -1 : style, style == 3, (style & 1) != 0, style < 2};
+                first.used = 0;
+                first.full = false;
+                assert(jf_write(&doc, &s, fuzz_jfmt_collect, &first) && first.used && !first.full);
+            }
+            struct jf_style compact = {-1, false, true, true};
+            first.used = 0;
+            assert(jf_write(&doc, &compact, fuzz_jfmt_collect, &first) && !first.full);
+            /* Like json.dumps, an overflowing number is written as Infinity,
+             * which strict JSON refuses: only other output must read back. */
+            bool infinite = false;
+            for (size_t i = 0; i + 8 <= first.used && !infinite; ++i) {
+                infinite = !memcmp(first.data + i, "Infinity", 8);
+            }
+            if (!infinite) {
+                jf_init(&doc, nodes, (uint32_t)(first.used / 2 + 2), text, first.used + 1);
+                assert(jf_parse(&doc, first.data, first.used) == JF_OK);
+                second.used = 0;
+                second.full = false;
+                assert(jf_write(&doc, &compact, fuzz_jfmt_collect, &second));
+                assert(second.used == first.used && !memcmp(second.data, first.data, first.used));
+            }
+        } else {
+            assert(doc.error.message && doc.error.offset <= size && doc.error.line && doc.error.column);
+        }
     }
 #endif
     return 0;

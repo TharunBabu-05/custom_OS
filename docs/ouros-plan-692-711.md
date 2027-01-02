@@ -48,8 +48,21 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 13 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 14 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **692 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `lib/json_format.c` reads JSON as CPython's scanner does, with the same
+  error messages, lines, columns and character offsets, and writes it as
+  `json.dumps` does: indent, tabs, compact separators, sorted keys and
+  ASCII or `-u` UTF-8 output. Numbers print as Python's repr of the
+  nearest double, computed exactly with `lib/bigint.c`. A repeated key
+  keeps its first position and its last value. `jfmt` also checks only
+  with `-q`. Host cases (9,483): 9,156 numbers and 270 documents in 9
+  styles from Python, and 43 error positions from CPython 3.12.10. Fuzz
+  target `jfmt`: the compact sorted form reads back unchanged. QEMU
+  checks every style and two error positions. Open: NaN and Infinity in
+  input, which Python accepts.
 
 - **710 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/pwgen.c` draws from `uos_random` by rejection, with no

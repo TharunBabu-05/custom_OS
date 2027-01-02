@@ -995,6 +995,35 @@ def check_upwgen(guest):
     run(guest, "upwgen -p 3 -B", [r"^Usage: upwgen"], status=2)
     print("PASS: upwgen classes, -B, passphrases and entropy against Python's exact count.", flush=True)
 
+
+def check_jfmt(guest):
+    """Task 692: jfmt writes what Python's json.dumps writes, and reports
+    json.loads's error positions. Expected lines were computed with Python."""
+    # A repeated key keeps its first position and takes its last value.
+    run(guest, """echo '{"b":[1,-0,1e5],"a":{"x":null},"b":"last"}' > /tmp/jf1""")
+    run(guest, "jfmt /tmp/jf1", [r'^\{$', r'^    "b": "last",$', r'^    "a": \{$', r'^        "x": null$',
+                                 r'^    \}$', r'^\}$'])
+    run(guest, "jfmt -c -s /tmp/jf1", [r'^\{"a":\{"x":null\},"b":"last"\}$'])
+    run(guest, "jfmt -q /tmp/jf1")
+    # Numbers become Python's repr of the nearest double. The shell reads a
+    # backslash as an escape even in single quotes, so \u is written \\u.
+    run(guest, r"""echo '[1e5,0.1,1e23,-0.0,1e400,"\\u00e9"]' > /tmp/jf2""")
+    run(guest, "jfmt -c /tmp/jf2", [r'^\[100000\.0,0\.1,1e\+23,-0\.0,Infinity,"\\u00e9"\]$'])
+    run(guest, """echo '{"k":[1,{"z":2}]}' | jfmt -i 2""", [r'^\{$', r'^  "k": \[$', r'^    1,$', r'^    \{$',
+                                                             r'^      "z": 2$', r'^    \}$', r'^  \]$', r'^\}$'])
+    run(guest, """echo '{"k":[1,{"z":2}]}' | jfmt -t""", [r'^\{$', r'^\t"k": \[$', r'^\t\t1,$', r'^\t\t\{$',
+                                                           r'^\t\t\t"z": 2$', r'^\t\t\}$', r'^\t\]$', r'^\}$'])
+    # Errors: json.loads's message, line, column and character offset.
+    run(guest, """echo '{"a": [1, 2 3]}' > /tmp/jf3""")
+    run(guest, "jfmt /tmp/jf3", [r"^jfmt: Expecting ',' delimiter: line 1 column 13 \(char 12\)$"], status=1)
+    write(guest, "/tmp/jf4", ["'{'", """'  "a": 1'""", """'  "b" 2'""", "'}'"])
+    run(guest, "jfmt -q /tmp/jf4", [r"^jfmt: Expecting ',' delimiter: line 3 column 3 \(char 13\)$"], status=1)
+    run(guest, "jfmt -i x /tmp/jf1", [r"^Usage: jfmt"], status=2)
+    for i in range(1, 5):
+        guest.send(f"rm /tmp/jf{i}")
+    print("PASS: jfmt indent, compact, sorted, tab and repr numbers as json.dumps, and json.loads error positions.",
+          flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -1018,7 +1047,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "rgrep": check_rgrep,
             "tree": check_tree,
             "usync": check_usync,
-            "upwgen": check_upwgen}
+            "upwgen": check_upwgen,
+            "jfmt": check_jfmt}
 
 
 def main():
