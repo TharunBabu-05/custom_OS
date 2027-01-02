@@ -36,7 +36,7 @@
     },
     "RISC-V 64": {
       "maturity": "partial",
-      "source_sha256": "0b78fe79896c5483b83a88970ce704e6205a60eed0f8b097d42b36fd3657eed9",
+      "source_sha256": "5266ef1f95153078308f298082e5bf81beccd02ea6b0f9ea1314a6748fcc2572",
       "physical_captures": 0,
       "documentation_links": 1,
       "last_capture": null,

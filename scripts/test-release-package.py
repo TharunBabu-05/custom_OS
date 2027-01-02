@@ -395,7 +395,8 @@ def verify_package(target, archive, sidecar, output, compiler, checks, *, pi_tes
             checks["Signed A/B recovery"] = "PASS"
         else:
             kernel = extracted / KERNELS[target]
-            CROSS["run"](target, disk, output, checks, kernel=kernel, v7=True)
+            marker = "OurOS: RV64 shared process, syscall and VFS core" if target == "riscv64" else None
+            CROSS["run"](target, disk, output, checks, kernel=kernel, v7=True, boot_marker=marker)
             if target == "aarch64":
                 aarch_capabilities(disk, kernel, output, checks)
                 hv = runpy.run_path(str(ROOT / "scripts/test-ourhv-qemu.py"))

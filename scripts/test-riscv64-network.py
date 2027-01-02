@@ -9,6 +9,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
 
+NETWORK = runpy.run_path(str(Path(__file__).with_name("riscv64_network_fixture.py")))
 
 ROOT = Path(__file__).resolve().parents[1]
 BODY = b"rv64-http-fixture-body\n"
@@ -89,7 +90,6 @@ def guest(qemu, kernel, disk, log, forwarding=""):
 
 
 def shared_ipv4(qemu, kernel, build):
-    fixtures = runpy.run_path(str(ROOT/"scripts/test-riscv64.py"))
     Guest = runpy.run_path(str(ROOT/"scripts/test-release-qemu.py"))["ReleaseGuest"]
     disk = build/"OurOS-QEMU-RV64-root.img"
     with socket.create_server(("127.0.0.1", 0)) as network:
@@ -106,9 +106,9 @@ def shared_ipv4(qemu, kernel, build):
             g.wait("OurOS EL0 shell")
             with network.accept()[0] as peer:
                 peer.settimeout(10)
-                fixtures["net_check"](peer)
+                NETWORK["net_check"](peer)
                 g.send("run /boot/RVUDP.ELF")
-                fixtures["udp_echo"](peer)
+                NETWORK["udp_echo"](peer)
                 g.wait("PASS: RV64 EL0 UDP payload and checksum verified.")
                 g.wait(r"^child exit=0$")
                 g.app("run /boot/RVTCP.ELF", "PASS: RV64 TCP loopback, numbered readiness, short read, half-close and cleanup.")
@@ -119,8 +119,8 @@ def shared_ipv4(qemu, kernel, build):
     print("PASS: shared RV64 IPv4, wire UDP, and TCP readiness and cleanup.")
 
 
-def main(qemu, kernel, build, *, shared=False):
-    cleanup = "App resources restored; monitor ready." if shared else "restored allocator baseline"
+def main(qemu, kernel, build):
+    cleanup = "App resources restored; monitor ready."
     with TemporaryDirectory(dir=build) as temp:
         work = Path(temp)
         context, ca = certificates(work)
@@ -130,8 +130,7 @@ def main(qemu, kernel, build, *, shared=False):
         make_disk(disk, build/"data-v5.bin", apps+[ca])
         with http_server() as plain, http_server(context) as secure:
             with guest(qemu, kernel, disk, build/"rv64-http.log") as g:
-                if shared:
-                    g.wait("OurOS: RV64 shared process, syscall and VFS core")
+                g.wait("OurOS: RV64 shared process, syscall and VFS core")
                 g.wait("OurOS EL0 shell")
                 g.app(f"run /boot/HTTPGET.ELF {GUEST_HOST} {plain} {NAME} /check",
                       r"^"+BODY.decode().strip()+r"$")
@@ -140,13 +139,8 @@ def main(qemu, kernel, build, *, shared=False):
                 g.app(f"run /boot/HTTPGET.ELF {GUEST_HOST} {secure} wrong.fixture.test /check 1 /boot/QTESTRCA.DER",
                       r"^HTTPS certificate hostname rejected\.$", status=1, timeout=40)
                 g.send("exit")
-                if shared:
-                    g.wait(cleanup)
-                    g.wait("VirtIO-net PLIC interrupt acknowledged")
-                else:
-                    g.wait("VirtIO-net PLIC interrupt acknowledged")
-                    g.wait("socket readiness parked on interrupts and deadlines")
-                    g.wait(cleanup)
+                g.wait(cleanup)
+                g.wait("VirtIO-net PLIC interrupt acknowledged")
                 assert g.process.wait(timeout=10)==0
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
@@ -156,8 +150,7 @@ def main(qemu, kernel, build, *, shared=False):
             bad_port = refused.getsockname()[1]
             with guest(qemu, kernel, disk, build/"rv64-tcp-wire.log",
                        f",hostfwd=tcp:127.0.0.1:{port}-192.0.2.2:7000") as g:
-                if shared:
-                    g.wait("OurOS: RV64 shared process, syscall and VFS core")
+                g.wait("OurOS: RV64 shared process, syscall and VFS core")
                 g.wait("OurOS EL0 shell")
                 g.app(f"run /boot/RVTCP.ELF {bad_port}", "PASS: RV64 TCP connect failed on a closed port")
                 g.expect("run /boot/TCPSRV.ELF 7000 10", "tcpsrv: listening on port 7000")
@@ -181,12 +174,10 @@ if __name__ == "__main__":
     parser.add_argument("qemu", type=Path)
     parser.add_argument("kernel", type=Path)
     parser.add_argument("build", type=Path)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--shared-ipv4", action="store_true", help="Run the shared-core IPv4 fixture")
-    mode.add_argument("--shared", action="store_true", help="Qualify HTTP and TLS on the shared runtime")
+    parser.add_argument("--shared-ipv4", action="store_true", help="Run the shared-core IPv4 fixture")
     args = parser.parse_args()
     paths = [path.resolve(strict=True) for path in (args.qemu, args.kernel, args.build)]
     if args.shared_ipv4:
         shared_ipv4(*paths)
     else:
-        main(*paths, shared=args.shared)
+        main(*paths)

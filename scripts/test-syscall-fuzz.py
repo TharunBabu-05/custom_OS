@@ -121,9 +121,9 @@ def campaign(guest, arch, seconds, seed):
 
 def run_arch(arch, image, seconds, seed, work, riscv_shared):
     disk = work / f"{arch}.img"
-    shared = arch == "riscv64" and riscv_shared is not None
+    rv64 = arch == "riscv64"
     kernel = None
-    if shared:
+    if rv64 and riscv_shared is not None:
         source = riscv_shared / "OurOS-QEMU-RV64-root.img"
         kernel = riscv_shared / "OurOS-QEMU-RV64.img"
     else:
@@ -133,7 +133,7 @@ def run_arch(arch, image, seconds, seed, work, riscv_shared):
     if arch == "aarch64" and coverage.exists():
         kernel = coverage
     with CROSS["start"](arch, disk, work / f"{arch}-fuzz.log", kernel) as guest:
-        if shared:
+        if rv64:
             guest.wait("OurOS: RV64 shared process, syscall and VFS core", 60)
         CROSS["shell"](guest, arch)
         if arch == "x86_64":
@@ -144,7 +144,7 @@ def run_arch(arch, image, seconds, seed, work, riscv_shared):
         for line in entries(CORPUS / "conformance.txt"):
             text, *expected = line.split()
             per_arch = dict(item.split(":", 1) for item in expected if ":" in item)
-            listed = per_arch.get("aarch64" if shared else arch) if per_arch else expected[0]
+            listed = per_arch.get(arch) if per_arch else expected[0]
             if listed is None:
                 raise RuntimeError(f"{arch}: conformance.txt has no result for {text}")
             checks.append((text, [int(value) for value in listed.split(",")]))
@@ -166,7 +166,7 @@ def main():
     cli.add_argument("--seconds", type=int, default=60)
     cli.add_argument("--seed", type=int, default=int(time.time()) % 100000)
     cli.add_argument("--arch", default=",".join(CROSS["ARCH"]))
-    cli.add_argument("--riscv-shared", type=Path, metavar="BUILD_DIR", help="Check shared RV64 against the common ABI")
+    cli.add_argument("--riscv-shared", type=Path, metavar="BUILD_DIR", help="Use the RV64 images from this build directory")
     args = cli.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     results, errors = {}, []

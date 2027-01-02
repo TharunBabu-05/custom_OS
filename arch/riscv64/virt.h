@@ -14,11 +14,7 @@ enum { RV_A1 = 11, RV_A2, RV_A3, RV_A4, RV_A5 };
 #define RV_FIXTURE_TLS UINT64_C(0x5678)
 #define RV_FIXTURE_TLS_RETURN UINT64_C(0x1234)
 #define RV_KERNEL UINT64_C(0x80200000)
-#ifdef OUROS_RV64_SHARED_CORE
 #define RV_ARENA UINT64_C(0x80c00000)
-#else
-#define RV_ARENA UINT64_C(0x80600000)
-#endif
 #define RV_ARENA_BYTES (32UL * 1024 * 1024)
 #define RV_SIP_SOFT (1UL << 1)
 #define RV_SIP_TIMER (1UL << 5)
@@ -80,16 +76,10 @@ void rv_user_init(const uint64_t *kernel_root);
 extern unsigned char process_arch_return[];
 struct memory_range;
 struct platform_boot;
-#ifdef OUROS_RV64_SHARED_CORE
 void rv_shared_boot(const struct platform_boot *, const struct memory_range *);
 unsigned rv_shared_timer_interrupt(void);
 bool rv_shared_user_trap(struct exception_frame *);
 void rv_smp_send_ipi(unsigned hart);
-#else
-void rv_runtime_boot(const uint64_t *kernel_root, const struct platform_boot *, const struct memory_range *arena);
-bool rv_runtime_active(void);
-unsigned rv_runtime_trap(struct exception_frame *frame);
-#endif
 struct platform_ops;
 extern const struct platform_ops rv_platform_ops;
 void rv_user_run(unsigned slot);

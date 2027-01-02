@@ -7,10 +7,8 @@
 #include "mmu.h"
 #include "task.h"
 #include "irq.h"
-#ifdef OUROS_RV64_SHARED_CORE
 #include "network_worker.h"
 #include "process.h"
-#endif
 
 extern void rv_vector(void);
 extern char __text_end[], __bss_end[];
@@ -125,11 +123,9 @@ void rv_wait_irq(uint64_t deadline)
 }
 
 static struct exception_frame *user_frames[RV_HARTS];
-#ifdef OUROS_RV64_SHARED_CORE
 static struct {
     uint64_t sp, tp;
 } broker_registers[RV_HARTS];
-#endif
 
 _Static_assert(offsetof(struct fp_state, fpsr) == RV_FP_FCSR, "RV64 FP state layout");
 
@@ -152,13 +148,8 @@ void arch_user_registers_save(uint64_t *sp, uint64_t *thread_pointer)
 {
     unsigned hart = rv_hart();
     const struct exception_frame *frame = user_frames[hart];
-#ifdef OUROS_RV64_SHARED_CORE
     *sp = frame ? frame->regs[RV_SP] : broker_registers[hart].sp;
     *thread_pointer = frame ? frame->regs[RV_TP] : broker_registers[hart].tp;
-#else
-    *sp = frame ? frame->regs[RV_SP] : 0;
-    *thread_pointer = frame ? frame->regs[RV_TP] : 0;
-#endif
 }
 
 void arch_user_registers_restore(uint64_t sp, uint64_t thread_pointer)
@@ -168,13 +159,10 @@ void arch_user_registers_restore(uint64_t sp, uint64_t thread_pointer)
     if (frame) {
         frame->regs[RV_SP] = sp;
         frame->regs[RV_TP] = thread_pointer;
-    }
-#ifdef OUROS_RV64_SHARED_CORE
-    else {
+    } else {
         broker_registers[hart].sp = sp;
         broker_registers[hart].tp = thread_pointer;
     }
-#endif
 }
 
 static unsigned dispatch_trap(struct exception_frame *frame)
@@ -188,7 +176,6 @@ static unsigned dispatch_trap(struct exception_frame *frame)
                     arm_timer(UINT64_MAX);
                     return 0;
                 }
-#ifdef OUROS_RV64_SHARED_CORE
                 if (irq_timer_running()) {
                     unsigned events = rv_shared_timer_interrupt();
                     if (arch_frame_to_user(frame) && !process_exception(frame, events, true)) {
@@ -198,35 +185,20 @@ static unsigned dispatch_trap(struct exception_frame *frame)
                 }
                 ++ticks;
                 arm_timer(ticks < 3 ? rv_time() + timer_frequency() / 100 : UINT64_MAX);
-#else
-                if (rv_runtime_active()) {
-                    arm_timer(UINT64_MAX);
-                    if (!arch_frame_to_user(frame)) { rv_fail("RV64 user timer interrupted supervisor"); }
-                    return rv_runtime_trap(frame);
-                }
-                arm_timer(
-                    __atomic_add_fetch(&ticks, 1, __ATOMIC_RELAXED) < 3 ? rv_time() + timer_frequency() / 100
-                                                                        : UINT64_MAX);
-#endif
                 return 0;
-            case 9: rv_plic_irq(rv_hart());
-#ifdef OUROS_RV64_SHARED_CORE
+            case 9:
+                rv_plic_irq(rv_hart());
                 if (arch_frame_to_user(frame) && network_worker_kicked()) {
                     (void)process_exception(frame, IRQ_USER_WAKE, true);
                 }
-#endif
                 return 0;
             default: rv_fail("unexpected supervisor interrupt");
         }
     }
     if (!arch_frame_to_user(frame)) { rv_fail("supervisor exception"); }
-#ifdef OUROS_RV64_SHARED_CORE
     if (frame->scause == RV_CAUSE_USER_ECALL) { frame->sepc += 4; }
     if (process_exception(frame, 0, true)) { return 0; }
     if (frame->scause == RV_CAUSE_USER_ECALL) { frame->sepc -= 4; }
-#else
-    if (rv_runtime_active()) { return rv_runtime_trap(frame); }
-#endif
     return rv_user_trap(frame);
 }
 
@@ -253,11 +225,7 @@ unsigned rv_trap(struct exception_frame *frame)
     unsigned hart = rv_hart();
     struct exception_frame *previous = user_frames[hart];
     user_frames[hart] = frame;
-#ifdef OUROS_RV64_SHARED_CORE
     unsigned result = rv_shared_user_trap(frame) ? 0 : dispatch_trap(frame);
-#else
-    unsigned result = dispatch_trap(frame);
-#endif
     user_frames[hart] = previous;
     return result;
 }
@@ -426,13 +394,11 @@ void rv_boot(unsigned long hart, const void *dtb)
         unsigned page = (unsigned)((address - RV_KERNEL) / RV_PAGE);
         kernel_pages[page / 512][page % 512] = leaf(address, address < (uintptr_t)__text_end ? 10 : 6);
     }
-#ifdef OUROS_RV64_SHARED_CORE
     _Static_assert(TASK_GUARD_BYTES == RV_PAGE, "RV64 task stack guard size");
     for (unsigned i = 0; i < TASK_STACK_COUNT; ++i) {
         unsigned guard = ((uintptr_t)task_stacks[i] - RV_KERNEL) / RV_PAGE;
         kernel_pages[guard / 512][guard % 512] = 0;
     }
-#endif
     for (uint64_t address = RV_ARENA; address < RV_ARENA + RV_ARENA_BYTES; address += 1UL << 21) {
         ram[(address >> 21) & 511] = leaf(address, 6);
     }
@@ -442,11 +408,7 @@ void rv_boot(unsigned long hart, const void *dtb)
     rv_print("PASS: Sv39 enabled, UART accessible\n");
     rv_plic_uart_init((unsigned)hart);
     if (selftest) { boot_selftest((unsigned)hart); }
-#ifdef OUROS_RV64_SHARED_CORE
     rv_shared_boot(&boot, &arena);
-#else
-    rv_runtime_boot(root, &boot, &arena);
-#endif
     platform_shutdown(rv_print, rv_platform_ops.shutdown, NULL);
     for (;;) { __asm__ volatile("wfi"); }
 }

@@ -8,7 +8,6 @@ try {
         Join-Path $ProjectRoot '.dist/msys-clang/clang64/bin/clang.exe'
     }
     if (!(Test-Path -LiteralPath $clang)) { $clang=(Get-Command clang -ErrorAction Stop).Source }
-    if ($Archive -and $SharedCore) { throw 'The shared-core build is not a release image yet' }
     $out=if ($SharedCore) { 'build/riscv64-shared' } else { 'build/riscv64-virt' }
     New-Item -ItemType Directory -Force -Path $out | Out-Null
     . "$PSScriptRoot/reproducible.ps1"
@@ -61,15 +60,10 @@ try {
         'kernel/process/elf_app.c'
         'kernel/syscall/policy.c'
     )
-    $kernelFlags=@()
-    if ($SharedCore) {
-        $lists=Import-PowerShellDataFile (Join-Path $PSScriptRoot 'kernel-sources.psd1')
-        $kernelSources+=$lists.RiscvShared
-        $kernelFlags+=@('-DOUROS_RV64_SHARED_CORE','-DOUROS_KERNEL_EXEC_VERIFY','-DOUROS_VIRTIO_RNG',
-                        '-Wl,--defsym=__rv_arena_base=0x80c00000')
-    } else {
-        $kernelSources+=@('arch/riscv64/runtime.c','arch/riscv64/runtime_syscall.c','arch/riscv64/runtime_vfs.c')
-    }
+    $lists=Import-PowerShellDataFile (Join-Path $PSScriptRoot 'kernel-sources.psd1')
+    $kernelSources+=$lists.RiscvShared
+    $kernelFlags=@('-DOUROS_RV64_SHARED_CORE','-DOUROS_KERNEL_EXEC_VERIFY','-DOUROS_VIRTIO_RNG',
+                   '-Wl,--defsym=__rv_arena_base=0x80c00000')
     & $clang @flags @link @kernelFlags -DOUROS_ARCH_RISCV64 -include $sourceHeader '-Wl,-T,linker/riscv64-virt.ld' @kernelSources -o $elf
     if ($LASTEXITCODE) { throw 'RV64 build failed' }
     $python=$null
@@ -136,14 +130,12 @@ try {
     & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_smp.c $runtime -o $smpCheck
     if ($LASTEXITCODE) { throw 'RV64 SMP fixture build failed' }
     $applications+=$smpCheck
-    $fixtureFlags=@()
-    if ($SharedCore) { $fixtureFlags+='-DOUROS_RV64_SHARED_CORE' }
     $v7Check="$out/RVV7.ELF"
-    & $clang @flags @link @fixtureFlags -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_storage.c $runtime -o $v7Check
+    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_storage.c $runtime -o $v7Check
     if ($LASTEXITCODE) { throw 'RV64 v7 fixture build failed' }
     $applications+=$v7Check
     $mapCheck="$out/RVMAP.ELF"
-    & $clang @flags @link @fixtureFlags -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_mapping.c $runtime -o $mapCheck
+    & $clang @flags @link -Iuser/runtime '-Wl,-T,user/runtime/user-riscv64.ld,-u,_start' tests/riscv64_mapping.c $runtime -o $mapCheck
     if ($LASTEXITCODE) { throw 'RV64 mapping fixture build failed' }
     $applications+=$mapCheck
     $mixedPoll="$out/MIXPOLL.ELF"
@@ -222,30 +214,15 @@ try {
     [IO.File]::WriteAllBytes((Join-Path $ProjectRoot $data),(New-OurOSDataPartition -Version 5))
     & $python scripts/image-riscv64.py $disk $data @applications --library $library
     if ($LASTEXITCODE) { throw 'RV64 FAT32 boot disk build failed' }
-    if ($Test -and $SharedCore) {
+    if ($Test) {
         & $python scripts/test-cross-arch.py --riscv-shared $out --report "$out/cross-arch.md"
         if ($LASTEXITCODE) { throw 'RV64 shared-core matrix failed' }
         $qemuDir=if ($QemuExe) { Split-Path -Parent $QemuExe } else { '' }
         $qemu=Find-Tool 'qemu-system-riscv64' $qemuDir
         & $python scripts/test-riscv64-network.py $qemu $image $out --shared-ipv4
         if ($LASTEXITCODE) { throw 'RV64 shared-core IPv4 checks failed' }
-        & $python scripts/test-riscv64-runtime.py $qemu $image $disk --host-compiler $clang --shared
-        if ($LASTEXITCODE) { throw 'RV64 shared-core runtime checks failed' }
-    } elseif ($Test) {
-        $qemuDir=if ($QemuExe) { Split-Path -Parent $QemuExe } else { '' }
-        $qemu=Find-Tool 'qemu-system-riscv64' $qemuDir
-        $testDisk="$out/rv64-persistence-test.img"
-        Copy-Item -LiteralPath $disk -Destination $testDisk -Force
-        try {
-            & $python scripts/test-riscv64.py $qemu $elf $testDisk write
-            if ($LASTEXITCODE) { throw 'RV64 ELF guest checks failed' }
-            & $python scripts/test-riscv64.py $qemu $image $testDisk reopen
-            if ($LASTEXITCODE) { throw 'RV64 flat image guest checks failed' }
-            & $python scripts/test-riscv64.py $qemu $image $testDisk reopen 1
-            if ($LASTEXITCODE) { throw 'RV64 single-hart checks failed' }
-        } finally { Remove-Item -LiteralPath $testDisk -ErrorAction SilentlyContinue }
         & $python scripts/test-riscv64-runtime.py $qemu $image $disk --host-compiler $clang
-        if ($LASTEXITCODE) { throw 'RV64 library rejection or v7 replay checks failed' }
+        if ($LASTEXITCODE) { throw 'RV64 shared-core runtime checks failed' }
     }
     Write-Output "Built $elf"
     if ($Archive) {

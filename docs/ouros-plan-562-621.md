@@ -431,7 +431,7 @@ what is still open.
   service teardown, INIT and container lifecycle. A single vnode table,
   broader mount targets and caches for other filesystem backends remain open.
 
-- **613 (2027-01-02), partial.** The RV64 supervisor vector now saves
+- **613 (2027-01-02), done.** The RV64 supervisor vector now saves
   the shared architecture frame, including x0, sepc, sstatus, scause
   and stval. Its C trap handlers consume that frame directly, including
   the fork, syscall replay and fault-report paths. Compile-time layout
@@ -461,8 +461,7 @@ what is still open.
   RV64 now saves FP state in the shared process format. The QEMU fixture
   verifies that first use clears the register file and control state, and
   that an unrelated illegal instruction takes the ordinary fault path.
-  `scripts/build-riscv64.ps1 -SharedCore -Test` builds a separate image and
-  boots the shared process, syscall and VFS core with one SBI user worker
+  `scripts/build-riscv64.ps1 -Test` boots the shared process, syscall and VFS core with one SBI user worker
   when a second hart is available. The worker has its own timer and saves
   user stack, thread pointer and FP context before returning to the broker. QEMU
   checks the shell, exec, user pointers, fork and `waitpid`, pipelines, and
@@ -477,9 +476,8 @@ what is still open.
   relocations, rejection of an unmapped relocation, read-only library text,
   and separate writable state in the two library clients. The matrix checks
   byte parity in a 48 KiB pipeline, early pipe closure, and dispatch on the
-  second hart. `scripts/test-syscall-fuzz.py --riscv-shared` replays the
-  regression corpus and checks the shared RV64 dispatcher against the
-  AArch64 conformance values. The shared build exposes `/dev/ourhv` through
+  second hart. The syscall fuzz harness replays the regression corpus
+  and checks RV64 against the common conformance values. The shared build exposes `/dev/ourhv` through
   the common descriptor and VFS paths. Its checkpoint test saves a four-hart
   guest to OurFS v7, restores guest memory and VirtIO state after reboot,
   rejects a corrupted checkpoint, and verifies the volume offline. The
@@ -487,29 +485,15 @@ what is still open.
   memory object. The RV64 fixture checks a page first touched after fork,
   private copy-on-write, PI mutexes, and a futex timeout. Platform reports,
   library rejection, and OurFS v7 journal recovery, descriptor writes and
-  read-only restart are covered on the shared image. The kernel-memory CI
-  job uses that image for the matrix and syscall conformance. The default
-  image cutover and old runtime removal remain open. The shared RV64 pipeline
-  now writes v7 redirection into an unnamed inode and publishes it only when
-  every stage succeeds. A failed or timed-out stage leaves the original file
-  intact. A staged append also refuses publication if another transaction
-  changed the volume before publication.
-  The RV64 build
-  and its one- and two-hart QEMU boot,
-  runtime, library, Wasm and filesystem suites passed. The shared
-  shell, exec, pointer containment, fork, pipeline and persistence
-  matrix passed on all three architectures. The architecture interface
-  check, AArch64 tickless and fair scheduling, and Pi 5 header build
-  also passed. RV64 replayed ten syscall regression inputs and matched
-  all 25 existing conformance verdicts, then ran 16,841 fuzz inputs
-  without timeouts or child faults. The RV64 runtime now implements
-  `waitpid` for a named child or any child, including `WNOHANG` and
-  encoded exit and fault status. Invalid result addresses leave the
-  child available for collection. QEMU exercised those cases and
-  verified that `WNOHANG` returns while a child's file-lock wait is
-  pending, and that a normal wait collects it after the lock timeout.
-  The remaining conformance differences and shared-core migration
-  are still open.
+  read-only restart are covered on the shared image. The default RV64
+  build, release packaging, kernel-memory CI job, and syscall conformance
+  now use the shared runtime. The architecture-specific process, syscall
+  and VFS runtime was removed. Pipeline redirection publishes an unnamed
+  v7 inode after every stage succeeds. Tests verify failed and timed-out
+  appends against the original 1 MiB file, read-only restart and offline
+  filesystem consistency. The release suite also exercises signed guided
+  installation, prior-image migration, backup and restore, mixed descriptor
+  readiness, TCP, HTTP and TLS.
 
 - **581 (2026-12-30), done on AArch64 QEMU.** A single eligible fair task on the boot
   CPU uses an absolute deadline instead of the periodic timer. The

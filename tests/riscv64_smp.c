@@ -33,8 +33,9 @@ static int consume(void)
 static int64_t run(const char *left, const char *right, unsigned seconds)
 {
     struct app_args args[2];
-    return app_args_parse(left, &args[0]) && app_args_parse(right, &args[1]) ? uos_pipe_chain(args, 2, seconds, 0, 0)
-                                                                             : UOS_ERROR;
+    return app_args_parse(left, &args[0]) && app_args_parse(right, &args[1])
+        ? uos_pipe_chain(args, 2, seconds, 0, UOS_PIPE_INHERIT_STREAMS)
+        : UOS_ERROR;
 }
 
 int app_main(void)
@@ -49,7 +50,9 @@ int app_main(void)
     for (unsigned i = 0; i < 3; ++i) {
         if (run("/boot/RVSMP.ELF p", "/boot/RVSMP.ELF c", 5)) { return 8; }
     }
-    if (run("/boot/RVSMP.ELF e", "/boot/RVSMP.ELF q", 5) || run("/boot/SPIN.ELF", "/boot/SPIN.ELF", 1) != 124) {
+    const int early_status = 74; /* Broken pipe on legacy stdout marks the stage's I/O as failed. */
+    if (run("/boot/RVSMP.ELF e", "/boot/RVSMP.ELF q", 5) != early_status ||
+        run("/boot/SPIN.ELF", "/boot/SPIN.ELF", 1) != 124) {
         return 9;
     }
     uos_puts("PASS: RV64 pipeline byte parity, backpressure, early close and timeout.\n");

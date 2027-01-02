@@ -26,11 +26,7 @@ int app_main(void)
         uos_call2(UOS_SYS_FUTEX_WAKE, (uintptr_t)shared, UOS_FUTEX_PI) != UOS_EACCES) {
         return 3;
     }
-#ifdef OUROS_RV64_SHARED_CORE
     if (uos_futex_wait(shared, 3, 1) != UOS_ETIMEDOUT) { return 4; }
-#else
-    if (uos_futex_wait(shared, 3, 1) != UOS_ERROR) { return 4; }
-#endif
     uos_puts("PASS: RV64 shared anonymous fork and private COW.\n");
     return 0;
 }

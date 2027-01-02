@@ -78,6 +78,17 @@ in the meantime.
   `uos_debug_regs` and core-dump register layouts in the ABI, and the 8-bit
   ASID allocator in `kernel/process/vm.c` (task 541 widens it).
 
+- **Stage 3 (2027-01-02), done.** RV64's default image and release package
+  boot the shared process, syscall and VFS core. The supervisor vector saves
+  the shared frame, a second hart runs user slices through SBI, and the
+  shared runtime exposes storage, networking and the RV64 OurHV backend.
+  The cross-architecture matrix, syscall conformance, and packaged-image
+  verification exercise the shared runtime. The previous RV64 runtime was
+  removed.
+- **Stage 4 (2027-01-02), in progress.** x86-64 can enter ring 3 and return
+  through the shared exception frame. The default x86-64 build still uses
+  its architecture-specific process and syscall runtime.
+
 ## Alternatives considered
 
 - **Keep three kernels:** rejected; every security fix needs three reviews.

@@ -13,6 +13,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 WASM = runpy.run_path(str(Path(__file__).with_name("wasm_fixtures.py")))
+NETWORK = runpy.run_path(str(Path(__file__).with_name("riscv64_network_fixture.py")))
 
 
 def verify_wasm(guest, writable):
@@ -256,8 +257,7 @@ def boot_with_network(image, disk, network, check, firmware, intel=False, usb_ke
                 raise RuntimeError("Unexpected v7 journal replay state")
             with network.accept()[0] as peer:
                 peer.settimeout(20)
-                verify = runpy.run_path(str(Path(__file__).with_name("test-riscv64.py")))["net_check"]
-                verify(peer, "x86_64", model="e1000" if intel else "VirtIO-net")
+                NETWORK["net_check"](peer, "x86_64", model="e1000" if intel else "VirtIO-net")
                 guest.send("run /boot/X86NET.ELF")
                 net_socket_echo(peer)
                 print(guest.wait("PASS: x86_64 EL0 UDP and TCP sockets verified.", 45))
@@ -271,7 +271,7 @@ def boot_with_network(image, disk, network, check, firmware, intel=False, usb_ke
                             guest.wait("e1000 link down", 10)
                             qmp_request(channel, "set_link", {"name": "eth0", "up": True})
                             guest.wait("e1000 link up", 10)
-                    verify(peer, "x86_64", model="e1000 after link recovery")
+                    NETWORK["net_check"](peer, "x86_64", model="e1000 after link recovery")
             if monitor_port and check == "uefi":
                 with socket.create_connection(("127.0.0.1", monitor_port), timeout=10) as monitor:
                     with monitor.makefile("rwb") as channel:

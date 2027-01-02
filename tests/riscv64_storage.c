@@ -1,11 +1,7 @@
 #include "user.h"
 
 enum { STREAM_BLOCK = 4096, STREAM_BLOCKS = 256 };
-#ifdef OUROS_RV64_SHARED_CORE
 enum { STREAM_IO = 512 };
-#else
-enum { STREAM_IO = STREAM_BLOCK };
-#endif
 static char stream_data[STREAM_BLOCK];
 
 static int stream_check(const char *mode)
@@ -16,11 +12,7 @@ static int stream_check(const char *mode)
         if (!app_args_parse("/boot/RVV7.ELF hold", &stages[0]) || !app_args_parse("/boot/CAT.ELF", &stages[1])) {
             return 10;
         }
-#ifdef OUROS_RV64_SHARED_CORE
         if (uos_pipe_chain(stages, 2, 2, &io, UOS_PIPE_APPEND | UOS_PIPE_INHERIT_STREAMS) != 124) { return 11; }
-#else
-        if (uos_pipeline_append(&stages[0], &stages[1], 2, &io) != 124) { return 11; }
-#endif
         uos_puts("PASS: timed-out staged append was discarded.\n");
         return 0;
     }
@@ -82,10 +74,6 @@ int app_main(void)
     const char path[] = "/data/docs/descriptor";
     int64_t file = uos_open(path, UOS_READ | UOS_WRITE | UOS_CREATE | UOS_TRUNC);
     if (file < 0) { return 1; }
-#ifndef OUROS_RV64_SHARED_CORE
-    /* The legacy runtime denies a second open and a rename while the writer holds the path. */
-    if (uos_open(path, UOS_READ) != UOS_EBUSY || uos_rename("/data/docs", "/data/elsewhere") != UOS_EBUSY) { return 1; }
-#endif
     if (uos_write_file((uint64_t)file, "a", 1) != 1 || uos_seek((uint64_t)file, 3, UOS_SEEK_SET) != 3 ||
         uos_write_file((uint64_t)file, "z", 1) != 1 || uos_close((uint64_t)file)) {
         return 1;

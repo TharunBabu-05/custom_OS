@@ -3,10 +3,11 @@
 
 int app_main(void)
 {
+    /* Both runtimes reject executable mmap before the JIT sealing step. */
     int64_t rwx = uos_mmap(NULL, 4096, UOS_READ | UOS_WRITE | UOS_PROT_EXEC, UOS_MAP_PRIVATE | UOS_MAP_ANON, 0, 0);
-    if (rwx != UOS_EACCES) { return 1; }
+    if (rwx != UOS_ERROR && rwx != UOS_EACCES) { return 1; }
     int64_t plain = uos_mmap(NULL, 4096, UOS_READ | UOS_PROT_EXEC, UOS_MAP_PRIVATE | UOS_MAP_ANON, 0, 0);
-    if (plain != UOS_EACCES) { return 2; }
+    if (plain != UOS_ERROR && plain != UOS_EACCES) { return 2; }
     int64_t addr = uos_mmap(NULL, 4096, UOS_READ | UOS_WRITE, UOS_MAP_PRIVATE | UOS_MAP_ANON | UOS_MAP_JIT, 0, 0);
     if (addr <= 0) { return 3; }
     uint8_t *code = (uint8_t *)(uintptr_t)addr;

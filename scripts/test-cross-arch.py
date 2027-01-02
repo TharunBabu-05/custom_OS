@@ -134,12 +134,11 @@ def main():
     work = Path(tempfile.mkdtemp(dir=args.report.parent))
     sources = {"aarch64": args.image, **{arch: ROOT / path for arch, path in DISKS.items()}}
     architectures = ARCH if args.image else ("riscv64",)
-    rv_options = {}
+    rv_options = {"boot_marker": "OurOS: RV64 shared process, syscall and VFS core"}
     if args.riscv_shared:
         shared = args.riscv_shared.resolve()
         sources["riscv64"] = shared / "OurOS-QEMU-RV64-root.img"
-        rv_options = {"kernel": shared / "OurOS-QEMU-RV64.img",
-                      "boot_marker": "OurOS: RV64 shared process, syscall and VFS core"}
+        rv_options["kernel"] = shared / "OurOS-QEMU-RV64.img"
     reports = {}
     errors = []
     with tempfile.TemporaryDirectory(dir=work) as raw:
