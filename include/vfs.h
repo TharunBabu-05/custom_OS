@@ -107,6 +107,8 @@ bool vfs_on_v7(const char *canonical);
 void vfs_v7_drop_inode(unsigned);
 unsigned vfs_v7_file_id(const char *path);
 enum fs_result vfs_v7_read_inode(unsigned, uint64_t, void *, size_t, size_t *);
+enum fs_result vfs_v7_stage_output(const char *path, bool append, unsigned *id, uint64_t *size);
+enum fs_result vfs_v7_publish_output(const char *path, unsigned id, bool replace);
 enum fs_result vfs_v7_copy_from(uint64_t owner, uint64_t handle, const char *absolute, uint32_t size);
 enum fs_result vfs_v7_patch_inode(unsigned, const char *, uint64_t, uint64_t, const void *, size_t);
 uint64_t vfs_v7_revision(void);

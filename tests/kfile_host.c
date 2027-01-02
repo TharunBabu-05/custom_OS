@@ -831,6 +831,38 @@ static void v7_name_cache(void)
         "PASS: V7 positive/negative name cache, write size refresh, rename, unlink, credential and permission isolation.");
 }
 
+static void v7_staged_output(void)
+{
+    const char *path = "/data/pipe-output";
+    uint64_t handle;
+    size_t count;
+    char bytes[16];
+    unsigned flags = KFILE_WRITE | KFILE_CREATE | KFILE_STAGE;
+    assert(kfile_open(1, "/", path, flags | KFILE_EXCL, &handle) == FS_OK);
+    assert(kfile_write(1, handle, "discard", 7, &count) == FS_OK && count == 7);
+    assert(vfs_read(path, 0, bytes, sizeof(bytes), &count) == FS_NOT_FOUND);
+    assert(kfile_close(1, handle) == FS_OK);
+    assert(vfs_read(path, 0, bytes, sizeof(bytes), &count) == FS_NOT_FOUND);
+
+    assert(vfs_write(path, "old", 3) == FS_OK);
+    assert(kfile_open(1, "/", path, flags | KFILE_APPEND, &handle) == FS_OK);
+    assert(kfile_write(1, handle, "+new", 4, &count) == FS_OK && count == 4);
+    assert(vfs_read(path, 0, bytes, sizeof(bytes), &count) == FS_OK && count == 3 && !memcmp(bytes, "old", count));
+    assert(kfile_publish_stage(1, handle) == FS_OK);
+    assert(kfile_close(1, handle) == FS_OK);
+    assert(vfs_read(path, 0, bytes, sizeof(bytes), &count) == FS_OK && count == 7 && !memcmp(bytes, "old+new", count));
+
+    assert(kfile_open(1, "/", path, flags | KFILE_APPEND, &handle) == FS_OK);
+    assert(kfile_write(1, handle, "+stale", 6, &count) == FS_OK && count == 6);
+    assert(vfs_write(path, "updated", 7) == FS_OK);
+    assert(kfile_publish_stage(1, handle) == FS_BUSY);
+    assert(kfile_close(1, handle) == FS_OK);
+    assert(vfs_read(path, 0, bytes, sizeof(bytes), &count) == FS_OK && count == 7 && !memcmp(bytes, "updated", count));
+    assert(vfs_remove(path, false) == FS_OK && vfs_data_v7_check() == FS_OK);
+    assert(!kfile_count() && heap_check());
+    puts("PASS: staged output keeps failed writes private, appends on success and refuses stale publication.");
+}
+
 static void v7_image_cache(void)
 {
     static unsigned char expected[PAGE_SIZE], readback[PAGE_SIZE];
@@ -976,6 +1008,7 @@ int main(int argc, char **argv)
         vfs_mount_data(&disk) == FS_OK);
     if (is_v7) {
         v7_name_cache();
+        v7_staged_output();
         v7_image_cache();
         v7_large_read();
         v7_wide_write();

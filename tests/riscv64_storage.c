@@ -1,17 +1,26 @@
 #include "user.h"
 
 enum { STREAM_BLOCK = 4096, STREAM_BLOCKS = 256 };
+#ifdef OUROS_RV64_SHARED_CORE
+enum { STREAM_IO = 512 };
+#else
+enum { STREAM_IO = STREAM_BLOCK };
+#endif
 static char stream_data[STREAM_BLOCK];
 
 static int stream_check(const char *mode)
 {
     if (mode[0] == 't') {
-        struct app_args produce, consume;
+        struct app_args stages[2];
         const struct uos_stdio io = {.output = "/data/stream"};
-        if (!app_args_parse("/boot/RVV7.ELF hold", &produce) || !app_args_parse("/boot/CAT.ELF", &consume)) {
+        if (!app_args_parse("/boot/RVV7.ELF hold", &stages[0]) || !app_args_parse("/boot/CAT.ELF", &stages[1])) {
             return 10;
         }
-        if (uos_pipeline_append(&produce, &consume, 2, &io) != 124) { return 11; }
+#ifdef OUROS_RV64_SHARED_CORE
+        if (uos_pipe_chain(stages, 2, 2, &io, UOS_PIPE_APPEND | UOS_PIPE_INHERIT_STREAMS) != 124) { return 11; }
+#else
+        if (uos_pipeline_append(&stages[0], &stages[1], 2, &io) != 124) { return 11; }
+#endif
         uos_puts("PASS: timed-out staged append was discarded.\n");
         return 0;
     }
@@ -19,7 +28,9 @@ static int stream_check(const char *mode)
         unsigned blocks = mode[0] == 'w' ? STREAM_BLOCKS : 16;
         for (unsigned i = 0; i < blocks; ++i) {
             for (unsigned j = 0; j < sizeof(stream_data); ++j) { stream_data[j] = (char)(i * 17 + j * 3); }
-            if (uos_write(stream_data, sizeof(stream_data)) != sizeof(stream_data)) { return 4; }
+            for (unsigned at = 0; at < sizeof(stream_data); at += STREAM_IO) {
+                if (uos_write(stream_data + at, STREAM_IO) != STREAM_IO) { return 4; }
+            }
         }
         if (mode[0] == 'h') {
             for (;;) { __asm__ volatile("" ::: "memory"); }
@@ -29,12 +40,14 @@ static int stream_check(const char *mode)
     int64_t file = uos_open("/data/stream", UOS_READ);
     if (file < 0) { return 5; }
     for (unsigned i = 0; i < STREAM_BLOCKS; ++i) {
-        if (uos_read((uint64_t)file, stream_data, sizeof(stream_data)) != sizeof(stream_data)) { return 6; }
+        for (unsigned at = 0; at < sizeof(stream_data); at += STREAM_IO) {
+            if (uos_read((uint64_t)file, stream_data + at, STREAM_IO) != STREAM_IO) { return 6; }
+        }
         for (unsigned j = 0; j < sizeof(stream_data); ++j) {
             if ((unsigned char)stream_data[j] != (unsigned char)(i * 17 + j * 3)) { return 8; }
         }
     }
-    if (uos_read((uint64_t)file, stream_data, sizeof(stream_data)) != 0 || uos_close((uint64_t)file)) { return 9; }
+    if (uos_read((uint64_t)file, stream_data, STREAM_IO) != 0 || uos_close((uint64_t)file)) { return 9; }
     uos_puts("PASS: RV64 staged pipeline retained every byte of the 1 MiB file.\n");
     return 0;
 }

@@ -489,11 +489,11 @@ what is still open.
   library rejection, and OurFS v7 journal recovery, descriptor writes and
   read-only restart are covered on the shared image. The kernel-memory CI
   job uses that image for the matrix and syscall conformance. The default
-  image cutover and old runtime removal remain open. A 1 MiB redirection
-  probe with 512-byte pipe writes completed on the shared image, but a later
-  pipeline that exited with status 7 still modified the append destination.
-  The default image's release suite requires the original file to survive
-  that failure.
+  image cutover and old runtime removal remain open. The shared RV64 pipeline
+  now writes v7 redirection into an unnamed inode and publishes it only when
+  every stage succeeds. A failed or timed-out stage leaves the original file
+  intact. A staged append also refuses publication if another transaction
+  changed the volume before publication.
   The RV64 build
   and its one- and two-hart QEMU boot,
   runtime, library, Wasm and filesystem suites passed. The shared

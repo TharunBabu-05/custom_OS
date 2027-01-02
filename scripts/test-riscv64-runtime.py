@@ -120,27 +120,30 @@ def volume_check(qemu, kernel, disk, work, compiler, *, shared=False):
     print("PASS: RV64 v7 journal replay, revision persistence, read-only restart and offline validation.")
 
 
-def staged_redirection(qemu, kernel, disk, work, compiler):
+def staged_redirection(qemu, kernel, disk, work, compiler, *, shared=False):
     tools = runpy.run_path(str(ROOT / "scripts/test-v7-workload.py"))
     image = work / "staged-redirection.img"
     tools["format_v7"](disk, image, 32, data_mib=16, path_cow=True, large_index=True)
-    with boot(qemu, kernel, image, disk.parent / "rv64-staged-redirection.log", False) as guest:
+    with boot(qemu, kernel, image, disk.parent / "rv64-staged-redirection.log", False, shared=shared) as guest:
         guest.wait("OurFS v7 writable")
         guest.wait("OurOS EL0 shell")
         guest.expect("/boot/RVV7.ELF write | cat > /data/stream", r"^pipeline exit=0$", 90)
         guest.expect("/boot/RVV7.ELF fail | cat >> /data/stream", r"^pipeline exit=7$")
+        guest.expect("/boot/RVV7.ELF fail | cat > /data/absent", r"^pipeline exit=7$")
+        guest.expect("cat /data/absent || echo no-file-published", r"^no-file-published$")
         guest.app("run /boot/RVV7.ELF timeout", "PASS: timed-out staged append was discarded")
         guest.app("run /boot/RVV7.ELF read", "PASS: RV64 staged pipeline retained every byte")
         guest.expect("echo first | cat > /data/append", r"^pipeline exit=0$")
         guest.expect("echo second | cat >> /data/append", r"^pipeline exit=0$")
-        finish(guest)
-    with boot(qemu, kernel, image, disk.parent / "rv64-staged-reopen.log", True) as guest:
+        finish(guest, shared=shared)
+    with boot(qemu, kernel, image, disk.parent / "rv64-staged-reopen.log", True, shared=shared) as guest:
         guest.wait("OurOS EL0 shell")
         guest.app("run /boot/RVV7.ELF read", "PASS: RV64 staged pipeline retained every byte")
         guest.expect("cat /data/append", r"^first$")
         guest.wait(r"^second$")
-        finish(guest)
+        finish(guest, shared=shared)
     tools["fsck"](image, compiler)
+    print("PASS: RV64 1 MiB staged redirection, failed creation and append, timeout and persistence.")
 
 
 def main():
@@ -159,8 +162,7 @@ def main():
         if not args.shared_checkpoint:
             reject_libraries(qemu, kernel, disk.parent, work, shared=args.shared)
             volume_check(qemu, kernel, disk, work, compiler, shared=args.shared)
-            if not args.shared:
-                staged_redirection(qemu, kernel, disk, work, compiler)
+            staged_redirection(qemu, kernel, disk, work, compiler, shared=args.shared)
         checkpoint(qemu, kernel, disk, work, compiler, shared=args.shared or args.shared_checkpoint)
 
 

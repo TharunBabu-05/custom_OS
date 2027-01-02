@@ -14,7 +14,9 @@ enum {
     KFILE_CLOEXEC = 64,
     /* Kernel only: reads bypass the page cache and the worker read window
      * (swap files, whose pages are read once and rewritten constantly). */
-    KFILE_DIRECT = 128
+    KFILE_DIRECT = 128,
+    /* Kernel-only unnamed OurFS output. Publication is explicit. */
+    KFILE_STAGE = 256
 };
 enum kfile_whence { KFILE_SET, KFILE_CUR, KFILE_END };
 struct kfile_status {
@@ -73,6 +75,7 @@ kfile_seek(uint64_t owner, uint64_t handle, int64_t displacement, enum kfile_whe
 enum fs_result
 kfile_seek64(uint64_t owner, uint64_t handle, int64_t displacement, enum kfile_whence whence, uint64_t *position);
 enum fs_result kfile_close(uint64_t owner, uint64_t handle);
+enum fs_result kfile_publish_stage(uint64_t owner, uint64_t handle);
 unsigned kfile_close_owner(uint64_t owner);
 unsigned kfile_close_writers(uint64_t owner);
 /* Zero access keeps the source rights. Duplicates share the cursor. */

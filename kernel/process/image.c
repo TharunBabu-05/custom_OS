@@ -786,10 +786,19 @@ int64_t proc_pipeline_start(struct process *p, struct exception_frame *f)
         }
     }
     struct process *first = proc_task_at(slots[0]), *last = proc_task_at(slots[count - 1]);
+    uint64_t staged_output = 0;
+#ifdef OUROS_RV64_SHARED_CORE
+    if (io.output[0] && vfs_on_v7(output)) { flags |= KFILE_STAGE; }
+#endif
     if ((io.input[0] &&
          kfile_open_in(first->owner, process_root(p), p->cwd, io.input, KFILE_READ, &first->stdin_handle) != FS_OK) ||
         (io.output[0] && kfile_open(last->owner, "/", output, flags, &last->stdout_handle) != FS_OK) ||
         (inherit && (!inherit_stream(p, first, true) || !inherit_stream(p, last, false)))) {
+        goto fail;
+    }
+    if ((flags & KFILE_STAGE) &&
+        kfile_dup_to(last->owner, last->stdout_handle, PROCESS_PIPE_OUTPUT_OWNER, KFILE_WRITE, 0, &staged_output) !=
+            FS_OK) {
         goto fail;
     }
     uint64_t deadline = timer_ticks() + timer_frequency() * ARCH_SYSCALL_ARG(f, 2);
@@ -818,6 +827,7 @@ int64_t proc_pipeline_start(struct process *p, struct exception_frame *f)
     proc_channel.attached = true;
     proc_channel.parent = proc_current;
     proc_channel.count = (unsigned)count;
+    proc_channel.staged_output = staged_output;
     proc_set_status(p, CHILD_WAIT);
     if (slots[count - 1] >= proc_total) { proc_total = slots[count - 1] + 1; }
     proc_children_spawned += count;

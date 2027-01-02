@@ -269,6 +269,17 @@ void proc_pipeline_refresh(void)
         proc_child_cleanup_failed = true;
         result = 126;
     }
+    if (proc_channel.staged_output) {
+        uint64_t handle = proc_channel.staged_output;
+        if (!result && !proc_live(parent)) { result = 130; }
+        if (!result) {
+            vfs_identity(parent->uid, parent->gid);
+            vfs_identity_groups(parent->cred.groups, parent->cred.group_count);
+            if (kfile_publish_stage(PROCESS_PIPE_OUTPUT_OWNER, handle) != FS_OK) { result = 74; }
+            vfs_identity(0, 0);
+        }
+        if (kfile_close(PROCESS_PIPE_OUTPUT_OWNER, handle) != FS_OK && !result) { result = 74; }
+    }
     proc_children_reaped += proc_channel.count - (unsigned)retain;
     proc_child_last_code = result;
     ++proc_pipe_completions;

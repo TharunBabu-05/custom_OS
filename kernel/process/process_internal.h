@@ -5,6 +5,7 @@
 /* Ordinary process owners start at sequence 1, which is public PID 2.
  * The boot-selected init uses the reserved sequence-zero owner (PID 1). */
 #define PROCESS_INIT_OWNER (1ULL << 63)
+#define PROCESS_PIPE_OUTPUT_OWNER (UINT64_MAX - 4)
 
 #include "fb_desktop.h"
 /* The boot CPU owns process and driver state. Optional SMP batches run
@@ -511,6 +512,7 @@ struct channel_state {
     bool proc_active, cancelled;
     bool attached, managed, stopped;
     unsigned parent, count, slots[UOS_PIPE_STAGES];
+    uint64_t staged_output;
     struct byte_pipe rings[UOS_PIPE_STAGES - 1];
     struct smp_lock ring_locks[UOS_PIPE_STAGES - 1];
 };

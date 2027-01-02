@@ -30,7 +30,8 @@ struct description {
     uint64_t checked_revision, checked_offset;
     uint32_t checked_bytes;
     unsigned kind, v7_inode;
-    bool plan_attempted, writeback_failed;
+    uint64_t stage_revision;
+    bool plan_attempted, writeback_failed, staged, sealed;
 };
 struct descriptor {
     uint64_t owner, token;
@@ -423,7 +424,8 @@ kfile_open_in(uint64_t owner, const char *root, const char *cwd, const char *pat
     if (!owner || !cwd || !path || !handle || !(flags & (KFILE_READ | KFILE_WRITE)) ||
         (flags &
          ~(KFILE_READ | KFILE_WRITE | KFILE_CREATE | KFILE_TRUNC | KFILE_EXCL | KFILE_APPEND | KFILE_CLOEXEC |
-           KFILE_DIRECT)) ||
+           KFILE_DIRECT | KFILE_STAGE)) ||
+        ((flags & KFILE_STAGE) && (flags & (ACCESS | KFILE_CREATE | KFILE_TRUNC)) != (KFILE_WRITE | KFILE_CREATE)) ||
         ((flags & (KFILE_CREATE | KFILE_TRUNC | KFILE_APPEND)) && !(flags & KFILE_WRITE)) ||
         ((flags & KFILE_EXCL) && !(flags & KFILE_CREATE))) {
         return FS_BAD_ARGUMENT;
@@ -540,7 +542,15 @@ kfile_open_in(uint64_t owner, const char *root, const char *cwd, const char *pat
         r = FS_FILE_TOO_LARGE;
         goto out;
     }
-    if (missing || (flags & KFILE_TRUNC)) {
+    unsigned staged_inode = 0;
+    if (flags & KFILE_STAGE) {
+        if (!missing && kfile_path_busy(absolute, false)) {
+            r = FS_BUSY;
+            goto out;
+        }
+        r = vfs_v7_stage_output(absolute, (flags & KFILE_APPEND) != 0, &staged_inode, &bytes);
+        if (r != FS_OK) { goto out; }
+    } else if (missing || (flags & KFILE_TRUNC)) {
         r = vfs_replace_open(absolute, "", 0);
         if (r != FS_OK) { goto out; }
         bytes = 0;
@@ -564,7 +574,9 @@ kfile_open_in(uint64_t owner, const char *root, const char *cwd, const char *pat
     do {
         f->path[n] = absolute[n];
     } while (absolute[n++]);
-    f->v7_inode = vfs_v7_file_id(absolute);
+    f->v7_inode = staged_inode ? staged_inode : vfs_v7_file_id(absolute);
+    f->staged = staged_inode != 0;
+    f->stage_revision = staged_inode && !missing ? vfs_v7_revision() : 0;
     f->slot = file_slot;
     f->mount = vfs_mount_hold(absolute);
     *handle = install(slot, owner, f, flags & (ACCESS | KFILE_CLOEXEC));
@@ -1079,10 +1091,12 @@ bool kfile_slice_namespace(
 static enum fs_result
 replace_bytes(struct description *f, uint64_t bytes, uint64_t offset, const void *buffer, size_t length)
 {
+    if (f->sealed || (f->stage_revision && f->stage_revision != vfs_v7_revision())) { return FS_BUSY; }
     operating = true;
     if (f->v7_inode) {
         enum fs_result r = vfs_v7_patch_inode(f->v7_inode, f->path, bytes, offset, buffer, length);
         if (r == FS_OK) {
+            if (f->stage_revision) { f->stage_revision = vfs_v7_revision(); }
             for (unsigned i = 0; i < table_slots; ++i) {
                 struct description *other = description_at(i);
                 if (other->refs && other->v7_inode == f->v7_inode) { other->length = bytes; }
@@ -1193,7 +1207,7 @@ bool kfile_v7_queued_write(uint64_t owner, uint64_t handle)
 {
     const struct descriptor *fd = lookup(owner, handle);
     return fd && (fd->flags & KFILE_WRITE) && fd->file->kind == VFS_REGULAR && fd->file->v7_inode && !fd->mapping &&
-        vfs_data_v7_queued() && !mapping_file(fd->file);
+        !fd->file->staged && vfs_data_v7_queued() && !mapping_file(fd->file);
 }
 
 enum fs_result kfile_write(uint64_t owner, uint64_t handle, const void *buffer, size_t length, size_t *count)
@@ -1340,6 +1354,19 @@ enum fs_result kfile_close(uint64_t owner, uint64_t handle)
     close_descriptor(fd);
     trim_slots();
     return FS_OK;
+}
+
+enum fs_result kfile_publish_stage(uint64_t owner, uint64_t handle)
+{
+    if (operating) { return FS_BUSY; }
+    struct descriptor *fd = lookup(owner, handle);
+    if (!fd || !fd->file->staged || fd->file->sealed) { return FS_BAD_HANDLE; }
+    struct description *f = fd->file;
+    f->sealed = true;
+    if (f->writeback_failed) { return FS_IO; }
+    bool replace = f->stage_revision != 0;
+    if (replace && (f->stage_revision != vfs_v7_revision() || kfile_path_busy(f->path, false))) { return FS_BUSY; }
+    return vfs_v7_publish_output(f->path, f->v7_inode, replace);
 }
 enum fs_result
 kfile_dup_to(uint64_t owner, uint64_t handle, uint64_t recipient, unsigned access, unsigned flags, uint64_t *duplicate)

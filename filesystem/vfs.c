@@ -864,6 +864,66 @@ void vfs_v7_drop_inode(unsigned id)
     }
 }
 
+enum fs_result vfs_v7_stage_output(const char *path, bool append, unsigned *id, uint64_t *size)
+{
+    *id = 0;
+    *size = 0;
+    const char *local = data_path(path);
+    if (!local || !vfs_data_v7()) { return FS_UNSUPPORTED; }
+    if (v7_failed) { return FS_IO; }
+    enum fs_result r = write_gate(path);
+    if (r != FS_OK) { return r; }
+    struct ourfs_v7_volume volume = v7_request();
+    if (volume.uid && !(volume.features & OURFS_V7_OWNERS)) { return FS_ACCESS; }
+    struct ourfs_v7_mutation *work = kmalloc(sizeof(*work));
+    if (!work) { return FS_NO_MEMORY; }
+    r = ourfs_v7_stage_file(&volume, work, local, append, id, size);
+    if (r == FS_OK && append && !*size) {
+        /* A flat extent tree cannot share its blocks with the staging inode. */
+        unsigned original = vfs_v7_file_id(path);
+        uint64_t bytes;
+        r = vfs_file_bytes(path, &bytes);
+        if (r == FS_NOT_FOUND) {
+            r = FS_OK;
+        } else if (r == FS_OK && bytes) {
+            unsigned char *buffer = kmalloc(PAGE_SIZE);
+            if (!buffer) { r = FS_NO_MEMORY; }
+            while (r == FS_OK && *size < bytes) {
+                size_t count, chunk = bytes - *size > PAGE_SIZE ? PAGE_SIZE : (size_t)(bytes - *size);
+                r = vfs_v7_read_inode(original, *size, buffer, chunk, &count);
+                if (r == FS_OK && count != chunk) { r = FS_IO; }
+                if (r == FS_OK) { r = ourfs_v7_patch_inode(&volume, work, *id, *size + chunk, *size, buffer, chunk); }
+                if (r == FS_OK) { *size += chunk; }
+            }
+            if (buffer) { kfree(buffer); }
+        }
+    }
+    if (*id && r != FS_OK && r != FS_IO && r != FS_CORRUPT) {
+        enum fs_result cleanup = ourfs_v7_reap(&volume, work, *id);
+        if (cleanup != FS_OK) { r = cleanup; }
+    }
+    if (*id || r == FS_IO || r == FS_CORRUPT) { ++v7_revision; }
+    if (r == FS_IO || r == FS_CORRUPT) { v7_failed = true; }
+    kfree(work);
+    return r;
+}
+
+enum fs_result vfs_v7_publish_output(const char *path, unsigned id, bool replace)
+{
+    if (v7_failed) { return FS_IO; }
+    enum fs_result r = write_gate(path);
+    if (r != FS_OK) { return r; }
+    struct ourfs_v7_mutation *work = kmalloc(sizeof(*work));
+    if (!work) { return FS_NO_MEMORY; }
+    struct ourfs_v7_volume volume = v7_request();
+    r = ourfs_v7_publish_file(&volume, work, data_path(path), id, replace);
+    kfree(work);
+    if (r == FS_OK || r == FS_IO || r == FS_CORRUPT) { ++v7_revision; }
+    if (r == FS_IO || r == FS_CORRUPT) { v7_failed = true; }
+    if (r == FS_OK) { watch_emit(replace ? UOS_FS_MODIFY : UOS_FS_CREATE, path, NULL); }
+    return r;
+}
+
 enum fs_result vfs_v7_copy_from(uint64_t owner, uint64_t handle, const char *absolute, uint32_t size)
 {
     const char *path = data_path(absolute);
