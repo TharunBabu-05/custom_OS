@@ -63,6 +63,7 @@ TARGETS = {
     "utags": ["user/runtime/ctags.c"],
     "uloc": ["user/runtime/sloc.c"],
     "utest": ["user/runtime/utest.c"],
+    "umaze": ["user/runtime/maze.c", "user/runtime/shuffle.c"],
 }
 
 
@@ -338,6 +339,9 @@ def seeds(name):
     elif name == "utest":
         yield "stream", b"TAP version 13\n1..4\nok 1 - a\nnot ok 2 - b\n  ---\n  message: x\n  ...\nok 3 # SKIP c\nnot ok 4 # TODO d\n"
         yield "odd", b"ok 1\r\nok\r\nnot ok 3 - \\# x\r\nBail out! e\r\n1..3\r\n1..3"
+    elif name == "umaze":
+        yield "maze", b"#######\n#.  # #\n#.### #\n#.....#\n#######\n"
+        yield "loop", b"#######\r\n#     #\r\n# ### #\r\n#     #\r\n#######"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

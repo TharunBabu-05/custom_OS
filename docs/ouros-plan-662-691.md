@@ -92,8 +92,20 @@ OurOS constraints found in that plan also apply:
 
 ## Progress
 
-Tasks done: 23 of 30. Each entry says what changed, how it was tested, and
+Tasks done: 24 of 30. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **690 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/maze.c` makes seeded perfect mazes of up to 128 x 128
+  cells with the recursive backtracker or Prim's algorithm (on
+  `shuffle`'s generator), solves any maze by breadth-first search, and
+  writes and reads a `#` text form. `umaze [-a dfs|prim] [-s SEED] [-p]
+  WxH` draws one, with the path when `-p` is given, and `umaze -r FILE`
+  solves a drawn maze. Host cases (12): 286 mazes by both algorithms are
+  spanning trees by the test's own union-find, every path is a shortest
+  one, and dead ends are 10.1% and 35.2%, close to the published rates.
+  Fuzz target `umaze` reads arbitrary text. QEMU checks mazes and paths
+  in Python, seeds and `-r`. Open: other algorithms.
 
 - **689 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/utest.c` is a small unit-test library: check macros,

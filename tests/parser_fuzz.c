@@ -92,9 +92,26 @@
 #include "../user/runtime/sloc.h"
 #elif FUZZ_KIND == 45
 #include "../user/runtime/utest.h"
+#elif FUZZ_KIND == 46
+#include "../user/runtime/maze.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 46
+struct fuzz_maze_text {
+    char data[(2 * MZ_MAX + 2) * (2 * MZ_MAX + 1)];
+    size_t used;
+};
+static bool fuzz_maze_collect(void *context, const char *data, size_t bytes)
+{
+    struct fuzz_maze_text *t = context;
+    if (bytes > sizeof(t->data) - t->used) { return false; }
+    memcpy(t->data + t->used, data, bytes);
+    t->used += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 45
 static bool fuzz_utest_read(struct ut_tap *tap, const uint8_t *data, size_t size, size_t piece)
@@ -1751,6 +1768,28 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     assert(ok == again && whole.tests == small.tests && whole.failed == small.failed && whole.planned == small.planned);
     assert(whole.passed + whole.failed + whole.skipped + whole.todo == whole.tests);
     assert(!ok || (whole.plan_seen && whole.tests == whole.planned && !whole.failed));
+#elif FUZZ_KIND == 46
+    /* Maze text (task 690): a read maze renders with its shortest path and
+     * reads back the same; a maze generated from the input's bytes is perfect. */
+    static struct mz_maze maze, again;
+    static uint32_t path[MZ_CELLS];
+    static struct fuzz_maze_text text;
+    if (mz_parse(&maze, (const char *)data, size)) {
+        unsigned cells = maze.width * maze.height;
+        unsigned length = mz_solve(&maze, 0, cells - 1, path);
+        assert(length <= cells && (!length || (path[0] == 0 && path[length - 1] == cells - 1)));
+        for (unsigned i = 0; i + 1 < length; ++i) { assert(mz_passage(&maze, path[i], path[i + 1])); }
+        text.used = 0;
+        assert(mz_render(&maze, path, length, fuzz_maze_collect, &text));
+        assert(mz_parse(&again, text.data, text.used) && again.width == maze.width && again.height == maze.height);
+        assert(!memcmp(maze.open, again.open, cells));
+    }
+    if (size >= 3) {
+        uint64_t seed = 0;
+        memcpy(&seed, data, size < 8 ? size : 8);
+        assert(mz_generate(&maze, 1 + data[0] % 40, 1 + data[1] % 40, data[2] & 1 ? MZ_PRIM : MZ_BACKTRACKER, seed));
+        assert(mz_perfect(&maze));
+    }
 #endif
     return 0;
 }

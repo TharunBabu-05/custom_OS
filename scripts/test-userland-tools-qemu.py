@@ -1173,6 +1173,70 @@ def check_utest(guest):
     guest.send("rm /tmp/t2")
     print("PASS: utest runs 11 library tests as TAP and reads TAP from a file and a pipe.", flush=True)
 
+
+def maze_rows_check(rows):
+    """Reads umaze's text form in Python: whether the maze is perfect (a
+    spanning tree of its cells) and whether the '.' cells are exactly one
+    shortest path from the top-left cell to the bottom-right one."""
+    height, width = len(rows) // 2, len(rows[0]) // 2
+    links = {c: [] for c in range(width * height)}
+    edges = 0
+    for y in range(height):
+        for x in range(width):
+            c = y * width + x
+            if x + 1 < width and rows[2 * y + 1][2 * x + 2] != "#":
+                links[c].append(c + 1), links[c + 1].append(c)
+                edges += 1
+            if y + 1 < height and rows[2 * y + 2][2 * x + 1] != "#":
+                links[c].append(c + width), links[c + width].append(c)
+                edges += 1
+    distance, queue = {0: 0}, [0]
+    for c in queue:
+        for n in links[c]:
+            if n not in distance:
+                distance[n] = distance[c] + 1
+                queue.append(n)
+    perfect = len(distance) == width * height and edges == width * height - 1
+    marked = {y * width + x for y in range(height) for x in range(width) if rows[2 * y + 1][2 * x + 1] == "."}
+    goal = width * height - 1
+    # A path through each marked cell is shortest when each step lowers the distance to the goal.
+    back, queue = {goal: 0}, [goal]
+    for c in queue:
+        for n in links[c]:
+            if n not in back:
+                back[n] = back[c] + 1
+                queue.append(n)
+    shortest = bool(marked) and all(distance[c] + back[c] == distance[goal] for c in marked) and \
+        len(marked) == distance[goal] + 1
+    return perfect, shortest, len(marked)
+
+
+def check_umaze(guest):
+    """Task 690: mazes made on OurOS by both algorithms are perfect, their
+    marked paths are shortest (checked in Python), seeds reproduce, and -r
+    solves a maze with a loop."""
+    for algorithm, size in (("dfs", (12, 8)), ("prim", (9, 11))):
+        rows = output_lines(guest, f"umaze -a {algorithm} -s 42 -p {size[0]}x{size[1]}")
+        footer = rows.pop()
+        perfect, shortest, length = maze_rows_check(rows)
+        if len(rows) != 2 * size[1] + 1 or len(rows[0]) != 2 * size[0] + 1 or not perfect or not shortest or \
+                footer != f"path {length} cells":
+            raise RuntimeError(f"umaze {algorithm}: perfect={perfect} shortest={shortest} {footer!r}")
+        if output_lines(guest, f"umaze -a {algorithm} -s 42 {size[0]}x{size[1]}") != \
+                [row.replace(".", " ") for row in rows]:
+            raise RuntimeError(f"umaze {algorithm}: the seed did not reproduce the maze")
+    write(guest, "/tmp/m1", ["'#######'", "'#     #'", "'# ### #'", "'#     #'", "'#######'"])
+    # Two paths are shortest; the search looks east before south, so it takes the top row.
+    run(guest, "umaze -r /tmp/m1", [r"^#######$", r"^#\.\.\.\.\.#$", r"^# ###\.#$", r"^#    \.#$", r"^#######$",
+                                    r"^path 4 cells$"])
+    run(guest, "cat /tmp/m1 | umaze -r", [r"^path 4 cells$"])
+    write(guest, "/tmp/m2", ["'#####'", "'# # #'", "'#####'"])
+    run(guest, "umaze -r /tmp/m2", [r"^umaze: no path$"], status=1)
+    run(guest, "umaze 0x5", [r"^Usage: umaze"], status=2)
+    guest.send("rm /tmp/m1")
+    guest.send("rm /tmp/m2")
+    print("PASS: umaze backtracker and Prim mazes perfect with shortest paths, seeds, and -r solving.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -1204,7 +1268,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "ustats": check_ustats,
             "utags": check_utags,
             "uloc": check_uloc,
-            "utest": check_utest}
+            "utest": check_utest,
+            "umaze": check_umaze}
 
 
 def main():
