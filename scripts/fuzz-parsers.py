@@ -56,6 +56,7 @@ TARGETS = {
     "huffman": ["user/runtime/huffman.c"],
     "rgrep": ["-iquote", "user/runtime/posix", "user/runtime/rgrep_engine.c", "user/runtime/regex.c"],
     "jfmt": ["lib/json_format.c", "lib/bigint.c"],
+    "units": ["lib/units.c", "lib/bigint.c"],
 }
 
 
@@ -304,6 +305,11 @@ def seeds(name):
         yield "numbers", b"[0.1, 1e23, 5e-324, 123456789012345678901234567890e-10, -0.0, 7e22, 4.9406564584124654e-324]"
         yield "finite", b'{"z": [1e308, 2.2250738585072011e-308, "\\u0000\\u001f\\u007f", "\\ud800x"], "y": {}}'
         yield "invalid", b'{"a": [1, 2,\n "b" "\\ud800\\u12"'
+    elif name == "units":
+        yield "miles", b"12.5e3\0miles\0km\0\x0a"
+        yield "temperature", b"-40\0degF\0\xc2\xb0C\0\x28"
+        yield "fraction", b"-22/7\0kibibytes\0Mbit\0\x05"
+        yield "tiny", b"1e-400\0\xc2\xb5s\0millennia\0\x28"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

@@ -1024,6 +1024,24 @@ def check_jfmt(guest):
     print("PASS: jfmt indent, compact, sorted, tab and repr numbers as json.dumps, and json.loads error positions.",
           flush=True)
 
+
+def check_units(guest):
+    """Task 693: units conversions in exact arithmetic, checked against
+    published values (NIST SP 811, Handbook 44, IAU 2012)."""
+    run(guest, "units 1 mi km", [r"^1\.609344 km$"])
+    run(guest, "units -40 C F", [r"^-40 F$"])
+    run(guest, "units 12 kilometres miles", [r"^7\.456454307 miles$"])
+    run(guest, "units ly m", [r"^9\.460730473e\+15 m$"])
+    run(guest, "units -d 3 1 pc ly", [r"^3\.26 ly$"])
+    run(guest, "units 1 GiB B", [r"^1073741824 B$"])
+    write(guest, "/tmp/u1", ["'100 F C'", "'1 gal L'", "'1/3 h min'"])
+    run(guest, "units < /tmp/u1", [r"^37\.77777778 C$", r"^3\.785411784 L$", r"^20 min$"])
+    run(guest, "units 1 m kg", [r"^units: cannot convert m \(length\) to kg \(mass\)$"], status=1)
+    run(guest, "units 1 parsnip m", [r"^units: unknown unit 'parsnip'$"], status=1)
+    run(guest, "units -l temperature", [r"^K kelvin \(SI prefixes\) = 1 K$", r"^C "])
+    guest.send("rm /tmp/u1")
+    print("PASS: units length, temperature, data, prefixes, plurals, batch input and errors.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -1048,7 +1066,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "tree": check_tree,
             "usync": check_usync,
             "upwgen": check_upwgen,
-            "jfmt": check_jfmt}
+            "jfmt": check_jfmt,
+            "units": check_units}
 
 
 def main():

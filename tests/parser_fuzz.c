@@ -78,9 +78,21 @@
 #include "../user/runtime/rgrep_engine.h"
 #elif FUZZ_KIND == 38
 #include "json_format.h"
+#elif FUZZ_KIND == 39
+#include "units.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 39
+static bool fuzz_units_count(void *context, const char *data, size_t bytes)
+{
+    size_t *written = context;
+    (void)data;
+    *written += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 38
 struct fuzz_jfmt {
@@ -1493,6 +1505,30 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             }
         } else {
             assert(doc.error.message && doc.error.offset <= size && doc.error.line && doc.error.column);
+        }
+    }
+#elif FUZZ_KIND == 39
+    /* units (task 693): VALUE, FROM and TO separated by NUL bytes, and a
+     * digit count from the last byte. */
+    if (size <= 512) {
+        static char copy[3][520];
+        size_t at = 0;
+        for (int field = 0; field < 3; ++field) {
+            size_t n = 0;
+            while (at < size && data[at]) { copy[field][n++] = (char)data[at++]; }
+            copy[field][n] = 0;
+            at += at < size;
+        }
+        char out[UN_RESULT_BYTES + 1];
+        memset(out, 'x', sizeof(out));
+        unsigned digits = size ? data[size - 1] % (UN_DIGITS_MAX + 2) : 10;
+        enum un_status status = un_convert(copy[0], copy[1], copy[2], digits, out);
+        assert(status <= UN_MISMATCH && memchr(out, 0, UN_RESULT_BYTES) && out[UN_RESULT_BYTES] == 'x');
+        assert(status != UN_OK || (out[0] && strlen(out) <= 2 + UN_DIGITS_MAX + 8));
+        enum un_kind kind;
+        if (un_kind_of(copy[1], &kind)) {
+            size_t written = 0;
+            assert(kind < UN_KINDS && un_list(kind, fuzz_units_count, &written) && written);
         }
     }
 #endif

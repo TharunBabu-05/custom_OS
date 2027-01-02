@@ -48,8 +48,19 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 14 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 15 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **693 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `lib/units.c` converts between 84 units of length, mass, time, volume,
+  speed, data and temperature, with SI and IEC prefixes, word prefixes
+  and plurals. It works in exact fractions on `lib/bigint.c` and rounds
+  once, half to even, in `%g` layout. `units [-d N] [VALUE] FROM TO`,
+  `units -l KIND`, or `FROM TO` lines on standard input. Host cases
+  (3,095): 3,038 from Python `fractions` on a table derived again from
+  NIST's base definitions, and 34 published values. Fuzz target `units`.
+  QEMU checks lengths, temperatures, data sizes, prefixes, plurals,
+  batch input and the errors. Open: compound units such as m/s^2.
 
 - **692 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `lib/json_format.c` reads JSON as CPython's scanner does, with the same
