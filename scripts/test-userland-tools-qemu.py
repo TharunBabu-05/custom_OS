@@ -1085,6 +1085,22 @@ def check_sort_keys(guest):
         guest.send(f"rm /tmp/k{i}")
     print("PASS: sort numeric, keyed, separated, folded and stable orders, and uniq -i -f -s, as GNU.", flush=True)
 
+
+def check_ustats(guest):
+    """Task 705: ustats against Python's statistics module (values computed
+    on the host with Decimal data)."""
+    write(guest, "/tmp/st1", ["'3 1 4 1 5'", "'9 2 6 5 3 5'"])
+    run(guest, "ustats -p 25,50,75,90 /tmp/st1", [r"^count 11$", r"^sum 44$", r"^min 1$", r"^max 9$", r"^mean 4$",
+                                                   r"^median 4$", r"^mode 5$", r"^stdev 2\.366432$",
+                                                   r"^variance 5\.6$", r"^pstdev 2\.256304$",
+                                                   r"^pvariance 5\.090909$", r"^p25 2$", r"^p50 4$", r"^p75 5$",
+                                                   r"^p90 8\.4$"])
+    run(guest, "ustats -i -d 2 -p 10,90 /tmp/st1", [r"^stdev 2\.37$", r"^p10 1$", r"^p90 6$"])
+    run(guest, "echo 2.5 | ustats", [r"^count 1$", r"^stdev -$", r"^pstdev 0$", r"^p50 -$"])
+    run(guest, "echo 1 x 3 | ustats", [r"^ustats: line 1: 'x' is not a number"], status=1)
+    guest.send("rm /tmp/st1")
+    print("PASS: ustats mean, median, mode, deviations and percentiles as Python's statistics.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -1112,7 +1128,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "jfmt": check_jfmt,
             "units": check_units,
             "numfmt": check_numfmt,
-            "sort_keys": check_sort_keys}
+            "sort_keys": check_sort_keys,
+            "ustats": check_ustats}
 
 
 def main():

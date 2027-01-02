@@ -48,8 +48,20 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 17 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 18 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **705 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `lib/ustats.c` holds numbers as 128-bit fixed point (at most 9
+  decimals and 28 integer digits; anything else is refused, not rounded)
+  and computes count, sum, min, max, mean, median, mode, sample and
+  population variance and deviation, and `quantiles(n=100)` percentiles,
+  exclusive or `-i` inclusive, all exact and correctly rounded, with no
+  128-bit division (no libgcc). `ustats [-d N] [-i] [-p LIST] [FILE]`.
+  Host cases (429): 409 reports from Python 3.12's `statistics` on
+  Decimal data, including square-root ties, and 20 parse cases. Fuzz
+  target `ustats`. QEMU checks a report, percentiles, a single value and
+  a bad number. Open: more than 131,072 numbers.
 
 - **695 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/sortkey.c` ports GNU's key handling: begfield, limfield,

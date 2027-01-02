@@ -8,7 +8,7 @@ $suites=@('app-args','app-env','app-profile','arch-fault','block-queue','brcm-au
     'desktop-graphics','dhcp','dns','enterprise','heap','installer','ktest','memory','mmu','netprobe','network-session','p256','package','package-trust','persist-v4','persist-v5','pl011-tx',
     'pi5-health','process-state','ramfs','resources','rp1','sae-h2e','sae-hunt','sae-session',
     'syscall-policy','tasks','terminal','tick','trust-time','usb','user-allocator','user-heap','user-mmu','user-tools','ustar',
-    'wifi','wpa-keys','net-protocols','native-media','gpio-bus','sdhci','watchdog-nvme','bt-hci','media-phase70','dwarf','x509-path','regex','sed','shutil','textcols','encode','filesplit','checksums','filetype','charconv','tabulate','numtheory','shuffle','look','bigint','life','markdown','image-pnm','png-write','json-patch','xxd','blake2b','kdf','hmac','shamir','bech32','qprint','uucode','hexrec','sieve','crc-model','x509-info','sudoku','graph','huffman','rgrep','tree-view','sync-plan','pwgen','jfmt','units','numfmt','sortkey')
+    'wifi','wpa-keys','net-protocols','native-media','gpio-bus','sdhci','watchdog-nvme','bt-hci','media-phase70','dwarf','x509-path','regex','sed','shutil','textcols','encode','filesplit','checksums','filetype','charconv','tabulate','numtheory','shuffle','look','bigint','life','markdown','image-pnm','png-write','json-patch','xxd','blake2b','kdf','hmac','shamir','bech32','qprint','uucode','hexrec','sieve','crc-model','x509-info','sudoku','graph','huffman','rgrep','tree-view','sync-plan','pwgen','jfmt','units','numfmt','sortkey','ustats')
 if ($Image) {
     $Image=(Resolve-Path -LiteralPath $Image).Path
     $suites+=@('elf-app','fdt','files','framebuffer','gic','reboot','storage','tls-live','tls13-stream')

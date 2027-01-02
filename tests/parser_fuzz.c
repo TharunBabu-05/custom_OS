@@ -84,9 +84,21 @@
 #include "numfmt.h"
 #elif FUZZ_KIND == 41
 #include "../user/runtime/sortkey.h"
+#elif FUZZ_KIND == 42
+#include "ustats.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 42
+static bool fuzz_ustats_count(void *context, const char *data, size_t bytes)
+{
+    size_t *written = context;
+    (void)data;
+    *written += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 41
 struct fuzz_sort {
@@ -1630,6 +1642,28 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             }
         }
         for (size_t i = 0; i < lines; ++i) { assert(uq_same(&u, s.text[i], s.bytes[i], s.text[i], s.bytes[i])); }
+    }
+#elif FUZZ_KIND == 42
+    /* ustats (task 705): the first byte picks decimals, method and
+     * percentiles; blank-separated words are the numbers. */
+    if (size && size <= 16384) {
+        static us_value values[4096];
+        static uint32_t index[4096], temp[4096];
+        struct us_options o;
+        us_defaults(&o);
+        o.decimals = data[0] % (US_DECIMALS_MAX + 1);
+        o.inclusive = data[0] & 0x80;
+        o.count = 1 + data[0] % US_PERCENTILES;
+        for (unsigned i = 0; i < o.count; ++i) { o.percentiles[i] = 1 + (data[0] * 7u + i * 13u) % 99; }
+        size_t n = 0;
+        for (size_t at = 1; at < size && n < 4096;) {
+            while (at < size && (data[at] == ' ' || data[at] == '\n')) { ++at; }
+            size_t start = at;
+            while (at < size && data[at] != ' ' && data[at] != '\n') { ++at; }
+            if (at > start && us_parse((const char *)data + start, at - start, &values[n])) { ++n; }
+        }
+        size_t written = 0;
+        if (n) { assert(us_report(values, n, index, temp, &o, fuzz_ustats_count, &written) && written); }
     }
 #endif
     return 0;

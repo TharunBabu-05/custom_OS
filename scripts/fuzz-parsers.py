@@ -59,6 +59,7 @@ TARGETS = {
     "units": ["lib/units.c", "lib/bigint.c"],
     "numfmt": ["lib/numfmt.c", "lib/bigint.c"],
     "sortkey": ["user/runtime/sortkey.c"],
+    "ustats": ["lib/ustats.c", "lib/bigint.c"],
 }
 
 
@@ -321,6 +322,10 @@ def seeds(name):
         yield "numeric", b"-k2,2n -k1,1r\nb 10\na -2.5\nc 007\nd -0\ne .5\nf 1e3\n"
         yield "fields", b"-t: -k3,3nr -s\nroot:x:0:0\nbin:x:1:1\nuser:x:1000:1000\n"
         yield "blanks", b"-bf -k1.2b,1.3 -u -f1 -s1 -w2 -i\n  b 2\n a 1\n\tc 3\nB 1\n"
+    elif name == "ustats":
+        yield "small", b"\x06" + b"1 2 3 4 5 6 7 8 9 10\n2.5 -3e2 0.000000001"
+        yield "extremes", b"\x8c" + b"9999999999999999999999999999.999999999 -9999999999999999999999999999.999999999 0"
+        yield "mode", b"\x1e" + b"1.5 1.50 2 2.0 3 1e27 .5 -0"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)
