@@ -72,9 +72,26 @@
 #include "../user/runtime/sudoku.h"
 #elif FUZZ_KIND == 35
 #include "../user/runtime/graph.h"
+#elif FUZZ_KIND == 36
+#include "../user/runtime/huffman.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 36
+struct fuzz_huff {
+    unsigned char data[1 << 21];
+    size_t used;
+};
+static bool fuzz_huff_collect(void *context, const void *data, size_t bytes)
+{
+    struct fuzz_huff *s = context;
+    if (bytes > sizeof(s->data) - s->used) { return false; }
+    memcpy(s->data + s->used, data, bytes);
+    s->used += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 33
 static bool fuzz_x509_info_count(void *context, const char *data, size_t bytes)
@@ -1333,6 +1350,32 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             assert((steps == 0) == (distance[n] == GR_UNREACHABLE) && (!steps || list[steps - 1] == n));
         }
     }
+#elif FUZZ_KIND == 36
+    /* uhuff files (task 704): the input is decoded in two pieces, then
+     * compressed and expanded back byte for byte. */
+    static struct hf_decoder decoder;
+    static struct hf_encoder encoder;
+    static struct fuzz_huff packed, back; /* two megabytes each: not on the stack */
+    hf_decode_init(&decoder);
+    back.used = 0;
+    size_t cut = size ? data[0] % (size + 1) : 0;
+    enum hf_status status = hf_decode(&decoder, data, cut, fuzz_huff_collect, &back);
+    if (status == HF_OK) { status = hf_decode(&decoder, data + cut, size - cut, fuzz_huff_collect, &back); }
+    if (status == HF_OK) { status = hf_decode_end(&decoder, fuzz_huff_collect, &back); }
+    assert(status != HF_OK || back.used == decoder.size);
+    assert(status == HF_OK || hf_decode(&decoder, data, size, fuzz_huff_collect, &back) == status); /* errors stick */
+    uint64_t freq[HF_SYMBOLS] = {0};
+    uint8_t length[HF_SYMBOLS];
+    hf_count(freq, data, size);
+    hf_lengths(freq, length);
+    packed.used = back.used = 0;
+    assert(hf_encode_begin(&encoder, length, size, hf_crc32(0, data, size), fuzz_huff_collect, &packed));
+    assert(hf_encode(&encoder, data, size) && hf_encode_end(&encoder));
+    assert(packed.used == hf_compressed_size(freq, length));
+    hf_decode_init(&decoder);
+    assert(hf_decode(&decoder, packed.data, packed.used, fuzz_huff_collect, &back) == HF_OK);
+    assert(hf_decode_end(&decoder, fuzz_huff_collect, &back) == HF_OK);
+    assert(back.used == size && !memcmp(back.data, data, size));
 #endif
     return 0;
 }

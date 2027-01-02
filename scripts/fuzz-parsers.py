@@ -53,6 +53,7 @@ TARGETS = {
     "x509_info": ["lib/x509_info.c", "lib/sha256.c"],
     "sudoku": ["user/runtime/sudoku.c"],
     "graph": ["user/runtime/graph.c"],
+    "huffman": ["user/runtime/huffman.c"],
 }
 
 
@@ -286,6 +287,12 @@ def seeds(name):
         yield "weighted", b"\x01\ns t 10\ns y 5\nt x 1\nt y 2\ny t 3\ny x 9\ny z 2\nx z 4\nz x 6\nz s 7\n"
         yield "undirected", b"a b 4\na h 8\nb c 8\nb h 11\nc d 7 # comment\nc f 4\nc i 2\nd e 9\nd f 14\ne f 10\nlone\nf g -2\ng h +1\n"
         yield "loops", b"a a\na b\nb a 3\nc d 1000000000000\nd c 1000000000001\n"
+    elif name == "huffman":
+        # aaaaaaaabbbbccde, whose code is forced (a=0 b=10 c=110 d=1110 e=1111).
+        yield "forced", bytes.fromhex("5548463110000000000000006c5112620404010101616263646500aadbbc")
+        yield "one-byte", b"UHF1\x02" + bytes(7) + bytes.fromhex("a11bd924") + b"\x00\x01z\x00"
+        yield "text", b"It was a bright cold day in spring, and the clocks were striking nine.\n" * 4
+        yield "binary", bytes(range(256)) * 3
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

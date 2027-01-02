@@ -828,6 +828,42 @@ def check_ugraph(guest):
         guest.send(f"rm {path}")
     print("PASS: ugraph shortest paths, spanning forest, components and cycles on the CLRS examples.", flush=True)
 
+
+def check_uhuff(guest):
+    """Task 704: uhuff statistics against Python, and exact round trips of text and of TSORT.ELF."""
+    import collections
+    import heapq
+    import math
+    text = b"hello world, hello huffman\n"
+    run(guest, "echo 'hello world, hello huffman' > /tmp/h1")
+    counts = collections.Counter(text)
+    entropy = -sum(c / len(text) * math.log2(c / len(text)) for c in counts.values())
+    weights = list(counts.values())
+    heapq.heapify(weights)
+    cost = 0
+    while len(weights) > 1:
+        merged = heapq.heappop(weights) + heapq.heappop(weights)
+        cost += merged
+        heapq.heappush(weights, merged)
+    run(guest, "uhuff -s /tmp/h1", [rf"^bytes {len(text)}$", rf"^symbols {len(counts)}$",
+                                    rf"^entropy {entropy:.3f} bits per byte$",
+                                    rf"^code {cost / len(text):.3f} bits per byte$", r"^compressed 50 bytes$"])
+    run(guest, "uhuff /tmp/h1 /tmp/h2")
+    run(guest, "uhuff -t /tmp/h2", [r"^/tmp/h2: OK$"])
+    run(guest, "uhuff -d /tmp/h2 /tmp/h3")
+    run(guest, "cmp /tmp/h1 /tmp/h3")
+    run(guest, "cat /tmp/h2 | uhuff -d -", [r"^hello world, hello huffman$"])
+    run(guest, "uhuff -t /tmp/h1", [r"^uhuff: /tmp/h1: not a uhuff file$"], status=1)
+    run(guest, "uhuff -", [r"^uhuff: compression reads FILE twice"], status=2)
+    run(guest, "uhuff -x /tmp/h1", [r"^Usage: uhuff \[-d \| -t \| -s\] FILE \[OUT\]$"], status=2)
+    # A binary file, through /data, back byte for byte.
+    run(guest, "uhuff /boot/TSORT.ELF /data/h4")
+    run(guest, "uhuff -d /data/h4 /data/h5")
+    run(guest, "cmp /boot/TSORT.ELF /data/h5")
+    for path in ("/tmp/h1", "/tmp/h2", "/tmp/h3", "/data/h4", "/data/h5"):
+        guest.send(f"rm {path}")
+    print("PASS: uhuff entropy and code length match Python, and text and TSORT.ELF round-trip exactly.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -846,7 +882,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "crcsum": check_crcsum,
             "ucert": check_ucert,
             "usudoku": check_usudoku,
-            "ugraph": check_ugraph}
+            "ugraph": check_ugraph,
+            "uhuff": check_uhuff}
 
 
 def main():

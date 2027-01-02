@@ -48,8 +48,20 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 8 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 9 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **704 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/huffman.c` builds canonical Huffman codes of at most 24
+  bits (counts are halved when Huffman's algorithm would need more). The
+  `UHF1` file holds the size, a CRC-32 and the canonical table; decoding
+  is bit-serial, as in puff, and checks the table, the padding, trailing
+  data and the CRC. `uhuff [-d|-t|-s] FILE [OUT]`. Host cases (134): code
+  costs equal Python's optimal heapq cost for 9 distributions, entropy
+  within 2^-16 of `math.log2`, a forced code byte-identical to Python's,
+  and every truncation and bit flip refused. Fuzz target `huffman`. QEMU
+  checks the statistics and round-trips text and TSORT.ELF. Open:
+  package-merge length limiting and standard input for compression.
 
 - **703 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/graph.c` reads `FROM TO [WEIGHT]` edge lists (at most
