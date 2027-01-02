@@ -46,7 +46,7 @@
     },
     "x86_64": {
       "maturity": "partial",
-      "source_sha256": "eb2e45f92808a5792bbad339afd646c8a2f01531c3188f497838389fdff57fa4",
+      "source_sha256": "b87a4030ec986daf7bfa654c727130581a0ee7020eadfb850ec04e76da988e9a",
       "physical_captures": 0,
       "documentation_links": 1,
       "last_capture": null,
@@ -122,13 +122,13 @@
     },
     "ELF runtime and native tools": {
       "maturity": "partial",
-      "source_sha256": "9776075d1434c70d800d1ee195a7267986d9fb20970c6885f296c86065a6ba83",
+      "source_sha256": "764af776b42474adbb0864ea58c4420e69281551ce8b4a9704fa0c94e27b9aca",
       "physical_captures": 1,
       "documentation_links": 1,
       "last_capture": "proofs/pi5-hardware-acceptance-2026-12-05.txt",
       "capture_commit": "b6d669b",
       "status": "stale",
-      "changed_files": 83,
+      "changed_files": 157,
       "capture_date": "2026-12-05"
     },
     "Local filesystems and package management": {

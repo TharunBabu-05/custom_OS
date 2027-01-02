@@ -18,10 +18,10 @@ try {
     $dataStart=[long](2048+32+4096)*512
     $kernelOffset=0L
     $rootCluster=2L
-    # The independent verifier accepts up to 32 root clusters. A full
+    # The independent verifier accepts up to 128 root clusters. A full
     # distribution can place OUROS.IMG behind hundreds of app/symbol entries.
     $seen=[Collections.Generic.HashSet[long]]::new()
-    for ($hop=0;$hop -lt 32 -and !$kernelOffset -and $rootCluster -lt 0x0ffffff8;$hop++) {
+    for ($hop=0;$hop -lt 128 -and !$kernelOffset -and $rootCluster -lt 0x0ffffff8;$hop++) {
         if ($rootCluster -lt 2 -or $rootCluster -ge 253922 -or !$seen.Add($rootCluster)) {
             throw 'Invalid root chain'
         }

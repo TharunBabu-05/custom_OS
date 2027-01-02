@@ -112,7 +112,7 @@ try {
     $owned=New-Object 'System.Collections.Generic.HashSet[uint32]'
     $rootChain=@();$cluster=2
     while ($true) {
-        Require ($cluster -ge 2 -and $cluster -lt $clusters+2 -and $rootChain.Count -lt 32) 'Invalid or oversized root chain'
+        Require ($cluster -ge 2 -and $cluster -lt $clusters+2 -and $rootChain.Count -lt 128) 'Invalid or oversized root chain'
         Require ($owned.Add([uint32]$cluster)) 'Cyclic root chain'
         $rootChain+=$cluster
         $link=U32 $fat ($cluster*4)
@@ -129,7 +129,7 @@ try {
     if ($hasLib) { $subdirectories+='LIB' }
     $rootFiles=@($expected.files | Where-Object { $_.name -notmatch '/' }).Count
     $expectedRoots=[int][Math]::Ceiling(($rootFiles+2+$subdirectories.Count)/16.0)
-    Require ($expectedRoots -ge 1 -and $expectedRoots -le 32 -and $rootChain.Count -eq $expectedRoots) 'Root directory chain length mismatch'
+    Require ($expectedRoots -ge 1 -and $expectedRoots -le 128 -and $rootChain.Count -eq $expectedRoots) 'Root directory chain length mismatch'
     $directory=New-Object byte[] ($rootChain.Count*512)
     for ($i=0;$i -lt $rootChain.Count;$i++) {
         $block=ReadAt (([long]$dataLba+$rootChain[$i]-2)*512) 512

@@ -9,7 +9,7 @@ on:
         description: Inject a failure in one Windows group's diagnostic rehearsal
         type: choice
         default: none
-        options: [none, boot-platform, storage, userland, network, kernel-memory, kernel-sched]
+        options: [none, boot-platform, storage, userland, userland-tools, network, kernel-memory, kernel-sched]
       linux_build:
         description: Also build and boot all three QEMU architectures on Ubuntu
         type: boolean
@@ -265,7 +265,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [boot-platform, storage, userland, network, kernel-memory, kernel-sched]
+        group: [boot-platform, storage, userland, userland-tools, network, kernel-memory, kernel-sched]
     defaults:
       run:
         shell: powershell
@@ -781,6 +781,16 @@ jobs:
           python scripts/test-native-tools.py --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-native-tools.py --image $image --self-hosting
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify the plan 622-661 userland tools
+        if: matrix.group == 'userland-tools'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-ExecutionPolicy -Scope Process Bypass -Force
+          New-Item -ItemType Directory -Force build/ci-checks | Out-Null
+          Start-Transcript -LiteralPath build/ci-checks/verification.log
+          $image = (Resolve-Path build/ci-fixture/work.img).Path
+          python scripts/test-userland-tools-qemu.py --image $image
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify QEMU networking suites
         if: matrix.group == 'network'
