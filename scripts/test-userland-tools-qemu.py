@@ -526,6 +526,37 @@ def check_ushamir(guest):
         guest.send(f"rm /tmp/s{i}")
     print("PASS: ushamir 3-of-5 shares combined by Python and the guest, 2 shares differ, and errors.", flush=True)
 
+
+def check_bech32(guest):
+    """Task 696: bech32 against BIP-173 and BIP-350 vectors, and Base58Check."""
+    run(guest, "bech32 decode A12UEL5L", [r"^bech32 a$"])
+    run(guest, "bech32 decode a1lqfn3a", [r"^bech32m a$"])
+    # The data part "qpzry9x8gf2tvdw0s3jn54khce6mua7l" is the values 0 to 31 in order.
+    data = int("".join(f"{v:05b}" for v in range(32)), 2).to_bytes(20, "big").hex()
+    run(guest, "bech32 decode abcdef1qpzry9x8gf2tvdw0s3jn54khce6mua7lmqqqxw", [rf"^bech32 abcdef {data}$"])
+    run(guest, "bech32 decode A1G7SGD8", [r"^bech32: invalid Bech32 or Bech32m string$"], status=1)
+    run(guest, "bech32 address bc BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4",
+        [r"^0014751e76e8199196d454941c45d1b3a323f1433bd6$"])
+    run(guest, "bech32 address bc bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0",
+        [r"^512079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798$"])
+    # Bech32 where BIP-350 requires Bech32m, and the wrong network.
+    run(guest, "bech32 address bc bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqh2y7hd",
+        [r"^bech32: invalid segwit address$"], status=1)
+    run(guest, "bech32 address tb BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4",
+        [r"^bech32: invalid segwit address$"], status=1)
+    run(guest, "bech32 segwit bc 0 751e76e8199196d454941c45d1b3a323f1433bd6",
+        [r"^bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4$"])
+    run(guest, "bech32 segwit bc 1 79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        [r"^bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0$"])
+    # Base58 (Bitcoin Core's vectors) and Base58Check (the genesis block address).
+    run(guest, "bech32 b58 626262", [r"^a3gV$"])
+    run(guest, "bech32 unb58 3SEo3LWLoPntC", [r"^bf4f89001e670274dd$"])
+    run(guest, "bech32 b58check 0062e907b15cbf27d5425399ebf6f0fb50ebb88f18", [r"^1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa$"])
+    run(guest, "bech32 unb58check 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", [r"^0062e907b15cbf27d5425399ebf6f0fb50ebb88f18$"])
+    run(guest, "bech32 unb58check 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb",
+        [r"^bech32: invalid Base58Check string or checksum$"], status=1)
+    print("PASS: bech32 BIP-173/350 strings and addresses, segwit encoding, Base58 and Base58Check.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -535,7 +566,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "xxd": check_xxd, "b2sum": check_b2sum,
             "ukdf": check_ukdf,
             "uhmac": check_uhmac,
-            "ushamir": check_ushamir}
+            "ushamir": check_ushamir,
+            "bech32": check_bech32}
 
 
 def main():

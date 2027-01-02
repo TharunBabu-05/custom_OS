@@ -48,4 +48,17 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 0 of 20.
+Tasks done: 1 of 20. Each entry says what changed, how it was tested, and
+what is still open.
+
+- **696 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `lib/bech32.c` has Bech32 and Bech32m (BIP-173, BIP-350), segwit
+  addresses (version 0 Bech32 with 20- or 32-byte programs, versions 1 to
+  16 Bech32m with 2 to 40 bytes), and Base58 and Base58Check. `bech32` has
+  the subcommands `encode [-m]`, `decode`, `segwit`, `address`, `b58`,
+  `b58check`, `unb58` and `unb58check`. Host cases (196): every valid and
+  invalid BIP vector, Bitcoin Core's Base58 vectors and Base58Check values
+  from Python. Fuzz target `bech32` re-encodes whatever it decodes. QEMU
+  checks BIP strings and addresses, segwit encoding and Base58Check.
+  Open: strings over 90 characters, such as Lightning invoices.
+

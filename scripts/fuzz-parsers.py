@@ -44,6 +44,7 @@ TARGETS = {
     "tabulate": ["user/runtime/tabulate.c"],
     "look": ["user/runtime/look.c"],
     "shamir": ["lib/shamir.c"],
+    "bech32": ["lib/bech32.c", "lib/sha256.c"],
 }
 
 
@@ -231,6 +232,13 @@ def seeds(name):
     elif name == "shamir":
         yield "shares", b"1-1fc582ff23f0a335d382d524f0e64880\n3-7e938a0e97338e4a8fa4369e39d5f5c2\n5-f4dd73181b96979af7975e23aa9646e0\n"
         yield "mixed", b"255-00FF\n1-ab\n0-00\n01-00\n7-zz\n200-0102\n200-0304\r\n"
+    elif name == "bech32":
+        yield "bech32", b"abcdef1qpzry9x8gf2tvdw0s3jn54khce6mua7lmqqqxw"
+        yield "bech32m", b"abcdef1l7aum6echk45nj3s0wdvt2fg8x9yrzpqzd3ryx"
+        yield "address", b"bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0"
+        yield "v0", b"BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4"
+        yield "base58check", b"1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
+        yield "wif", b"5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ"
     else:
         # Storage targets XOR the input onto seven metadata sectors; zeros are the clean volume.
         yield "clean", bytes(7 * 512)

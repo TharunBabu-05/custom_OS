@@ -56,9 +56,22 @@
 #include "../user/runtime/look.h"
 #elif FUZZ_KIND == 27
 #include "shamir.h"
+#elif FUZZ_KIND == 28
+#include "bech32.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 28
+static bool fuzz_bech32_lower_equal(const char *text, const uint8_t *data, size_t size)
+{
+    for (size_t i = 0; i < size; ++i) {
+        uint8_t c = data[i] >= 'A' && data[i] <= 'Z' ? (uint8_t)(data[i] + 32) : data[i];
+        if ((uint8_t)text[i] != c) { return false; }
+    }
+    return !text[size];
+}
+#endif
 
 #if FUZZ_KIND == 25
 static bool fuzz_tabulate_count(void *context, const char *data, size_t bytes)
@@ -1022,6 +1035,44 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         for (unsigned j = 0; j < i; ++j) { distinct &= xs[i] != xs[j]; }
     }
     if (count) { assert(shamir_combine(xs, rows, count, bytes, secret) == distinct); }
+#elif FUZZ_KIND == 28
+    /* Bech32 strings, segwit addresses, Base58 and Base58Check (task 696):
+     * whatever decodes encodes back to the same text, in lowercase for Bech32. */
+    char hrp[BECH32_HRP_MAX + 1], text[1024], address[BECH32_MAX + 1];
+    uint8_t values[BECH32_VALUES_MAX], program[40], bytes[BASE58_MAX + 4];
+    size_t count = 0, n = 0;
+    enum bech32_encoding encoding = bech32_decode((const char *)data, size, hrp, values, &count);
+    if (encoding != BECH32_NONE) {
+        assert(size <= BECH32_MAX && count <= BECH32_VALUES_MAX);
+        assert(bech32_encode(text, sizeof(text), hrp, values, count, encoding));
+        assert(fuzz_bech32_lower_equal(text, data, size));
+        memcpy(address, data, size);
+        address[size] = 0;
+        unsigned version = 0;
+        if (segwit_decode(&version, program, &n, hrp, address)) {
+            assert(version <= 16 && n >= 2 && n <= 40);
+            assert(segwit_encode(text, sizeof(text), hrp, version, program, n));
+            assert(fuzz_bech32_lower_equal(text, data, size));
+        }
+    }
+    if (base58_decode(bytes, &n, sizeof(bytes), (const char *)data, size)) {
+        assert(n <= BASE58_MAX && base58_encode(text, sizeof(text), bytes, n));
+        assert(strlen(text) == size && !memcmp(text, data, size));
+    }
+    if (base58check_decode(bytes, &n, sizeof(bytes), (const char *)data, size)) {
+        assert(n <= BASE58_MAX && base58check_encode(text, sizeof(text), bytes, n));
+        assert(strlen(text) == size && !memcmp(text, data, size));
+    }
+    /* Bytes as values and a program: encoding never overruns and decodes back. */
+    if (size >= 2) {
+        size_t take = size - 1 < 40 ? size - 1 : 40;
+        if (segwit_encode(text, sizeof(text), "bc", data[0] % 17, data + 1, take)) {
+            unsigned version = 99;
+            assert(
+                segwit_decode(&version, program, &n, "BC", text) && version == data[0] % 17 && n == take &&
+                !memcmp(program, data + 1, take));
+        }
+    }
 #endif
     return 0;
 }
