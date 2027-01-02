@@ -48,8 +48,20 @@ of plan 662–691 apply.
 
 ## Progress
 
-Tasks done: 3 of 20. Each entry says what changed, how it was tested, and
+Tasks done: 4 of 20. Each entry says what changed, how it was tested, and
 what is still open.
+
+- **699 (2027-01-02): done; host and QEMU verified locally, CI pending.**
+  `user/runtime/hexrec.c` reads Intel HEX (types 00 to 05, with segment
+  wrap) and S-records (S0 to S9 except S4, with S5/S6 counts checked),
+  checking checksums and lengths, and writes either format in records
+  that do not depend on how the data arrives. Its page image keeps gaps
+  and refuses conflicting overlaps. `uihex` converts to `-i`, `-s` or
+  `-b` (gaps filled), and from binary with `-B -a`. Host cases (98):
+  Python-built files, Wikipedia's two examples with every checksum
+  changed in turn, round trips and 14 refusals. Fuzz target `hexrec`.
+  QEMU converts Wikipedia's example both ways and round-trips TSORT.ELF
+  through S3 records. Open: images over 1 MiB.
 
 - **697 (2027-01-02): done; host and QEMU verified locally, CI pending.**
   `user/runtime/uucode.c` streams traditional uuencode (backtick for

@@ -619,6 +619,42 @@ def check_uuencode(guest):
         guest.send(f"rm {name}")
     print("PASS: uuencode matches binascii in both forms; uudecode round-trips TSORT.ELF both ways.", flush=True)
 
+
+def check_uihex(guest):
+    """Task 699: uihex on Wikipedia's Intel HEX example, S-records and round trips."""
+    wiki = [":10010000214601360121470136007EFE09D2190140", ":100110002146017E17C20001FF5F16002148011928",
+            ":10012000194E79234623965778239EDA3F01B2CAA7", ":100130003F0156702B5E712B722B732146013421C7",
+            ":00000001FF"]
+    write(guest, "/tmp/h1", wiki)
+    # To binary and back: the same records.
+    run(guest, "uihex -b /tmp/h1 > /tmp/h2")
+    got = output_lines(guest, "uihex -B -a 0x100 /tmp/h2")
+    if got != wiki:
+        raise RuntimeError(f"uihex -B: {got!r}, expected {wiki!r}")
+    # S-records of the same data, checksums computed here.
+    def srec(kind, address, width, data):
+        body = bytes([width + len(data) + 1]) + address.to_bytes(width, "big") + data
+        return f"S{kind}" + (body + bytes([255 - (sum(body) & 255)])).hex().upper()
+    data = b"".join(bytes.fromhex(line[9:-2]) for line in wiki[:4])
+    want = [srec(0, 0, 2, b"")] + [srec(1, 0x100 + at, 2, data[at:at + 16]) for at in range(0, 64, 16)]
+    want += [srec(5, 4, 2, b""), srec(9, 0, 2, b"")]
+    got = output_lines(guest, "uihex -s /tmp/h1")
+    if got != want:
+        raise RuntimeError(f"uihex -s: {got!r}, expected {want!r}")
+    # A binary at 0x8000000 through Intel HEX and S3 records back to itself.
+    run(guest, "uihex -B -a 0x8000000 /boot/TSORT.ELF > /data/h3")
+    run(guest, "uihex -s -r 32 /data/h3 > /data/h4")
+    run(guest, "uihex -b /data/h4 > /data/h5")
+    run(guest, "cmp /boot/TSORT.ELF /data/h5")
+    # A changed checksum and a missing end record are refused.
+    run(guest, "echo :10010000214601360121470136007EFE09D2190141 > /tmp/h6")
+    run(guest, "uihex -b /tmp/h6", [r"^uihex: line 1: bad checksum$"], status=1)
+    write(guest, "/tmp/h7", [wiki[0]])
+    run(guest, "uihex -b /tmp/h7", [r"^uihex: line 1: no end record$"], status=1)
+    for name in ("/tmp/h1", "/tmp/h2", "/data/h3", "/data/h4", "/data/h5", "/tmp/h6", "/tmp/h7"):
+        guest.send(f"rm {name}")
+    print("PASS: uihex on Wikipedia's example, S-records, TSORT.ELF round trip, refused checksums.", flush=True)
+
 SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utilities, "columns": check_columns,
             "encodings": check_encodings, "split": check_split, "checksums": check_checksums,
             "filetype": check_filetype, "iconv": check_iconv, "tabulate": check_tabulate, "factor": check_factor,
@@ -631,7 +667,8 @@ SECTIONS = {"grep": check_grep, "sed": check_sed, "utilities": check_shell_utili
             "ushamir": check_ushamir,
             "bech32": check_bech32,
             "qprint": check_qprint,
-            "uuencode": check_uuencode}
+            "uuencode": check_uuencode,
+            "uihex": check_uihex}
 
 
 def main():

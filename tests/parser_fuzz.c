@@ -62,9 +62,26 @@
 #include "../user/runtime/qprint.h"
 #elif FUZZ_KIND == 30
 #include "../user/runtime/uucode.h"
+#elif FUZZ_KIND == 31
+#include "../user/runtime/hexrec.h"
 #endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
+
+#if FUZZ_KIND == 31
+struct fuzz_hr {
+    char data[1 << 20];
+    size_t used;
+};
+static bool fuzz_hr_collect(void *context, const char *data, size_t bytes)
+{
+    struct fuzz_hr *s = context;
+    assert(bytes <= sizeof(s->data) - s->used);
+    memcpy(s->data + s->used, data, bytes);
+    s->used += bytes;
+    return true;
+}
+#endif
 
 #if FUZZ_KIND == 30
 struct fuzz_uu {
@@ -1179,6 +1196,49 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         assert(uu_decode_feed(&decoder, text.data, text.used, fuzz_uu_begin, fuzz_uu_collect, &back));
         assert(uu_decode_end(&decoder, fuzz_uu_begin, fuzz_uu_collect, &back));
         assert(back.files == 1 && back.used == size && !memcmp(back.data, data, size));
+    }
+#elif FUZZ_KIND == 31
+    /* Intel HEX and S-records (task 699): what reads is written again in
+     * both formats, read back to the same image and the same binary. */
+    static struct hr_page pages[2][16];
+    static struct hr_image image[2];
+    static struct hr_reader reader;
+    static struct hr_writer writer;
+    static struct fuzz_hr text, first, second; /* a megabyte each: not on the stack */
+    hr_image_init(&image[0], pages[0], 16);
+    hr_reader_init(&reader);
+    size_t cut = size / 2;
+    if (hr_reader_feed(&reader, (const char *)data, cut, hr_image_put, &image[0]) &&
+        hr_reader_feed(&reader, (const char *)data + cut, size - cut, hr_image_put, &image[0]) &&
+        hr_reader_end(&reader, hr_image_put, &image[0])) {
+        uint32_t low = 0;
+        uint64_t end = 0;
+        bool any = hr_image_range(&image[0], &low, &end);
+        first.used = 0;
+        if (any && end - low <= sizeof(first.data)) {
+            assert(hr_image_binary(&image[0], 0xff, fuzz_hr_collect, &first) && first.used == end - low);
+        }
+        for (int format = 0; format < 2; ++format) {
+            text.used = second.used = 0;
+            uint64_t reach = any ? end : 0, entry = reader.have_start ? reader.start + 1ull : 0;
+            hr_writer_init(
+                &writer, format ? HR_SREC : HR_IHEX, size % 40, hr_srec_width(reach > entry ? reach : entry));
+            assert(hr_write_begin(&writer, reader.header, fuzz_hr_collect, &text));
+            assert(hr_image_emit(&image[0], &writer, fuzz_hr_collect, &text));
+            assert(hr_write_end(&writer, reader.have_start, reader.start, fuzz_hr_collect, &text));
+            static struct hr_reader again;
+            hr_image_init(&image[1], pages[1], 16);
+            hr_reader_init(&again);
+            assert(hr_reader_feed(&again, text.data, text.used, hr_image_put, &image[1]));
+            assert(hr_reader_end(&again, hr_image_put, &image[1]));
+            assert(image[1].count == image[0].count);
+            /* An S-record end of 0 reads as no start. */
+            assert((again.have_start ? again.start : 0) == (reader.have_start ? reader.start : 0));
+            if (any && end - low <= sizeof(first.data)) {
+                assert(hr_image_binary(&image[1], 0xff, fuzz_hr_collect, &second));
+                assert(second.used == first.used && !memcmp(second.data, first.data, first.used));
+            }
+        }
     }
 #endif
     return 0;
