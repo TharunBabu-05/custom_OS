@@ -14,8 +14,16 @@ static inline __attribute__((always_inline)) int64_t call(unsigned id, uintptr_t
 
 void __attribute__((section(".user.text"))) rv_user_fixture(unsigned slot)
 {
-    if (slot == 2) {
-        (void)*(volatile unsigned char *)(uintptr_t)RV_KERNEL;
+    if (slot >= 2) {
+        if (slot == 2) {
+            (void)*(volatile unsigned char *)(uintptr_t)RV_KERNEL;
+        } else if (slot == 3) {
+            *(volatile unsigned char *)(uintptr_t)RV_USER_CODE = 0;
+        } else if (slot == 4) {
+            (void)*(volatile unsigned char *)(uintptr_t)(RV_USER_STACK + RV_PAGE);
+        } else {
+            (void)*(volatile unsigned char *)(uintptr_t)RV_ARENA;
+        }
         (void)call(UOS_SYS_EXIT, 1, 0);
         for (;;) {}
     }

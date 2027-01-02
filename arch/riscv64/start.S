@@ -80,6 +80,8 @@ rv_vector:
     sd t1,RV_FRAME_CAUSE(sp)
     csrr t1,stval
     sd t1,RV_FRAME_VALUE(sp)
+    sd zero,RV_FRAME_PTE(sp)
+    sd zero,RV_FRAME_LEVEL(sp)
     andi s0,t0,0x100 /* Preserve the entry mode across the C handler. */
     bnez s0,2f
     csrr t1,sscratch

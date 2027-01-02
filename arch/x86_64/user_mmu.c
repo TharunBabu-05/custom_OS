@@ -2,6 +2,7 @@
 #include "arch.h"
 #include "mmu.h"
 #include "user_vm.h"
+#include "x86_platform.h"
 
 #define PAGE 4096ULL
 #define ADDRESS_MASK MMU_OUTPUT_MASK
@@ -20,6 +21,15 @@ void mmu_switch_context(uint64_t root)
     /* PCID is disabled at boot. Loading CR3 flushes local translations. */
     uint64_t physical = root & MMU_OUTPUT_MASK;
     __asm__ volatile("mov %0,%%cr3" ::"r"(physical) : "memory");
+}
+
+void mmu_tlb_sync(void) { x86_tlb_shootdown(0, 0, 0); }
+
+void mmu_invalidate_asid(uint16_t asid)
+{
+    /* There are no resident PCID contexts to invalidate individually. */
+    (void)asid;
+    mmu_tlb_sync();
 }
 
 struct audit_permissions {

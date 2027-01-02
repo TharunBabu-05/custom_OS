@@ -9,6 +9,16 @@
 #ifndef OUROS_ARCH_X86_64_H
 #define OUROS_ARCH_X86_64_H
 
+#define X86_CONTEXT_RBX 0
+#define X86_CONTEXT_RBP 8
+#define X86_CONTEXT_R12 16
+#define X86_CONTEXT_R13 24
+#define X86_CONTEXT_R14 32
+#define X86_CONTEXT_R15 40
+#define X86_CONTEXT_SP 48
+#define X86_CONTEXT_ENTRY 56
+
+#ifndef __ASSEMBLER__
 #define ARCH_PTE_ADDRESS_MASK UINT64_C(0x000ffffffffff000)
 #define ARCH_PTE_ADDRESS_SHIFT 0
 #define ARCH_PTE_TABLE_BITS UINT64_C(0x27) /* Present, writable, user, accessed */
@@ -51,6 +61,14 @@ struct task_context {
     uint64_t guard_address, guard;
 #endif
 };
+_Static_assert(
+    offsetof(struct task_context, rbx) == X86_CONTEXT_RBX && offsetof(struct task_context, rbp) == X86_CONTEXT_RBP &&
+        offsetof(struct task_context, r12) == X86_CONTEXT_R12 &&
+        offsetof(struct task_context, r13) == X86_CONTEXT_R13 &&
+        offsetof(struct task_context, r14) == X86_CONTEXT_R14 &&
+        offsetof(struct task_context, r15) == X86_CONTEXT_R15 && offsetof(struct task_context, sp) == X86_CONTEXT_SP &&
+        offsetof(struct task_context, entry) == X86_CONTEXT_ENTRY,
+    "x86-64 context switch layout");
 
 enum { ARCH_SYSCALL_ARGS = 6, ARCH_FRAME_REGISTERS = 15, ARCH_CORE_ID = 62 };
 #define ARCH_USER_ADDRESS_LIMIT (1ULL << 47) /* canonical lower half */
@@ -204,4 +222,5 @@ static inline bool arch_random64(uint64_t *value)
     return false; /* RDRAND is optional; the layer probes CPUID */
 }
 static inline void *arch_cpu_local(void) { return (void *)0; }
+#endif /* !__ASSEMBLER__ */
 #endif

@@ -1,5 +1,6 @@
 #include "x86_platform.h"
 #include "memory.h"
+#include "mmu.h"
 #include <string.h>
 
 enum { WORKER_OP_HASH = 0, WORKER_OP_READ_VA = 1 };
@@ -400,7 +401,7 @@ void x86_verify_tlb_shootdown(void)
     }
 
     tlb_test_pt[0] = p2 | 3;
-    x86_tlb_shootdown(0, test_va, 1);
+    mmu_invalidate_asid(0);
     run_worker_epoch(5, WORKER_OP_READ_VA, test_va);
     for (unsigned lapic = 0; lapic < X86_AP_LIMIT; ++lapic) {
         if (!(peers & (UINT64_C(1) << lapic)) || lapic == bsp_lapic_id) { continue; }

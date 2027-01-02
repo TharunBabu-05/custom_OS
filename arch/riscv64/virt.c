@@ -169,6 +169,7 @@ static unsigned dispatch_trap(struct exception_frame *frame)
 unsigned rv_trap(struct exception_frame *frame)
 {
     if (!arch_frame_to_user(frame)) { return dispatch_trap(frame); }
+    if (rv_page_fault(frame->scause)) { frame->fault_pte = rv_active_leaf(frame->stval, &frame->fault_level); }
     unsigned hart = rv_hart();
     struct exception_frame *previous = user_frames[hart];
     user_frames[hart] = frame;
@@ -346,6 +347,7 @@ void rv_boot(unsigned long hart, const void *dtb)
     }
     rv_kernel_satp = UINT64_C(8) << 60 | ((uintptr_t)root >> 12);
     rv_init_hart(RV_SIP_SOFT | RV_SIP_TIMER | RV_SIP_EXTERNAL);
+    rv_smp_register_hart();
     rv_print("PASS: Sv39 enabled, UART accessible\n");
     rv_plic_uart_init((unsigned)hart);
     if (selftest) { boot_selftest((unsigned)hart); }

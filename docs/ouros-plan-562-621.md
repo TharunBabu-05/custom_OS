@@ -263,7 +263,7 @@ what is still open.
   forwarding and loopback case passed as well. The fourfold VirtIO bulk
   throughput target and larger wire segments remain open.
 
-- **614 (2026-12-31), partial.** x86-64 now saves the shared exception frame,
+- **614 (2027-01-02), partial.** x86-64 now saves the shared exception frame,
   captures CR2 at trap entry and extracts syscall arguments through the
   architecture interface. The page accessibility operation walks the actual
   four-level page tables and checks user and write permissions at every level.
@@ -275,8 +275,16 @@ what is still open.
   ordinary exit. The four-CPU QEMU suite covers cancellation while blocked
   in `waitpid`. Shared VM code now builds and interprets user page-table
   entries through the architecture interface. Host tests verify the x86-64
-  descriptor bits, including user access and the large-page flag. The
-  four-level table allocator and shared process runtime remain open.
+  descriptor bits, including user access and the large-page flag. The shared
+  builder now allocates a private PML4 and PDPT for x86-64, with its mmap slot
+  clear of the kernel's storage and USB mappings. Both Multiboot and UEFI
+  boot probes switch into the new tables, check access, write through the
+  user mapping, and verify page reclamation. The shared TLB operations
+  delegate to the LAPIC shootdown, which QEMU checks on secondary CPUs.
+  The kernel context switch also runs 1,000 round trips on a separate
+  stack during each boot probe.
+  Applications still use the x86-64 process and syscall runtime, including
+  its live-thread policy restriction.
 
 - **568 (2027-01-02), done.** The shared file-descriptor layer now
   opens and reads existing sparse v7 files with 64-bit offsets. Raw and
@@ -418,7 +426,7 @@ what is still open.
   service teardown, INIT and container lifecycle. A single vnode table,
   broader mount targets and caches for other filesystem backends remain open.
 
-- **613 (2026-12-30), partial.** The RV64 supervisor vector now saves
+- **613 (2027-01-02), partial.** The RV64 supervisor vector now saves
   the shared architecture frame, including x0, sepc, sstatus, scause
   and stval. Its C trap handlers consume that frame directly, including
   the fork, syscall replay and fault-report paths. Compile-time layout
@@ -439,8 +447,14 @@ what is still open.
   same checked builder as AArch64. It audits user and supervisor mappings
   and switches between kernel and user roots through the shared MMU
   interface before entering user mode. The RV64 mmap window also avoids
-  the identity-mapped RAM slot. The existing RV64 runtime and its VFS
-  remain in use until the shared kernel can replace them. The RV64 build
+  the identity-mapped RAM slot. Application entry now uses `arch_enter_user`
+  through both kernel-stack paths, with the user stack and thread pointer
+  stored in the active trap frame. The boot fixture also changes a live
+  mapping and checks that local and SBI remote fences update both harts.
+  The live page-table walk captures the level and permissions that
+  distinguish a missing page from a denied user access in a trap.
+  Syscalls and filesystem operations still use the existing RV64 runtime.
+  The RV64 build
   and its one- and two-hart QEMU boot,
   runtime, library, Wasm and filesystem suites passed. The shared
   shell, exec, pointer containment, fork, pipeline and persistence

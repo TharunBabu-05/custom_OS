@@ -1,5 +1,6 @@
 #include "runtime_internal.h"
 #include "mmu.h"
+#include "task.h"
 #include "user_vm.h"
 
 struct x86_pipeline x86_pipeline;
@@ -877,6 +878,36 @@ static bool shared_page_tables_probe(void)
     return true;
 }
 
+static struct task_context probe_caller, probe_task;
+static _Alignas(16) unsigned char probe_stack[4096];
+static unsigned probe_switches;
+
+static void context_probe_entry(void)
+{
+    for (unsigned i = 1;; ++i) {
+        probe_switches = i;
+        task_context_switch(&probe_task, &probe_caller);
+    }
+}
+
+uint64_t task_context_selftest(unsigned rounds)
+{
+    uint64_t flags = x86_irq_save();
+    probe_task = (struct task_context){.sp = (uintptr_t)probe_stack + sizeof(probe_stack)};
+    arch_task_context_entry(&probe_task, (uintptr_t)context_probe_entry);
+    probe_switches = 0;
+    uint64_t result = 0;
+    for (unsigned i = 0; i < rounds; ++i) {
+        task_context_switch(&probe_caller, &probe_task);
+        if (probe_switches != i + 1) {
+            result = i + 1;
+            break;
+        }
+    }
+    x86_irq_restore(flags);
+    return result;
+}
+
 static bool permissions_probe(void)
 {
     struct addr_space *mm = x86_mm_alloc_new();
@@ -886,7 +917,9 @@ static bool permissions_probe(void)
         !(mm->pt[0] & (WRITABLE | NOEXEC)) && (mm->pt[1] & (WRITABLE | NOEXEC)) == (WRITABLE | NOEXEC) && !mm->pt[2];
     x86_unlock(guard);
     x86_mm_release(mm);
-    return ok && shared_page_tables_probe();
+    if (!ok || !shared_page_tables_probe() || task_context_selftest(1000)) { return false; }
+    x86_console_print("PASS: x86_64 shared architecture context switched 1000 times.\n");
+    return true;
 }
 
 static enum platform_result ipi_probe(void)

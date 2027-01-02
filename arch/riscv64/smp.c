@@ -53,7 +53,7 @@ static void worker_loop(unsigned hart)
 void rv_secondary(unsigned long hart, unsigned long boot)
 {
     rv_init_hart(RV_SIP_SOFT | RV_SIP_TIMER);
-    __atomic_store_n(&online[hart], 1, __ATOMIC_RELEASE);
+    rv_smp_register_hart();
     if (hart == (boot ^ 1) && __atomic_load_n(&selftest_mode, __ATOMIC_ACQUIRE)) {
         wait_for(&received[hart], 1);
         rv_user_run(__atomic_load_n(&dispatch[hart], __ATOMIC_ACQUIRE));
@@ -127,6 +127,17 @@ void rv_smp_worker_kick(void)
 
 unsigned rv_smp_worker_hart(void) { return host_worker_hart; }
 
+void rv_smp_register_hart(void) { __atomic_store_n(&online[rv_hart()], 1, __ATOMIC_RELEASE); }
+
+unsigned rv_smp_peer_mask(void)
+{
+    unsigned mask = 0, current = rv_hart();
+    for (unsigned i = 0; i < RV_HARTS; ++i) {
+        if (i != current && __atomic_load_n(&online[i], __ATOMIC_ACQUIRE)) { mask |= 1u << i; }
+    }
+    return mask;
+}
+
 void rv_smp_run(unsigned boot)
 {
     unsigned secondary = boot ^ 1;
@@ -150,6 +161,7 @@ void rv_smp_run(unsigned boot)
     wait_for(&received[boot], 1);
     wait_for(&finished[secondary], 1);
     if (!rv_user_check()) { rv_fail("U-mode task results"); }
+    rv_user_tlb_check(boot);
     rv_print("PASS: shared C run queue chose earliest deadline and dispatched both harts\n");
     rv_print("PASS: two harts started via SBI HSM and exchanged IPIs\n");
 }

@@ -36,7 +36,7 @@
     },
     "RISC-V 64": {
       "maturity": "partial",
-      "source_sha256": "7c887578ed5f9997537e91c3c3ac2ee7bd1b6554d91b143a8caf8fa7a3bd5d28",
+      "source_sha256": "025dcbb6f9aa43fd07233440b62f4720d7a0e562a0e378a7ebb44ee1656e50bc",
       "physical_captures": 0,
       "documentation_links": 1,
       "last_capture": null,
@@ -46,7 +46,7 @@
     },
     "x86_64": {
       "maturity": "partial",
-      "source_sha256": "d7b8de41c29df29f41019e50fa3a6b85a2c1cfc46bacd8102507260d5201d97c",
+      "source_sha256": "3289206d01133d769d4e606792d3d84a44d352c5e8f967025466a4d0027658a7",
       "physical_captures": 0,
       "documentation_links": 1,
       "last_capture": null,

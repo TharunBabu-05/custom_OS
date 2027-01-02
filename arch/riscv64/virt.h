@@ -21,17 +21,22 @@ enum { RV_A1 = 11, RV_A2, RV_A3, RV_A4, RV_A5 };
 #define RV_SIP_EXTERNAL (1UL << 9)
 
 extern uint64_t rv_kernel_satp;
-static inline long
-rv_sbi(unsigned long extension, unsigned long function, unsigned long first, unsigned long second, unsigned long third)
+static inline long rv_sbi_call4(
+    unsigned long extension, unsigned long function, unsigned long first, unsigned long second, unsigned long third,
+    unsigned long fourth)
 {
     register unsigned long a0 __asm__("a0") = first;
     register unsigned long a1 __asm__("a1") = second;
     register unsigned long a2 __asm__("a2") = third;
+    register unsigned long a3 __asm__("a3") = fourth;
     register unsigned long a6 __asm__("a6") = function;
     register unsigned long a7 __asm__("a7") = extension;
-    __asm__ volatile("ecall" : "+r"(a0), "+r"(a1) : "r"(a2), "r"(a6), "r"(a7) : "memory");
+    __asm__ volatile("ecall" : "+r"(a0), "+r"(a1) : "r"(a2), "r"(a3), "r"(a6), "r"(a7) : "memory");
     return (long)a0;
 }
+static inline long
+rv_sbi(unsigned long extension, unsigned long function, unsigned long first, unsigned long second, unsigned long third)
+{ return rv_sbi_call4(extension, function, first, second, third, 0); }
 static inline unsigned rv_hart(void)
 {
     uintptr_t hart;
@@ -64,6 +69,8 @@ bool rv_smp_worker_start(void (*fn)(void *), void *arg);
 void rv_smp_worker_join(void);
 void rv_smp_worker_kick(void);
 unsigned rv_smp_worker_hart(void);
+void rv_smp_register_hart(void);
+unsigned rv_smp_peer_mask(void);
 void rv_ipi(unsigned hart);
 void rv_user_init(const uint64_t *kernel_root);
 extern unsigned char process_arch_return[];
@@ -78,6 +85,7 @@ bool rv_runtime_active(void);
 unsigned rv_runtime_trap(struct exception_frame *frame);
 void rv_user_run(unsigned slot);
 bool rv_user_check(void);
+void rv_user_tlb_check(unsigned boot);
 unsigned rv_user_trap(struct exception_frame *frame);
 bool rv_plic_net_enable(unsigned hart, unsigned irq);
 void rv_plic_net_disable(unsigned hart, unsigned irq);

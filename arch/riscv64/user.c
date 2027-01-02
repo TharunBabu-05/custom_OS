@@ -1,4 +1,5 @@
 #include "virt.h"
+#include "cpu.h"
 #include "irq.h"
 #include "user_abi.h"
 #include "user_vm.h"
@@ -11,9 +12,10 @@ struct task {
     _Alignas(RV_PAGE) unsigned char stack[RV_PAGE];
     _Alignas(16) unsigned char kernel_stack[8192];
     struct user_tables tables;
+    struct arch_fault fault;
     int64_t status;
     unsigned hart, used_tables;
-    bool fault_test, faulted, exited;
+    bool exited;
 };
 static struct task tasks[RV_HARTS];
 static struct task *current[RV_HARTS];
@@ -82,6 +84,7 @@ static void enter(unsigned slot, unsigned argument)
     struct task *p = &tasks[slot];
     p->hart = rv_hart();
     p->exited = false;
+    p->fault = (struct arch_fault){0};
     current[p->hart] = p;
     uintptr_t entry = RV_USER_CODE + ((uintptr_t)rv_user_fixture - (uintptr_t)__user_start);
     struct exception_frame frame;
@@ -111,9 +114,8 @@ unsigned rv_user_trap(struct exception_frame *frame)
     uint64_t *regs = frame->regs, cause = arch_frame_syndrome(frame);
     struct task *p = current[rv_hart()];
     if (!p) { rv_fail("user trap without a task"); }
-    if (cause != 8) {
-        uint64_t address = arch_frame_fault_address(frame);
-        if (p->fault_test && cause == 13 && address == RV_KERNEL) { p->faulted = true; }
+    if (cause != RV_CAUSE_USER_ECALL) {
+        p->fault = arch_frame_fault(frame);
         return finish(p, frame);
     }
     uint64_t sp, tp;
@@ -174,11 +176,81 @@ bool rv_user_check(void)
     for (unsigned i = 0; i < 2; ++i) {
         if (tasks[i].stack[0] != '0' + i) { return false; }
     }
-    tasks[0].fault_test = true;
-    enter(0, 2);
-    if (!tasks[0].faulted) { return false; }
+    const struct arch_fault expected[] = {
+        {.address = RV_KERNEL, .kind = ARCH_FAULT_PERMISSION, .level = 3},
+        {.address = RV_USER_CODE, .kind = ARCH_FAULT_PERMISSION, .level = 3, .write = true},
+        {.address = RV_USER_STACK + RV_PAGE, .kind = ARCH_FAULT_TRANSLATION, .level = 3},
+        {.address = RV_ARENA, .kind = ARCH_FAULT_PERMISSION, .level = 2}};
+    for (unsigned i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
+        enter(0, 2 + i);
+        struct arch_fault fault = tasks[0].fault;
+        if (!fault.address_valid || fault.external || fault.address != expected[i].address ||
+            fault.kind != expected[i].kind || fault.level != expected[i].level || fault.write != expected[i].write) {
+            return false;
+        }
+    }
     rv_print("PASS: RV64 U-mode write and exit on separate Sv39 roots, invalid buffers and supervisor access denied\n");
     rv_print("PASS: RV64 checked byte and word user copies, read-only pages and SUM restoration\n");
     rv_print("PASS: RV64 user entry preserved stack and restored thread pointer on both kernel stack paths\n");
+    rv_print("PASS: RV64 Sv39 traps distinguished missing pages from denied reads and writes\n");
     return true;
+}
+
+struct tlb_probe {
+    uint64_t root;
+    unsigned phase;
+    unsigned char first, second;
+};
+
+#define TLB_PROBE_ADDRESS (RV_USER_STACK + 32)
+
+static void wait_for_phase(const struct tlb_probe *check, unsigned phase)
+{
+    uint64_t deadline = rv_time() + timer_frequency();
+    while (__atomic_load_n(&check->phase, __ATOMIC_ACQUIRE) != phase) {
+        if (rv_time() >= deadline) { rv_fail("RV64 remote translation probe timed out"); }
+    }
+}
+
+static void observe_remote(void *arg)
+{
+    struct tlb_probe *check = arg;
+    uint64_t previous = arch_address_space_current();
+    mmu_switch_context(check->root);
+    check->first = arch_user_load8(TLB_PROBE_ADDRESS);
+    __atomic_store_n(&check->phase, 1, __ATOMIC_RELEASE);
+    wait_for_phase(check, 2);
+    check->second = arch_user_load8(TLB_PROBE_ADDRESS);
+    mmu_switch_context(previous);
+}
+
+void rv_user_tlb_check(unsigned boot)
+{
+    struct user_tables *tables = &tasks[0].tables;
+    struct tlb_probe check = {.root = mmu_tagged_root(tables->root.physical, 0)};
+    unsigned secondary = boot ^ 1;
+    if (tables->count != 1 || !rv_smp_ensure_hart(boot, secondary)) { rv_fail("RV64 translation probe setup"); }
+    const unsigned offset = TLB_PROBE_ADDRESS - RV_USER_STACK;
+    tasks[0].stack[offset] = 0x13;
+    tasks[1].stack[offset] = 0x57;
+    uint64_t previous = arch_address_space_current();
+    mmu_switch_context(check.root);
+    unsigned char first = arch_user_load8(TLB_PROBE_ADDRESS);
+    if (!rv_smp_start_hart(secondary, observe_remote, &check)) { rv_fail("RV64 translation probe dispatch"); }
+    wait_for_phase(&check, 1);
+    uint64_t *entry = &tables->leaves[0].page.entries[(RV_USER_STACK >> 12) & 511];
+    uint64_t original = *entry;
+    *entry = arch_user_pte_relocate(original, (uintptr_t)tasks[1].stack);
+    mmu_invalidate_asid(0);
+    unsigned char second = arch_user_load8(TLB_PROBE_ADDRESS);
+    __atomic_store_n(&check.phase, 2, __ATOMIC_RELEASE);
+    rv_smp_join_hart(secondary);
+    *entry = original;
+    mmu_tlb_sync();
+    mmu_switch_context(previous);
+    mmu_publish_user_code();
+    if (first != 0x13 || second != 0x57 || check.first != first || check.second != second) {
+        rv_fail("RV64 local and remote translation mismatch");
+    }
+    rv_print("PASS: RV64 local and SBI remote fences updated a live mapping on both harts\n");
 }

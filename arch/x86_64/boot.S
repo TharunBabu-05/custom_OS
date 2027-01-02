@@ -1,3 +1,4 @@
+#include "arch_x86_64.h"
 .section .boot.headers,"a"
 .balign 4
 /* QEMU's -kernel multiboot entry also supports a flat image. */
@@ -263,6 +264,33 @@ x86_enter_idle:
     mov %rdi,%rsp
     call x86_cpu_idle
     jmp .Lhalt
+
+.global task_context_switch
+.type task_context_switch,@function
+task_context_switch:
+    mov %rbx,X86_CONTEXT_RBX(%rdi)
+    mov %rbp,X86_CONTEXT_RBP(%rdi)
+    mov %r12,X86_CONTEXT_R12(%rdi)
+    mov %r13,X86_CONTEXT_R13(%rdi)
+    mov %r14,X86_CONTEXT_R14(%rdi)
+    mov %r15,X86_CONTEXT_R15(%rdi)
+    mov %rsp,X86_CONTEXT_SP(%rdi)
+    movq $0,X86_CONTEXT_ENTRY(%rdi)
+    mov X86_CONTEXT_RBX(%rsi),%rbx
+    mov X86_CONTEXT_RBP(%rsi),%rbp
+    mov X86_CONTEXT_R12(%rsi),%r12
+    mov X86_CONTEXT_R13(%rsi),%r13
+    mov X86_CONTEXT_R14(%rsi),%r14
+    mov X86_CONTEXT_R15(%rsi),%r15
+    mov X86_CONTEXT_SP(%rsi),%rsp
+    mov X86_CONTEXT_ENTRY(%rsi),%rax
+    test %rax,%rax
+    jnz .Ltask_entry
+    ret
+.Ltask_entry:
+    call *%rax           /* A fresh context starts at an aligned stack top. */
+    ud2
+.size task_context_switch,.-task_context_switch
 
 .balign 16
 x86_common_trap:

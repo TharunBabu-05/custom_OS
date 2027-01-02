@@ -11,7 +11,9 @@
 #define RV_FRAME_STATUS 264
 #define RV_FRAME_CAUSE 272
 #define RV_FRAME_VALUE 280
-#define RV_FRAME_BYTES 288
+#define RV_FRAME_PTE 288
+#define RV_FRAME_LEVEL 296
+#define RV_FRAME_BYTES 304
 
 #ifndef __ASSEMBLER__
 #include "mmu.h"
@@ -58,12 +60,14 @@ enum {
 
 struct exception_frame {
     uint64_t regs[32];
-    uint64_t sepc, sstatus, scause, stval;
+    uint64_t sepc, sstatus, scause, stval, fault_pte, fault_level;
 };
 _Static_assert(offsetof(struct exception_frame, sepc) == RV_FRAME_PC, "RV64 frame PC");
 _Static_assert(offsetof(struct exception_frame, sstatus) == RV_FRAME_STATUS, "RV64 frame status");
 _Static_assert(offsetof(struct exception_frame, scause) == RV_FRAME_CAUSE, "RV64 frame cause");
 _Static_assert(offsetof(struct exception_frame, stval) == RV_FRAME_VALUE, "RV64 frame value");
+_Static_assert(offsetof(struct exception_frame, fault_pte) == RV_FRAME_PTE, "RV64 frame fault PTE");
+_Static_assert(offsetof(struct exception_frame, fault_level) == RV_FRAME_LEVEL, "RV64 frame fault level");
 _Static_assert(sizeof(struct exception_frame) == RV_FRAME_BYTES, "RV64 frame size");
 
 struct task_context {
@@ -129,22 +133,38 @@ static inline enum arch_trap arch_frame_trap(const struct exception_frame *f)
         default: return ARCH_TRAP_FAULT;
     }
 }
-/* Sv39 page faults do not report a table level; leaf (3) is assumed. */
+static inline bool rv_page_fault(uint64_t cause)
+{ return cause == RV_CAUSE_LOAD_PAGE || cause == RV_CAUSE_STORE_PAGE || cause == RV_CAUSE_INSTRUCTION_PAGE; }
+
 static inline struct arch_fault arch_frame_fault(const struct exception_frame *f)
 {
-    bool page =
-        f->scause == RV_CAUSE_LOAD_PAGE || f->scause == RV_CAUSE_STORE_PAGE || f->scause == RV_CAUSE_INSTRUCTION_PAGE;
+    bool page = rv_page_fault(f->scause);
+    bool access = f->scause == RV_CAUSE_LOAD_ACCESS || f->scause == RV_CAUSE_STORE_ACCESS ||
+        f->scause == RV_CAUSE_INSTRUCTION_ACCESS;
+    bool write = f->scause == RV_CAUSE_STORE_PAGE || f->scause == RV_CAUSE_STORE_ACCESS;
+    enum arch_fault_kind kind = ARCH_FAULT_OTHER;
+    if (page) {
+        uint64_t need = UINT64_C(0x10) | (write ? 4u : (f->scause == RV_CAUSE_INSTRUCTION_PAGE ? 8u : 2u));
+        uint64_t accessed = write ? UINT64_C(0xc0) : UINT64_C(0x40);
+        if (!(f->fault_pte & 1)) {
+            kind = ARCH_FAULT_TRANSLATION;
+        } else if ((f->fault_pte & need) == need && (f->fault_pte & accessed) != accessed) {
+            kind = ARCH_FAULT_ACCESS_FLAG;
+        } else {
+            kind = ARCH_FAULT_PERMISSION;
+        }
+    }
     return (struct arch_fault){
         .address = f->stval,
-        .kind = page ? ARCH_FAULT_TRANSLATION : ARCH_FAULT_PERMISSION,
-        .level = 3,
-        .write = f->scause == RV_CAUSE_STORE_PAGE || f->scause == RV_CAUSE_STORE_ACCESS,
-        .address_valid = true};
+        .kind = kind,
+        .level = (unsigned)f->fault_level,
+        .write = write,
+        .address_valid = page || access,
+        .external = access};
 }
 static inline uint64_t arch_frame_syndrome(const struct exception_frame *f) { return f->scause; }
 static inline uint64_t arch_frame_fault_address(const struct exception_frame *f) { return f->stval; }
-static inline bool arch_syndrome_has_address(uint64_t syndrome)
-{ return syndrome == RV_CAUSE_LOAD_PAGE || syndrome == RV_CAUSE_STORE_PAGE || syndrome == RV_CAUSE_INSTRUCTION_PAGE; }
+static inline bool arch_syndrome_has_address(uint64_t syndrome) { return rv_page_fault(syndrome); }
 static inline bool arch_syndrome_permission_fault(uint64_t syndrome, bool instruction)
 { return syndrome == (instruction ? RV_CAUSE_INSTRUCTION_ACCESS : RV_CAUSE_STORE_ACCESS); }
 /* RV64 has no single-step bit in sstatus; debug uses the trigger module. */
@@ -179,24 +199,32 @@ static inline uint64_t arch_address_space_current(void)
 /* The RV64 kernel identity maps its page tables. Walk the active Sv39
  * root with the same leaf permission requirements as a user data access.
  * The caller holds the address space stable until the copy finishes. */
-static inline bool arch_user_page_accessible(uint64_t page, bool write)
+static inline uint64_t rv_active_leaf(uint64_t page, uint64_t *fault_level)
 {
     uint64_t satp = rv_read_satp();
-    if (satp >> 60 != 8 || page >= ARCH_USER_ADDRESS_LIMIT) { return false; }
+    *fault_level = 1;
+    if (satp >> 60 != 8 || page >= ARCH_USER_ADDRESS_LIMIT) { return 0; }
     const volatile uint64_t *table = (const volatile uint64_t *)(uintptr_t)((satp & RV_SATP_PPN_MASK) << 12);
     for (int level = 2; level >= 0; --level) {
+        *fault_level = 3 - (unsigned)level;
         uint64_t pte = table[(page >> (12 + level * 9)) & 511];
-        if (!(pte & 1) || (pte >> 54) || ((pte & 4) && !(pte & 2))) { return false; }
+        if (!(pte & 1) || (pte >> 54) || ((pte & 4) && !(pte & 2))) { return 0; }
         uint64_t ppn = (pte >> 10) & RV_SATP_PPN_MASK;
         if (pte & 14) {
             uint64_t low = (1ULL << (level * 9)) - 1;
-            unsigned required = write ? 0x16 : 0x12; /* U, R and optionally W */
-            return !(ppn & low) && (pte & required) == required;
+            return ppn & low ? 0 : pte;
         }
-        if (!level || (pte & 0xd0)) { return false; } /* nonleaf U/A/D must be clear */
+        if (!level || !ppn || (pte & 0xd0)) { return 0; } /* nonleaf U/A/D must be clear */
         table = (const volatile uint64_t *)(uintptr_t)(ppn << 12);
     }
-    return false;
+    return 0;
+}
+
+static inline bool arch_user_page_accessible(uint64_t page, bool write)
+{
+    uint64_t level;
+    unsigned required = write ? 0x16 : 0x12; /* U, R and optionally W */
+    return (rv_active_leaf(page, &level) & required) == required;
 }
 
 /* A checked caller uses SUM for precisely one load/store. Restore its
