@@ -5,7 +5,9 @@
     # Additional sources for the RV64 shared-core build.
     RiscvShared=@(
         'arch/riscv64/shared.c'
+        'drivers/gpio/pl061.c'
         'drivers/random/pi5_rng200.c'
+        'drivers/storage/qemu_md.c'
         'drivers/storage/storage_crypt.c'
         'drivers/virtio/virtio_balloon.c'
         'filesystem/data_extents.c'
@@ -22,6 +24,7 @@
         'kernel/core/firewall_config.c'
         'kernel/core/fs_commands.c'
         'kernel/core/installer.c'
+        'kernel/core/kcov.c'
         'kernel/core/keyring.c'
         'kernel/core/maintenance.c'
         'kernel/core/ntp_client.c'

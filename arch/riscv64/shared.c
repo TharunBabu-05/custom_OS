@@ -13,6 +13,7 @@
 #include "framebuffer.h"
 #include "heap.h"
 #include "irq.h"
+#include "namespace.h"
 #include "network_worker.h"
 #include "ourhv.h"
 #include "platform_boot.h"
@@ -20,6 +21,7 @@
 #include "process.h"
 #include "qemu_peripherals.h"
 #include "ramfs.h"
+#include "rv_hv.h"
 #include "smp.h"
 #include "smp_lock.h"
 #include "task.h"
@@ -350,9 +352,59 @@ bool qemu_nvme_detach(unsigned slot)
     (void)slot;
     return false;
 }
-void qemu_audio_service(void) {}
 void platform_health_service(bool poll) { (void)poll; }
-void ourhv_close_owner(uint64_t owner) { (void)owner; }
+void qemu_audio_service(void) {}
+bool qemu_audio_streaming(void) { return false; }
+bool qemu_audio_capturing(void) { return false; }
+size_t qemu_audio_room(void) { return 0; }
+size_t qemu_audio_capture_avail(void) { return 0; }
+bool qemu_audio_write(const void *data, size_t bytes)
+{
+    (void)data;
+    (void)bytes;
+    return false;
+}
+bool qemu_audio_read(void *data, size_t bytes)
+{
+    (void)data;
+    (void)bytes;
+    return false;
+}
+bool qemu_audio_capture_start(void) { return false; }
+bool qemu_audio_capture_stop(void) { return false; }
+bool qemu_audio_info_snapshot(uint32_t *streaming, uint32_t *capturing, uint32_t *tx_room, uint32_t *rx_available)
+{
+    *streaming = *capturing = *tx_room = *rx_available = 0;
+    return false;
+}
+bool ourhv_available(void) { return rv_hv_available(); }
+void ourhv_close_owner(uint64_t owner) { rv_hv_owner_close(owner); }
+enum fs_result ourhv_ioctl(uint64_t owner, unsigned request, void *data, size_t bytes)
+{
+    if (!ourhv_available()) { return FS_NOT_READY; }
+    if (!process_hv_access(owner)) { return FS_ACCESS; }
+    uint64_t flags = irq_save();
+    timer_set(UINT64_MAX);
+    int64_t result = rv_hv_ioctl(owner, request, data, bytes);
+    program_compare();
+    irq_restore(flags);
+    switch (result) {
+        case 0: return FS_OK;
+        case UOS_ENOENT: return FS_NOT_FOUND;
+        case UOS_EBADF: return FS_BAD_HANDLE;
+        case UOS_EBUSY: return FS_BUSY;
+        case UOS_EACCES: return FS_ACCESS;
+        case UOS_ENOMEM: return FS_NO_MEMORY;
+        case UOS_ENOSPC: return FS_NO_SPACE;
+        case UOS_EAGAIN: return FS_AGAIN;
+        default: return FS_BAD_ARGUMENT;
+    }
+}
+bool framebuffer_device_mode(struct fb_mode *mode)
+{
+    (void)mode;
+    return false;
+}
 void framebuffer_console_putc(char c) { (void)c; }
 void framebuffer_console_vt_putc(unsigned vt, char c)
 {
@@ -370,6 +422,24 @@ bool framebuffer_console_size(unsigned *columns, unsigned *rows)
 }
 void framebuffer_service(void) {}
 void fb_desktop_canvas_release(uint64_t owner) { (void)owner; }
+enum fs_result fb_desktop_canvas_write(uint64_t owner, uint64_t offset, const void *data, size_t bytes, size_t *written)
+{
+    (void)owner;
+    (void)offset;
+    (void)data;
+    (void)bytes;
+    *written = 0;
+    return FS_NOT_READY;
+}
+enum fs_result fb_desktop_canvas_ioctl(uint64_t owner, unsigned request, void *data, size_t bytes)
+{
+    (void)owner;
+    (void)request;
+    (void)data;
+    (void)bytes;
+    return FS_NOT_READY;
+}
+bool fb_desktop_active(void) { return false; }
 void desktop_clip_clear(void) {}
 void fb_desktop_service(void) {}
 bool fb_desktop_locked(void) { return false; }
@@ -433,8 +503,10 @@ void rv_shared_boot(const struct platform_boot *handoff, const struct memory_ran
     }
     enum fs_result data = vfs_mount_data(&disk);
     if (data != FS_OK && data != FS_NOT_FOUND && data != FS_UNSUPPORTED) { rv_fail("shared /data mount"); }
-    if (data == FS_OK && disk.write && disk.flush && vfs_data_v7() && vfs_data_enable_writes(false) != FS_OK) {
-        rv_fail("shared /data write enable");
+    if (data == FS_OK && vfs_data_v7()) {
+        bool writable = disk.write && disk.flush;
+        if (writable && vfs_data_enable_writes(false) != FS_OK) { rv_fail("shared /data write enable"); }
+        rv_print(writable ? "/data: OurFS v7 writable\n" : "/data: OurFS v7 read-only\n");
     }
     if (!tick_init(timer_frequency(), 100, timer_ticks(), &periodic)) { rv_fail("shared tick initialization"); }
     uint64_t flags = irq_save();
@@ -445,6 +517,7 @@ void rv_shared_boot(const struct platform_boot *handoff, const struct memory_ran
     if (now) { (void)system_utc_set(now, true); }
     bool network = rv_net_start();
     if (network && !network_worker_start(network_poll, NULL)) { rv_fail("RV64 VirtIO network worker"); }
+    namespace_init("qemu-rv64");
     process_setup((uintptr_t)handoff->table.base);
     user_worker_ready = rv_smp_ensure_worker(boot_hart);
     user_worker_enabled = user_worker_ready;

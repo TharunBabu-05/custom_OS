@@ -474,8 +474,12 @@ what is still open.
   byte parity in a 48 KiB pipeline, early pipe closure, and dispatch on the
   second hart. `scripts/test-syscall-fuzz.py --riscv-shared` replays the
   regression corpus and checks the shared RV64 dispatcher against the
-  AArch64 conformance values. The standard RV64 image still uses the existing
-  runtime pending OurHV parity and the default build cutover.
+  AArch64 conformance values. The shared build exposes `/dev/ourhv` through
+  the common descriptor and VFS paths. Its checkpoint test saves a four-hart
+  guest to OurFS v7, restores guest memory and VirtIO state after reboot,
+  rejects a corrupted checkpoint, and verifies the volume offline. The
+  standard RV64 image still uses the existing runtime pending the default
+  build and release-check cutover.
   The RV64 build
   and its one- and two-hart QEMU boot,
   runtime, library, Wasm and filesystem suites passed. The shared

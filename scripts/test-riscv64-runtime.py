@@ -21,8 +21,8 @@ def boot(qemu, kernel, disk, log, readonly, hypervisor=False):
     return Guest(qemu, kernel, disk, 0, log, command=command)
 
 
-def finish(guest):
-    guest.expect("exit", "restored allocator baseline")
+def finish(guest, *, shared=False):
+    guest.expect("exit", "App resources restored; monitor ready." if shared else "restored allocator baseline")
     if guest.process.wait(timeout=10):
         raise RuntimeError(f"RV64 guest failed to shut down. See {guest.log}")
 
@@ -144,17 +144,19 @@ def main():
     parser.add_argument("kernel", type=Path)
     parser.add_argument("disk", type=Path)
     parser.add_argument("--host-compiler", type=Path, required=True)
+    parser.add_argument("--shared-checkpoint", action="store_true", help="Verify OurHV checkpoints on the shared core")
     args = parser.parse_args()
     qemu, kernel, disk, compiler = (p.resolve(strict=True) for p in (args.qemu, args.kernel, args.disk, args.host_compiler))
     with TemporaryDirectory(dir=disk.parent) as temporary:
         work = Path(temporary)
-        reject_libraries(qemu, kernel, disk.parent, work)
-        volume_check(qemu, kernel, disk, work, compiler)
-        staged_redirection(qemu, kernel, disk, work, compiler)
-        checkpoint(qemu, kernel, disk, work, compiler)
+        if not args.shared_checkpoint:
+            reject_libraries(qemu, kernel, disk.parent, work)
+            volume_check(qemu, kernel, disk, work, compiler)
+            staged_redirection(qemu, kernel, disk, work, compiler)
+        checkpoint(qemu, kernel, disk, work, compiler, shared=args.shared_checkpoint)
 
 
-def checkpoint(qemu, kernel, disk, work, compiler):
+def checkpoint(qemu, kernel, disk, work, compiler, *, shared=False):
     tools = runpy.run_path(str(ROOT / "scripts/test-v7-workload.py"))
     image = work / "rv64-checkpoint.img"
     tools["format_v7"](disk, image, 32, data_mib=16, path_cow=True, large_index=True)
@@ -166,16 +168,17 @@ def checkpoint(qemu, kernel, disk, work, compiler):
                        "PASS: RV64 VirtIO console RX.", "PASS: four RV64 guest harts active."):
             if marker not in guest.lines:
                 raise RuntimeError(f"Missing guest evidence {marker!r}. See {guest.log}")
-        finish(guest)
+        finish(guest, shared=shared)
     with boot(qemu, kernel, image, disk.parent / "rv64-checkpoint-restore.log", True, True) as guest:
         guest.wait("OurOS EL0 shell")
         guest.app("run /boot/RVHV.ELF restore /data/guest.chk", "PASS: RV64 persistent checkpoint restored", timeout=90)
-        finish(guest)
+        finish(guest, shared=shared)
     with boot(qemu, kernel, image, disk.parent / "rv64-checkpoint-reject.log", False, True) as guest:
         guest.wait("OurOS EL0 shell")
         guest.app("run /boot/RVHV.ELF reject /data/guest.chk", "PASS: corrupt RV64 checkpoint rejected", timeout=90)
-        finish(guest)
+        finish(guest, shared=shared)
     tools["fsck"](image, compiler)
+    print("PASS: RV64 four-hart OurHV checkpoint save, restore, corruption rejection and offline fsck.")
 
 
 if __name__ == "__main__":

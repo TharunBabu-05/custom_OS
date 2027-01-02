@@ -8,6 +8,12 @@
 #include "sha256.h"
 #include "hv_devices.h"
 #include <string.h>
+#ifdef OUROS_RV64_SHARED_CORE
+#include "kfile.h"
+#include "ourhv.h"
+#include "process.h"
+#include "vfs.h"
+#endif
 
 _Static_assert(offsetof(struct rv_hv_vcpu, sepc) == 256, "sepc offset");
 _Static_assert(offsetof(struct rv_hv_vcpu, sstatus) == 264, "sstatus offset");
@@ -498,14 +504,68 @@ struct rv_checkpoint_page {
 static const unsigned char checkpoint_magic[8] = {'O', 'U', 'R', 'R', 'V', 'H', 'V', 0};
 static const uint64_t guest_interrupts = RV_HVIP_VSSIP | RV_HVIP_VSTIP | RV_HVIP_VSEIP;
 
-static bool checkpoint_path(const struct uos_hv_call *io, char path[RAMFS_PATH_MAX])
+static bool checkpoint_path(const struct uos_hv_call *io, char path[RAMFS_PATH_MAX], bool create)
 {
     const char *raw = (const char *)io->data.raw;
     size_t length = 0;
     while (length < sizeof(io->data.raw) && raw[length]) { ++length; }
-    return length > 6 && length < RAMFS_PATH_MAX && crypto_equal(raw, "/data/", 6) && rv_data_path(NULL, raw, path) &&
-        path[1];
+    if (length <= 6 || length >= RAMFS_PATH_MAX || !crypto_equal(raw, "/data/", 6)) { return false; }
+#ifdef OUROS_RV64_SHARED_CORE
+    bool directory = false;
+    enum fs_result r = create ? vfs_prepare_write("/", raw, path) : vfs_resolve("/", raw, path, &directory);
+    if (r != FS_OK || directory) { return false; }
+    for (size_t i = 0; i < 6; ++i) {
+        if (path[i] != "/data/"[i]) { return false; }
+    }
+    return path[6] != 0;
+#else
+    (void)create;
+    return rv_data_path(NULL, raw, path) && path[1];
+#endif
 }
+
+#ifdef OUROS_RV64_SHARED_CORE
+static bool hv_storage_busy(const char *path, bool writing)
+{
+    (void)writing;
+    return kfile_path_busy(path, false);
+}
+
+static enum fs_result hv_storage_stat(const char *path, bool *dir, uint64_t *bytes)
+{
+    struct fs_metadata info;
+    enum fs_result r = vfs_metadata(path, &info);
+    if (r == FS_OK) {
+        *dir = (info.mode & FS_MODE_TYPE) == FS_MODE_DIR;
+        *bytes = info.bytes;
+    }
+    return r;
+}
+
+static int64_t hv_storage_error(enum fs_result r)
+{
+    switch (r) {
+        case FS_OK: return 0;
+        case FS_NOT_FOUND: return UOS_ENOENT;
+        case FS_BUSY: return UOS_EBUSY;
+        case FS_NO_SPACE: return UOS_ENOSPC;
+        case FS_NO_MEMORY: return UOS_ENOMEM;
+        case FS_ACCESS:
+        case FS_READ_ONLY: return UOS_EACCES;
+        default: return UOS_ERROR;
+    }
+}
+#define hv_storage_read vfs_read
+#define hv_storage_replace vfs_replace_open
+#define hv_storage_sync vfs_data_sync
+#else
+static bool hv_storage_busy(const char *path, bool writing) { return rv_v7_path_busy(path, writing, false); }
+#define hv_storage_stat rv_data_stat
+#define hv_storage_error rv_data_error
+#define hv_storage_read rv_data_read
+#define hv_storage_replace rv_data_replace
+#define hv_storage_sync rv_data_sync
+#endif
 
 static void checkpoint_hash(struct rv_checkpoint *header, size_t bytes, unsigned char digest[32])
 {
@@ -519,9 +579,13 @@ static void checkpoint_hash(struct rv_checkpoint *header, size_t bytes, unsigned
 static int64_t save_checkpoint(struct rv_hv_vm *vm, const struct uos_hv_call *io)
 {
     char path[RAMFS_PATH_MAX];
-    if (!checkpoint_path(io, path) || !vm->page_count) { return UOS_ERROR; }
+    if (!checkpoint_path(io, path, true) || !vm->page_count) { return UOS_ERROR; }
+#ifdef OUROS_RV64_SHARED_CORE
+    if (!vfs_on_v7(path)) { return UOS_EACCES; }
+#else
     if (!rv_v7_writable()) { return UOS_EACCES; }
-    if (rv_v7_path_busy(path, true, false)) { return UOS_EBUSY; }
+#endif
+    if (hv_storage_busy(path, true)) { return UOS_EBUSY; }
     size_t bytes = sizeof(struct rv_checkpoint) + vm->page_count * sizeof(struct rv_checkpoint_page);
     struct rv_checkpoint *header = kmalloc(bytes);
     if (!header) { return UOS_ENOMEM; }
@@ -573,21 +637,21 @@ static int64_t save_checkpoint(struct rv_hv_vm *vm, const struct uos_hv_call *io
         memcpy(pages[i].bytes, (const void *)(uintptr_t)vm->pages[i].hpa, RV_PAGE);
     }
     checkpoint_hash(header, bytes, header->digest);
-    enum fs_result result = rv_data_replace(path, header, bytes);
-    if (result == FS_OK) { result = rv_data_sync(); }
+    enum fs_result result = hv_storage_replace(path, header, bytes);
+    if (result == FS_OK) { result = hv_storage_sync(); }
     (void)kfree(header);
-    return rv_data_error(result);
+    return hv_storage_error(result);
 }
 
 static int64_t load_checkpoint(uintptr_t owner, struct uos_hv_call *io)
 {
     char path[RAMFS_PATH_MAX];
-    if (!checkpoint_path(io, path)) { return UOS_ERROR; }
-    if (rv_v7_path_busy(path, false, false)) { return UOS_EBUSY; }
+    if (!checkpoint_path(io, path, false)) { return UOS_ERROR; }
+    if (hv_storage_busy(path, false)) { return UOS_EBUSY; }
     bool directory = false;
     uint64_t bytes = 0;
-    enum fs_result result = rv_data_stat(path, &directory, &bytes);
-    if (result != FS_OK) { return rv_data_error(result); }
+    enum fs_result result = hv_storage_stat(path, &directory, &bytes);
+    if (result != FS_OK) { return hv_storage_error(result); }
     if (directory || bytes < sizeof(struct rv_checkpoint) ||
         bytes > sizeof(struct rv_checkpoint) + RV_HV_MAX_PAGES * sizeof(struct rv_checkpoint_page)) {
         return UOS_ERROR;
@@ -595,7 +659,7 @@ static int64_t load_checkpoint(uintptr_t owner, struct uos_hv_call *io)
     struct rv_checkpoint *h = kmalloc((size_t)bytes);
     if (!h) { return UOS_ENOMEM; }
     size_t got = 0;
-    result = rv_data_read(path, 0, h, (size_t)bytes, &got);
+    result = hv_storage_read(path, 0, h, (size_t)bytes, &got);
     int64_t status = UOS_ERROR;
     struct rv_hv_vm *vm = NULL;
     if (result != FS_OK || got != bytes) { goto done; }
@@ -1055,16 +1119,16 @@ int64_t rv_hv_ioctl(uintptr_t owner, unsigned request, void *data, size_t bytes)
     switch (io->op) {
         case HV_DISK: {
             char path[RAMFS_PATH_MAX];
-            if (vm->started || vm->devices.disk_bytes || !checkpoint_path(io, path)) { return UOS_ERROR; }
+            if (vm->started || vm->devices.disk_bytes || !checkpoint_path(io, path, false)) { return UOS_ERROR; }
             bool dir = false;
             uint64_t size = 0;
             size_t got = 0;
-            enum fs_result r = rv_data_stat(path, &dir, &size);
-            if (r != FS_OK) { return rv_data_error(r); }
-            if (dir || !size || size > RV_VIRTUAL_DISK_BYTES || size % 512 || rv_v7_path_busy(path, false, false)) {
+            enum fs_result r = hv_storage_stat(path, &dir, &size);
+            if (r != FS_OK) { return hv_storage_error(r); }
+            if (dir || !size || size > RV_VIRTUAL_DISK_BYTES || size % 512 || hv_storage_busy(path, false)) {
                 return UOS_ERROR;
             }
-            r = rv_data_read(path, 0, vm->devices.disk, (size_t)size, &got);
+            r = hv_storage_read(path, 0, vm->devices.disk, (size_t)size, &got);
             if (r != FS_OK || got != size) { return UOS_ERROR; }
             vm->devices.disk_bytes = (uint32_t)size;
             return 0;
