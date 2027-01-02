@@ -130,6 +130,7 @@ def main(qemu, kernel, disk, storage="readonly", harts="2"):
         "PASS: RV64 checked byte and word user copies, read-only pages and SUM restoration",
         "PASS: RV64 user entry preserved stack and restored thread pointer on both kernel stack paths",
         "PASS: RV64 Sv39 traps distinguished missing pages from denied reads and writes",
+        "PASS: RV64 first FP use cleared registers and FCSR, and illegal instructions remained faults",
         "PASS: RV64 local and SBI remote fences updated a live mapping on both harts",
         "PASS: RV64 H multi-hart VS ping-pong and VU-mode stage-1 guest",
     } if selftest else {"PASS: Sv39 enabled"}

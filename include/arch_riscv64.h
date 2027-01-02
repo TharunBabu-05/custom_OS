@@ -14,6 +14,9 @@
 #define RV_FRAME_PTE 288
 #define RV_FRAME_LEVEL 296
 #define RV_FRAME_BYTES 304
+#define RV_SSTATUS_FS_INITIAL 0x2000
+#define RV_SSTATUS_FS_MASK 0x6000
+#define RV_FP_FCSR 512
 
 #ifndef __ASSEMBLER__
 #include "mmu.h"
@@ -60,7 +63,12 @@ enum {
 
 struct exception_frame {
     uint64_t regs[32];
-    uint64_t sepc, sstatus, scause, stval, fault_pte, fault_level;
+    uint64_t sepc, sstatus, scause, stval;
+    union {
+        uint64_t fault_pte;
+        uint64_t fault_instruction;
+    };
+    uint64_t fault_level;
 };
 _Static_assert(offsetof(struct exception_frame, sepc) == RV_FRAME_PC, "RV64 frame PC");
 _Static_assert(offsetof(struct exception_frame, sstatus) == RV_FRAME_STATUS, "RV64 frame status");
@@ -118,11 +126,39 @@ static inline void arch_frame_return_to_kernel(struct exception_frame *f, uint64
     f->sepc = pc;
     f->sstatus |= RV_ARCH_SSTATUS_SPP;
 }
+
+static inline bool rv_fp_instruction(uint64_t bits)
+{
+    if ((bits & 3) != 3) {
+        /* RV64GC compressed FLD and FSD with a register or SP base. */
+        unsigned quadrant = (unsigned)bits & 3, operation = ((unsigned)bits >> 13) & 7;
+        return (quadrant == 0 || quadrant == 2) && (operation == 1 || operation == 5);
+    }
+    unsigned opcode = (unsigned)bits & 0x7f, funct3 = ((unsigned)bits >> 12) & 7;
+    switch (opcode) {
+        case 0x07:
+        case 0x27: return funct3 == 2 || funct3 == 3; /* FLW, FLD, FSW, FSD */
+        case 0x43:
+        case 0x47:
+        case 0x4b:
+        case 0x4f:
+        case 0x53: return true;
+        case 0x73: {
+            unsigned csr = ((unsigned)bits >> 20) & 0xfff;
+            return funct3 && funct3 != 4 && csr >= 1 && csr <= 3; /* fflags, frm, fcsr */
+        }
+        default: return false;
+    }
+}
+
 static inline enum arch_trap arch_frame_trap(const struct exception_frame *f)
 {
     if (f->scause >> RV_SCAUSE_INTERRUPT_SHIFT) { return ARCH_TRAP_IRQ; }
     switch (f->scause) {
         case RV_CAUSE_USER_ECALL: return ARCH_TRAP_SYSCALL;
+        case RV_CAUSE_ILLEGAL:
+            return !(f->sstatus & RV_SSTATUS_FS_MASK) && rv_fp_instruction(f->fault_instruction) ? ARCH_TRAP_FP
+                                                                                                 : ARCH_TRAP_FAULT;
         case RV_CAUSE_LOAD_PAGE:
         case RV_CAUSE_STORE_PAGE:
         case RV_CAUSE_LOAD_ACCESS:

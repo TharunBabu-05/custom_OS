@@ -1,11 +1,15 @@
 #include "virt.h"
 #include "rv_hv.h"
 #include "cpu.h"
+#include "fpsimd.h"
 #include "dt_property.h"
 #include "platform_boot.h"
 #include "mmu.h"
 #include "task.h"
 #include "irq.h"
+#ifdef OUROS_RV64_SHARED_CORE
+#include "process.h"
+#endif
 
 extern void rv_vector(void);
 extern char __text_end[], __bss_end[];
@@ -121,6 +125,23 @@ void rv_wait_irq(uint64_t deadline)
 
 static struct exception_frame *user_frames[RV_HARTS];
 
+_Static_assert(offsetof(struct fp_state, fpsr) == RV_FP_FCSR, "RV64 FP state layout");
+
+void fp_access(bool user)
+{
+    if (user) {
+        __asm__ volatile("csrs sstatus,%0" ::"r"((uintptr_t)RV_SSTATUS_FS_INITIAL) : "memory");
+    } else {
+        __asm__ volatile("csrc sstatus,%0" ::"r"((uintptr_t)RV_SSTATUS_FS_MASK) : "memory");
+    }
+}
+
+void fp_zero(void)
+{
+    static const struct fp_state zero;
+    fp_load(&zero);
+}
+
 void arch_user_registers_save(uint64_t *sp, uint64_t *thread_pointer)
 {
     const struct exception_frame *frame = user_frames[rv_hart()];
@@ -148,6 +169,17 @@ static unsigned dispatch_trap(struct exception_frame *frame)
                     arm_timer(UINT64_MAX);
                     return 0;
                 }
+#ifdef OUROS_RV64_SHARED_CORE
+                if (irq_timer_running()) {
+                    unsigned events = rv_shared_timer_interrupt();
+                    if (arch_frame_to_user(frame) && !process_exception(frame, events, true)) {
+                        rv_fail("shared process timer");
+                    }
+                    return 0;
+                }
+                ++ticks;
+                arm_timer(ticks < 3 ? rv_time() + timer_frequency() / 100 : UINT64_MAX);
+#else
                 if (rv_runtime_active()) {
                     arm_timer(UINT64_MAX);
                     if (!arch_frame_to_user(frame)) { rv_fail("RV64 user timer interrupted supervisor"); }
@@ -156,20 +188,43 @@ static unsigned dispatch_trap(struct exception_frame *frame)
                 arm_timer(
                     __atomic_add_fetch(&ticks, 1, __ATOMIC_RELAXED) < 3 ? rv_time() + timer_frequency() / 100
                                                                         : UINT64_MAX);
+#endif
                 return 0;
             case 9: rv_plic_irq(rv_hart()); return 0;
             default: rv_fail("unexpected supervisor interrupt");
         }
     }
     if (!arch_frame_to_user(frame)) { rv_fail("supervisor exception"); }
+#ifdef OUROS_RV64_SHARED_CORE
+    if (frame->scause == RV_CAUSE_USER_ECALL) { frame->sepc += 4; }
+    if (process_exception(frame, 0, true)) { return 0; }
+    if (frame->scause == RV_CAUSE_USER_ECALL) { frame->sepc -= 4; }
+#else
     if (rv_runtime_active()) { return rv_runtime_trap(frame); }
+#endif
     return rv_user_trap(frame);
+}
+
+static uint64_t read_trapped_instruction(const struct exception_frame *frame)
+{
+    if (frame->stval) { return frame->stval; }
+    uint64_t pc = frame->sepc;
+    if ((pc & 1) || !arch_user_page_accessible(pc, false)) { return 0; }
+    uint64_t bits = arch_user_load8(pc) | ((uint64_t)arch_user_load8(pc + 1) << 8);
+    if ((bits & 3) == 3) {
+        if (!arch_user_page_accessible(pc + 2, false)) { return 0; }
+        bits |= (uint64_t)arch_user_load8(pc + 2) << 16 | (uint64_t)arch_user_load8(pc + 3) << 24;
+    }
+    return bits;
 }
 
 unsigned rv_trap(struct exception_frame *frame)
 {
     if (!arch_frame_to_user(frame)) { return dispatch_trap(frame); }
     if (rv_page_fault(frame->scause)) { frame->fault_pte = rv_active_leaf(frame->stval, &frame->fault_level); }
+    if (frame->scause == RV_CAUSE_ILLEGAL && !(frame->sstatus & RV_SSTATUS_FS_MASK)) {
+        frame->fault_instruction = read_trapped_instruction(frame);
+    }
     unsigned hart = rv_hart();
     struct exception_frame *previous = user_frames[hart];
     user_frames[hart] = frame;
@@ -351,7 +406,11 @@ void rv_boot(unsigned long hart, const void *dtb)
     rv_print("PASS: Sv39 enabled, UART accessible\n");
     rv_plic_uart_init((unsigned)hart);
     if (selftest) { boot_selftest((unsigned)hart); }
+#ifdef OUROS_RV64_SHARED_CORE
+    rv_shared_boot(&boot, &arena);
+#else
     rv_runtime_boot(root, &boot, &arena);
+#endif
     platform_shutdown(rv_print, rv_platform_ops.shutdown, NULL);
     for (;;) { __asm__ volatile("wfi"); }
 }

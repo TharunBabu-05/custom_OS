@@ -453,7 +453,15 @@ what is still open.
   mapping and checks that local and SBI remote fences update both harts.
   The live page-table walk captures the level and permissions that
   distinguish a missing page from a denied user access in a trap.
-  Syscalls and filesystem operations still use the existing RV64 runtime.
+  RV64 now saves FP state in the shared process format. The QEMU fixture
+  verifies that first use clears the register file and control state, and
+  that an unrelated illegal instruction takes the ordinary fault path.
+  `scripts/build-riscv64.ps1 -SharedCore -Test` builds a separate image and
+  boots the shared process, syscall and VFS core on the boot hart. QEMU
+  checks the shell, exec, user pointers, fork and `waitpid`, pipelines, and
+  storage persistence across two boots of that image. The
+  standard RV64 image still uses the existing runtime pending parity for
+  secondary-hart scheduling, dynamic libraries, networking and OurHV.
   The RV64 build
   and its one- and two-hart QEMU boot,
   runtime, library, Wasm and filesystem suites passed. The shared

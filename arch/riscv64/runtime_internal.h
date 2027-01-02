@@ -7,6 +7,7 @@
 #include "crypto.h"
 #include "elf_app.h"
 #include "fat32.h"
+#include "fpsimd.h"
 #include "heap.h"
 #include "irq.h"
 #include "platform_boot.h"
@@ -51,10 +52,6 @@ enum {
 #define IMAGE_END (RV_USER_CODE + IMAGE_PAGES * RV_PAGE)
 #define LIB_BASE (RV_USER_CODE + LIB_FIRST * RV_PAGE)
 
-struct rv_fpu_state {
-    uint64_t f[32];
-    uint32_t fcsr, pad;
-};
 struct rv_region {
     uint64_t base;
     uint32_t pages;
@@ -87,7 +84,7 @@ struct pipe_output {
 };
 struct app {
     _Alignas(RV_PAGE) uint64_t root[512], middle[512], leaf[512];
-    struct rv_fpu_state fpu;
+    struct fp_state fpu;
     struct rv_region regions[RV_REGION_MAX];
     uint64_t pi_locks[RV_PI_MAX];
     uint64_t tcp_fds[UOS_NUMBERED_FD_MAX - RV_TCP_FD_FIRST];

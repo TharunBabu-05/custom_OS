@@ -67,9 +67,13 @@ static int rv_waitpid_check(void)
     int64_t child = uos_fork();
     if (!child) { exit(42); }
     if (child < 0 || uos_call4(UOS_SYS_WAITPID, (uint64_t)child, 1, 0, 0) != UOS_EFAULT ||
-        uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, 2, 0) != UOS_ERROR ||
-        uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, UOS_WNOHANG, 0) != child || status != 42 << 8 ||
-        uos_wait((uint64_t)child) != UOS_ECHILD) {
+        uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, 2, 0) != UOS_ERROR) {
+        return 19;
+    }
+    int64_t reaped = uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, UOS_WNOHANG, 0);
+    if (!reaped && status == -1) { reaped = uos_call4(UOS_SYS_WAITPID, (uint64_t)child, (uintptr_t)&status, 0, 0); }
+    if (reaped != child || status != 42 << 8 ||
+        uos_call4(UOS_SYS_WAITPID, (uint64_t)child, 0, UOS_WNOHANG, 0) != UOS_ECHILD) {
         return 19;
     }
     child = uos_fork();
@@ -113,11 +117,15 @@ static int rv_cow_check(void)
     }
     if (uos_mprotect(memory, 3 * PAGE, UOS_READ | UOS_WRITE) || uos_munmap(memory, 3 * PAGE)) { return 13; }
 
-    /* Fork stops at the bounded process depth and leaves ancestors writable. */
+    /* Another nested fork may complete or hit the runtime's depth limit. */
     int64_t child = uos_fork();
     if (!child) {
         int64_t grandchild = uos_fork();
-        if (!grandchild) { return uos_fork() == UOS_EBUSY ? 43 : 14; }
+        if (!grandchild) {
+            int64_t descendant = uos_fork();
+            if (!descendant) { return 45; }
+            return descendant == UOS_EBUSY || (descendant > 0 && uos_wait((uint64_t)descendant) == 45) ? 43 : 14;
+        }
         return grandchild > 0 && uos_wait((uint64_t)grandchild) == 43 ? 44 : 15;
     }
     if (child < 0 || uos_wait((uint64_t)child) != 44) { return 16; }
@@ -142,7 +150,10 @@ static int pid_namespace_check(void)
         if (result || uos_getpid() != outside) { return 1; }
         return 0;
     }
-    if (uos_getpid() != 1 || uos_gettid() != 1 || uos_wait((uint64_t)outside) != UOS_ECHILD) { exit(1); }
+    if (uos_getpid() != 1 || uos_gettid() != 1 ||
+        uos_call4(UOS_SYS_WAITPID, (uint64_t)outside, 0, UOS_WNOHANG, 0) != UOS_ECHILD) {
+        exit(1);
+    }
     int64_t nested = uos_clone_namespace(UOS_CLONE_NEWPID, NULL);
     if (!nested) { exit(uos_getpid() != 1 || uos_gettid() != 1); }
     if (nested != 2 || uos_wait((uint64_t)nested)) { exit(2); }

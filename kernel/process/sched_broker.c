@@ -999,8 +999,8 @@ bool proc_reschedule(struct exception_frame *frame, bool timer, bool deadline)
     if (next != NO_TASK) {
         proc_dispatch(next, timer);
         struct process *p = proc_task_at(next);
-        proc_restore_user_registers(p->sp, p->thread_pointer);
         *frame = p->context;
+        proc_restore_user_registers(p->sp, p->thread_pointer);
         return true;
     }
 kernel:

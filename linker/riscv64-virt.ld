@@ -20,5 +20,6 @@ SECTIONS {
         __bss_end = .;
     } :data
     /DISCARD/ : { *(.comment .eh_frame .riscv.attributes) }
-    ASSERT(. <= 0x80600000, "RV64 kernel overlaps the allocator arena")
+    PROVIDE(__rv_arena_base = 0x80600000);
+    ASSERT(. <= __rv_arena_base, "RV64 kernel overlaps the allocator arena")
 }

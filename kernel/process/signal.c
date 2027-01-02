@@ -391,9 +391,9 @@ bool proc_restore_signal(struct process *p, struct exception_frame *f)
     p->sp = saved->sp;
     p->thread_pointer = saved->thread_pointer;
     p->blocked_signals = saved->mask;
-    proc_restore_user_registers(p->sp, p->thread_pointer);
     --d->depth;
     *f = saved->interrupted;
+    proc_restore_user_registers(p->sp, p->thread_pointer);
     return true;
 }
 

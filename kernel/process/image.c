@@ -551,8 +551,8 @@ int64_t proc_replace_image(
     proc_record_event(p, UOS_PROCESS_EVENT_EXEC, 0);
     proc_secmon(p, SECMON_EXEC, 0, 0, 0, p->args.bytes); /* task 597 */
     mmu_publish_user_code();
-    proc_restore_user_registers(p->sp, p->thread_pointer);
     *f = p->context;
+    proc_restore_user_registers(p->sp, p->thread_pointer);
     return 0;
 }
 

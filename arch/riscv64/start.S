@@ -104,6 +104,16 @@ rv_vector:
     beq t0,t2,rv_return_to_supervisor
 6:
     csrw sepc,t0
+    andi t0,t1,0x100
+    bnez t0,.Lwrite_status
+    /* Only the kernel FP owner chooses whether U-mode FP is enabled. */
+    li t2,RV_SSTATUS_FS_MASK
+    csrr t3,sstatus
+    and t3,t3,t2
+    not t2,t2
+    and t1,t1,t2
+    or t1,t1,t3
+.Lwrite_status:
     csrw sstatus,t1
     andi t0,t1,0x100
     bnez t0,5f
@@ -182,7 +192,7 @@ arch_enter_user:
     csrw sepc,t0
     li t0,0x40100 /* Clear SUM and SPP before entering user mode. */
     csrc sstatus,t0
-    li t0,0x2020
+    li t0,0x20           /* SPIE; keep the FP access selected by the caller. */
     csrs sstatus,t0
     addi sp,sp,-RV_FRAME_BYTES
     mv t0,sp
@@ -257,12 +267,12 @@ task_context_switch:
     ret
 .size task_context_switch, .-task_context_switch
 
-.globl rv_fp_save,rv_fp_restore
-rv_fp_save:
-    li t0,0x2000
-    csrs sstatus,t0
+.globl fp_save,fp_load
+fp_save:
+    li t0,RV_SSTATUS_FS_INITIAL
+    csrrs t1,sstatus,t0
     frcsr t0
-    sw t0,256(a0)
+    sw t0,RV_FP_FCSR(a0)
     fsd f0,0(a0); fsd f1,8(a0); fsd f2,16(a0); fsd f3,24(a0)
     fsd f4,32(a0); fsd f5,40(a0); fsd f6,48(a0); fsd f7,56(a0)
     fsd f8,64(a0); fsd f9,72(a0); fsd f10,80(a0); fsd f11,88(a0)
@@ -271,10 +281,23 @@ rv_fp_save:
     fsd f20,160(a0); fsd f21,168(a0); fsd f22,176(a0); fsd f23,184(a0)
     fsd f24,192(a0); fsd f25,200(a0); fsd f26,208(a0); fsd f27,216(a0)
     fsd f28,224(a0); fsd f29,232(a0); fsd f30,240(a0); fsd f31,248(a0)
+    /* Empty the state slots that have no RV64 representation. */
+    addi t2,a0,256
+    addi t3,a0,RV_FP_FCSR
+.Lfp_padding:
+    sd zero,0(t2)
+    addi t2,t2,8
+    bltu t2,t3,.Lfp_padding
+    sw zero,RV_FP_FCSR+4(a0)
+    sd zero,RV_FP_FCSR+8(a0)
+    li t0,RV_SSTATUS_FS_MASK
+    and t1,t1,t0
+    csrc sstatus,t0
+    csrs sstatus,t1
     ret
 
-rv_fp_restore:
-    li t0,0x2000
+fp_load:
+    li t0,RV_SSTATUS_FS_INITIAL
     csrs sstatus,t0
     fld f0,0(a0); fld f1,8(a0); fld f2,16(a0); fld f3,24(a0)
     fld f4,32(a0); fld f5,40(a0); fld f6,48(a0); fld f7,56(a0)
@@ -284,7 +307,8 @@ rv_fp_restore:
     fld f20,160(a0); fld f21,168(a0); fld f22,176(a0); fld f23,184(a0)
     fld f24,192(a0); fld f25,200(a0); fld f26,208(a0); fld f27,216(a0)
     fld f28,224(a0); fld f29,232(a0); fld f30,240(a0); fld f31,248(a0)
-    lw t0,256(a0)
+    lwu t0,RV_FP_FCSR(a0)
+    andi t0,t0,0xff
     fscsr t0
     ret
 

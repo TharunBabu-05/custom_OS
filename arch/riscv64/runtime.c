@@ -414,22 +414,22 @@ static void execute(struct app *app, uint64_t deadline, const uint64_t *regs)
     uint64_t status = irq_save();
     unsigned hart = rv_hart();
     struct app *parent = running[hart];
-    if (parent) { rv_fp_save(&parent->fpu); }
+    if (parent) { fp_save(&parent->fpu); }
     app->deadline = deadline;
     running[hart] = app;
     uint64_t slice = rv_time() + PIPE_SLICE_MS * (timer_frequency() / 1000);
     rv_set_deadline((app->streaming || hart != owner_hart || app->deferred) && slice < deadline ? slice : deadline);
-    rv_fp_restore(&app->fpu);
+    fp_load(&app->fpu);
     app->user_entered = rv_time();
     app->user_trapped = 0;
     struct exception_frame frame = {.sepc = app->entry};
     if (regs) { memcpy(frame.regs, regs, sizeof(frame.regs)); }
     rv_satp(address_space(app));
     arch_enter_user(&frame, regs ? regs[RV_SP] : USER_TOP, frame.regs[RV_TP], 0);
-    rv_fp_save(&app->fpu);
+    fp_save(&app->fpu);
     running[hart] = parent;
     if (parent) {
-        rv_fp_restore(&parent->fpu);
+        fp_load(&parent->fpu);
         rv_satp(address_space(parent));
     }
     rv_set_deadline(parent ? parent->deadline : UINT64_MAX);
@@ -562,7 +562,7 @@ int64_t rv_fork_app(struct app *p, struct exception_frame *frame, bool new_pid_n
         }
         child->leaf[i] = (!shared && (entry & USER_W)) ? (entry & ~(uint64_t)USER_W) | USER_COW : entry;
     }
-    rv_fp_save(&p->fpu);
+    fp_save(&p->fpu);
     child->fpu = p->fpu;
     memcpy(child->regions, p->regions, sizeof(child->regions));
     child->args = p->args;

@@ -356,8 +356,8 @@ bool proc_kernel_wait(struct process *p, struct exception_frame *f)
     proc_view_owner = space->owner;
     vfs_identity(space->uid, space->gid);
     vfs_identity_groups(space->cred.groups, space->cred.group_count);
-    proc_restore_user_registers(p->sp, p->thread_pointer);
     *f = p->context;
+    proc_restore_user_registers(p->sp, p->thread_pointer);
     return true;
 }
 

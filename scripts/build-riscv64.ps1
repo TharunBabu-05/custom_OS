@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Test,[switch]$Archive)
+param([switch]$Test,[switch]$Archive,[switch]$SharedCore)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/windows-tools.ps1"
 Push-Location $ProjectRoot
@@ -8,7 +8,8 @@ try {
         Join-Path $ProjectRoot '.dist/msys-clang/clang64/bin/clang.exe'
     }
     if (!(Test-Path -LiteralPath $clang)) { $clang=(Get-Command clang -ErrorAction Stop).Source }
-    $out='build/riscv64-virt'
+    if ($Archive -and $SharedCore) { throw 'The shared-core build is not a release image yet' }
+    $out=if ($SharedCore) { 'build/riscv64-shared' } else { 'build/riscv64-virt' }
     New-Item -ItemType Directory -Force -Path $out | Out-Null
     . "$PSScriptRoot/reproducible.ps1"
     $commit=Get-OurOSSourceCommit $ProjectRoot
@@ -20,15 +21,56 @@ try {
         '-ffunction-sections','-fdata-sections','-O2','-Wall','-Wextra','-Werror',
         '-Iinclude','-Iuser/runtime/freestanding')
     $link=@('-nostdlib','-fuse-ld=lld',"-B$(Split-Path -Parent $clang)",'-Wl,--gc-sections,--build-id=none')
-    & $clang @flags @link -DOUROS_ARCH_RISCV64 -include $sourceHeader '-Wl,-T,linker/riscv64-virt.ld' `
-        arch/riscv64/start.S arch/riscv64/virt.c arch/riscv64/plic.c arch/riscv64/smp.c arch/riscv64/user.c arch/riscv64/user_mmu.c `
-        arch/riscv64/hypervisor.c arch/riscv64/hv_devices.c arch/riscv64/hypervisor_entry.S `
-        arch/riscv64/runtime.c arch/riscv64/runtime_syscall.c arch/riscv64/runtime_vfs.c arch/riscv64/net.c tests/riscv64_user.c kernel/scheduler/run_queue.c kernel/core/dt_property.c kernel/core/platform_boot.c `
-        kernel/memory/pages.c kernel/memory/map.c kernel/memory/fdt_memory.c kernel/memory/heap.c `
-        filesystem/ramfs.c filesystem/fat32.c drivers/storage/partition.c filesystem/persist.c filesystem/ourfs_v7.c lib/sha256.c lib/compress.c `
-        drivers/storage/block.c drivers/storage/block_queue.c drivers/storage/virtio_blk.c `
-        drivers/virtio/virtio_mmio.c drivers/random/virtio_rng.c network/ethernet_ipv4.c network/tcp.c network/udp.c `
-        lib/crypto.c lib/memory.c kernel/process/app_args.c kernel/process/elf_app.c kernel/syscall/policy.c -o $elf
+    $kernelSources=@(
+        'arch/riscv64/start.S'
+        'arch/riscv64/virt.c'
+        'arch/riscv64/plic.c'
+        'arch/riscv64/smp.c'
+        'arch/riscv64/user.c'
+        'arch/riscv64/user_mmu.c'
+        'arch/riscv64/hypervisor.c'
+        'arch/riscv64/hv_devices.c'
+        'arch/riscv64/hypervisor_entry.S'
+        'arch/riscv64/net.c'
+        'tests/riscv64_user.c'
+        'kernel/scheduler/run_queue.c'
+        'kernel/core/dt_property.c'
+        'kernel/core/platform_boot.c'
+        'kernel/memory/pages.c'
+        'kernel/memory/map.c'
+        'kernel/memory/fdt_memory.c'
+        'kernel/memory/heap.c'
+        'filesystem/ramfs.c'
+        'filesystem/fat32.c'
+        'drivers/storage/partition.c'
+        'filesystem/persist.c'
+        'filesystem/ourfs_v7.c'
+        'lib/sha256.c'
+        'lib/compress.c'
+        'drivers/storage/block.c'
+        'drivers/storage/block_queue.c'
+        'drivers/storage/virtio_blk.c'
+        'drivers/virtio/virtio_mmio.c'
+        'drivers/random/virtio_rng.c'
+        'network/ethernet_ipv4.c'
+        'network/tcp.c'
+        'network/udp.c'
+        'lib/crypto.c'
+        'lib/memory.c'
+        'kernel/process/app_args.c'
+        'kernel/process/elf_app.c'
+        'kernel/syscall/policy.c'
+    )
+    $kernelFlags=@()
+    if ($SharedCore) {
+        $lists=Import-PowerShellDataFile (Join-Path $PSScriptRoot 'kernel-sources.psd1')
+        $kernelSources+=$lists.RiscvShared
+        $kernelFlags+=@('-DOUROS_RV64_SHARED_CORE','-DOUROS_KERNEL_EXEC_VERIFY','-DOUROS_VIRTIO_RNG',
+                        '-Wl,--defsym=__rv_arena_base=0x80c00000')
+    } else {
+        $kernelSources+=@('arch/riscv64/runtime.c','arch/riscv64/runtime_syscall.c','arch/riscv64/runtime_vfs.c')
+    }
+    & $clang @flags @link @kernelFlags -DOUROS_ARCH_RISCV64 -include $sourceHeader '-Wl,-T,linker/riscv64-virt.ld' @kernelSources -o $elf
     if ($LASTEXITCODE) { throw 'RV64 build failed' }
     $python=$null
     foreach ($candidate in @('python3','python')) {
@@ -178,7 +220,10 @@ try {
     [IO.File]::WriteAllBytes((Join-Path $ProjectRoot $data),(New-OurOSDataPartition -Version 5))
     & $python scripts/image-riscv64.py $disk $data @applications --library $library
     if ($LASTEXITCODE) { throw 'RV64 FAT32 boot disk build failed' }
-    if ($Test) {
+    if ($Test -and $SharedCore) {
+        & $python scripts/test-cross-arch.py --riscv-shared $out --report "$out/cross-arch.md"
+        if ($LASTEXITCODE) { throw 'RV64 shared-core matrix failed' }
+    } elseif ($Test) {
         $qemuDir=if ($QemuExe) { Split-Path -Parent $QemuExe } else { '' }
         $qemu=Find-Tool 'qemu-system-riscv64' $qemuDir
         $testDisk="$out/rv64-persistence-test.img"

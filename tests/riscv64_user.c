@@ -14,6 +14,18 @@ static inline __attribute__((always_inline)) int64_t call(unsigned id, uintptr_t
 
 void __attribute__((section(".user.text"))) rv_user_fixture(unsigned slot)
 {
+    if (slot == 6) {
+        uint64_t value, control;
+        const uint64_t sample = UINT64_C(0x3ff0000000000000);
+        __asm__ volatile("fmv.x.d %0,ft0; frcsr %1" : "=r"(value), "=r"(control));
+        bool ok = !value && !control;
+        __asm__ volatile("fmv.d.x ft0,%0; csrwi fcsr,1" ::"r"(sample) : "ft0");
+        ok = ok && call(UOS_SYS_WRITE, RV_KERNEL, 1) == UOS_EFAULT;
+        __asm__ volatile("fmv.x.d %0,ft0; frcsr %1" : "=r"(value), "=r"(control));
+        (void)call(UOS_SYS_EXIT, ok && value == sample && control == 1 ? 48 : 1, 0);
+        for (;;) {}
+    }
+    if (slot == 7) { __asm__ volatile(".2byte 0"); }
     if (slot >= 2) {
         if (slot == 2) {
             (void)*(volatile unsigned char *)(uintptr_t)RV_KERNEL;

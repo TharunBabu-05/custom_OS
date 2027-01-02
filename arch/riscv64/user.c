@@ -1,5 +1,6 @@
 #include "virt.h"
 #include "cpu.h"
+#include "fpsimd.h"
 #include "irq.h"
 #include "user_abi.h"
 #include "user_vm.h"
@@ -13,8 +14,9 @@ struct task {
     _Alignas(16) unsigned char kernel_stack[8192];
     struct user_tables tables;
     struct arch_fault fault;
+    uint64_t thread_pointer;
     int64_t status;
-    unsigned hart, used_tables;
+    unsigned hart, used_tables, fp_traps;
     bool exited;
 };
 static struct task tasks[RV_HARTS];
@@ -84,6 +86,8 @@ static void enter(unsigned slot, unsigned argument)
     struct task *p = &tasks[slot];
     p->hart = rv_hart();
     p->exited = false;
+    p->fp_traps = 0;
+    p->thread_pointer = RV_FIXTURE_TLS + argument;
     p->fault = (struct arch_fault){0};
     current[p->hart] = p;
     uintptr_t entry = RV_USER_CODE + ((uintptr_t)rv_user_fixture - (uintptr_t)__user_start);
@@ -92,9 +96,11 @@ static void enter(unsigned slot, unsigned argument)
     ARCH_CALL_ARG(&frame, 0) = argument;
     uint64_t irq = irq_save();
     mmu_switch_context(mmu_tagged_root(p->tables.root.physical, 0));
+    fp_access(false);
     arch_enter_user(
-        &frame, RV_USER_STACK + RV_PAGE, RV_FIXTURE_TLS + argument,
+        &frame, RV_USER_STACK + RV_PAGE, p->thread_pointer,
         slot == 0 ? (uintptr_t)(p->kernel_stack + sizeof(p->kernel_stack)) : 0);
+    fp_access(false);
     irq_restore(irq);
     current[p->hart] = NULL;
 }
@@ -114,6 +120,11 @@ unsigned rv_user_trap(struct exception_frame *frame)
     uint64_t *regs = frame->regs, cause = arch_frame_syndrome(frame);
     struct task *p = current[rv_hart()];
     if (!p) { rv_fail("user trap without a task"); }
+    if (arch_frame_trap(frame) == ARCH_TRAP_FP) {
+        if (p->fp_traps++) { rv_fail("repeated RV64 first-use FP trap"); }
+        fp_zero();
+        return 0;
+    }
     if (cause != RV_CAUSE_USER_ECALL) {
         p->fault = arch_frame_fault(frame);
         return finish(p, frame);
@@ -123,7 +134,7 @@ unsigned rv_user_trap(struct exception_frame *frame)
     uintptr_t kernel_base = (uintptr_t)p->kernel_stack;
     bool private_stack = (uintptr_t)frame >= kernel_base && (uintptr_t)frame - kernel_base < sizeof(p->kernel_stack);
     if (private_stack != (p == &tasks[0]) || sp < RV_USER_STACK || sp > RV_USER_STACK + RV_PAGE ||
-        (tp != RV_FIXTURE_TLS + (p == &tasks[1]) && tp != RV_FIXTURE_TLS_RETURN)) {
+        (tp != p->thread_pointer && tp != RV_FIXTURE_TLS_RETURN)) {
         rv_fail("RV64 user entry stack or thread pointer");
     }
     arch_user_registers_restore(sp, RV_FIXTURE_TLS_RETURN);
@@ -189,10 +200,15 @@ bool rv_user_check(void)
             return false;
         }
     }
+    enter(0, 6);
+    if (!tasks[0].exited || tasks[0].status != 48 || tasks[0].fp_traps != 1) { return false; }
+    enter(0, 7);
+    if (!tasks[0].exited || tasks[0].fp_traps || tasks[0].fault.address_valid) { return false; }
     rv_print("PASS: RV64 U-mode write and exit on separate Sv39 roots, invalid buffers and supervisor access denied\n");
     rv_print("PASS: RV64 checked byte and word user copies, read-only pages and SUM restoration\n");
     rv_print("PASS: RV64 user entry preserved stack and restored thread pointer on both kernel stack paths\n");
     rv_print("PASS: RV64 Sv39 traps distinguished missing pages from denied reads and writes\n");
+    rv_print("PASS: RV64 first FP use cleared registers and FCSR, and illegal instructions remained faults\n");
     return true;
 }
 

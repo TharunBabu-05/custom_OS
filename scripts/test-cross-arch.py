@@ -66,8 +66,10 @@ def stop(guest, arch):
             raise RuntimeError(f"{arch} exited with {actual}, expected {expected}. See {guest.log}")
 
 
-def run(arch, disk, work, results, *, kernel=None, v7=False):
+def run(arch, disk, work, results, *, kernel=None, v7=False, boot_marker=None):
     with start(arch, disk, work / f"{arch}-boot.log", kernel) as guest:
+        if boot_marker:
+            guest.wait(boot_marker, 60)
         shell(guest, arch, v7)
         guest.expect("echo matrix-shell", r"^matrix-shell$")
         results["Shell"] = "PASS"
@@ -96,6 +98,8 @@ def run(arch, disk, work, results, *, kernel=None, v7=False):
         guest.expect("sync && echo matrix-sync-ok", r"^matrix-sync-ok$")
         stop(guest, arch)
     with start(arch, disk, work / f"{arch}-reopen.log", kernel) as guest:
+        if boot_marker:
+            guest.wait(boot_marker, 60)
         shell(guest, arch, v7)
         guest.expect("cat /data/arch-check", r"^persistent-matrix(?:\s*user:.*)?$")
         stop(guest, arch)
@@ -104,25 +108,38 @@ def run(arch, disk, work, results, *, kernel=None, v7=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", type=Path, required=True, help="AArch64 two-partition boot image")
+    parser.add_argument("--image", type=Path, help="AArch64 two-partition boot image")
+    parser.add_argument("--riscv-shared", type=Path, metavar="BUILD_DIR", help="Use the RV64 shared-core build")
     parser.add_argument("--report", type=Path, default=ROOT / "build/arch-acceptance/matrix.md")
     args = parser.parse_args()
+    if not args.image and not args.riscv_shared:
+        parser.error("provide --image for the full matrix or --riscv-shared for the RV64 column")
     args.report.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(dir=args.report.parent))
     sources = {"aarch64": args.image, **{arch: ROOT / path for arch, path in DISKS.items()}}
+    architectures = ARCH if args.image else ("riscv64",)
+    rv_options = {}
+    if args.riscv_shared:
+        shared = args.riscv_shared.resolve()
+        sources["riscv64"] = shared / "OurOS-QEMU-RV64-root.img"
+        rv_options = {"kernel": shared / "OurOS-QEMU-RV64.img",
+                      "boot_marker": "OurOS: RV64 shared process, syscall and VFS core"}
     reports = {}
     errors = []
     with tempfile.TemporaryDirectory(dir=work) as raw:
-        for arch in ARCH:
+        for arch in architectures:
             disk = Path(raw) / f"{arch}.img"
             reports[arch] = results = dict.fromkeys(CAPABILITIES, "Untested")
             try:
                 shutil.copyfile(sources[arch], disk)
-                run(arch, disk, work, results)
+                run(arch, disk, work, results, **(rv_options if arch == "riscv64" else {}))
             except (OSError, RuntimeError, TimeoutError, subprocess.TimeoutExpired) as error:
                 errors.append(f"{arch}: {error}")
-    summary = ["| Check | AArch64 | RV64 | x86_64 |", "| --- | --- | --- | --- |"]
-    summary.extend(f"| {name} | " + " | ".join(reports[arch][name] for arch in ARCH) + " |" for name in CAPABILITIES)
+    names = {"aarch64": "AArch64", "riscv64": "RV64", "x86_64": "x86_64"}
+    summary = ["| Check | " + " | ".join(names[arch] for arch in architectures) + " |",
+               "|" + " --- |" * (len(architectures) + 1)]
+    summary.extend(f"| {name} | " + " | ".join(reports[arch][name] for arch in architectures) + " |"
+                   for name in CAPABILITIES)
     summary += ["", f"UART logs: {work}"]
     if errors:
         summary += ["", *errors]
