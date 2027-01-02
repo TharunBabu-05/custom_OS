@@ -6,6 +6,9 @@
 #if defined(OUROS_ARCH_RISCV64)
 /* Sv39 slot 2 contains the RV64 kernel's identity-mapped RAM. */
 #define USER_MMAP_BASE (USER_VA_BASE + (2ULL << 30))
+#elif defined(OUROS_ARCH_X86_64)
+/* PDPT slots 5 and 6 contain storage and USB MMIO. */
+#define USER_MMAP_BASE (USER_VA_BASE + (3ULL << 30))
 #else
 #define USER_MMAP_BASE (USER_VA_BASE + (1ULL << 30))
 #endif

@@ -49,7 +49,8 @@ static bool load_segments(
     for (unsigned i = 0; i < plan->count; ++i) {
         const struct app_segment *s = &plan->segments[i];
         if (user_mmap_address(s->vaddr) &&
-            !user_vm_load_cached_segment(&p->vm, p->tables.root.entries, s, image, share || inode, inode, revision)) {
+            !user_vm_load_cached_segment(
+                &p->vm, user_mmu_directory(&p->tables), s, image, share || inode, inode, revision)) {
             return false;
         }
     }
@@ -71,7 +72,7 @@ static bool relocation_store(void *context, uint64_t address, uint64_t value)
     struct process *p = context;
     struct user_translation page;
     if (!user_vm_lookup(&p->vm, address, &page) &&
-        user_vm_fault(&p->vm, p->tables.root.entries, 0, address & ~(PAGE_SIZE - 1), true, UINT32_MAX) !=
+        user_vm_fault(&p->vm, user_mmu_directory(&p->tables), 0, address & ~(PAGE_SIZE - 1), true, UINT32_MAX) !=
             USER_VM_FAULT_OK) {
         return false;
     }
@@ -175,7 +176,8 @@ static bool open_link_object(
     uint64_t revision = vfs_v7_revision();
     for (unsigned i = 0; i < module->plan.count; ++i) {
         if (!user_vm_load_cached_segment(
-                &p->vm, p->tables.root.entries, &module->plan.segments[i], module->image, true, inode, revision)) {
+                &p->vm, user_mmu_directory(&p->tables), &module->plan.segments[i], module->image, true, inode,
+                revision)) {
             return false;
         }
     }

@@ -1,4 +1,5 @@
 #include "runtime_internal.h"
+#include "mmu.h"
 #include "run_queue.h"
 
 struct process *x86_find_process_locked(uint64_t pid)
@@ -56,7 +57,7 @@ static void namespace_inherit(struct process *parent, struct process *child, boo
 void x86_load_mm_cr3(const struct addr_space *mm)
 {
     uintptr_t cr3 = mm ? (uintptr_t)mm->pml4 : (uintptr_t)x86_pml4;
-    __asm__ volatile("mov %0,%%cr3" ::"r"(cr3) : "memory");
+    mmu_switch_context(cr3);
 }
 
 static bool shared_frame_locked(uint64_t address)

@@ -46,7 +46,7 @@ struct user_table_ops {
     bool (*release)(uint64_t physical);
 };
 struct user_tables {
-    struct user_table_page root, middle;
+    struct user_table_page root, directory, middle;
     struct {
         struct user_table_page page;
         unsigned slot;
@@ -55,6 +55,10 @@ struct user_tables {
     unsigned count;
     bool ready;
 };
+/* The 1 GiB slots live under the hardware root on three-level targets,
+ * or in the private PDPT on x86-64. */
+static inline uint64_t *user_mmu_directory(const struct user_tables *t)
+{ return t->directory.entries ? t->directory.entries : t->root.entries; }
 struct user_translation {
     uint64_t physical, descriptor;
     enum user_page_kind kind;

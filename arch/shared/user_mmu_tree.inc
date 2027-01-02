@@ -1,10 +1,24 @@
-/* Build and validate a private three-level user table below a kernel root.
- * The architecture supplies its user leaf attributes and physical address limit. */
+/* Build and validate a private user table below a kernel root. The
+ * architecture supplies its leaf attributes and physical address limit. */
 #define ROOT_SLOT ((USER_VA_BASE >> 30) & 511)
 _Static_assert(
     USER_VM_BASE - USER_VA_BASE + USER_VM_REGIONS * USER_VM_REGION_PAGES * PAGE < 1ULL << 30 &&
         USER_STACK_TOP - USER_VA_BASE < 1ULL << 30,
     "user arenas must fit their private root slot");
+#ifdef USER_MMU_FOUR_LEVELS
+#define UPPER_SLOT ((USER_VA_BASE >> 39) & 511)
+_Static_assert(
+    ((USER_MMAP_BASE + USER_MMAP_SIZE - 1) >> 39) == (USER_VA_BASE >> 39), "user arenas cross a PML4 slot");
+
+static const uint64_t *kernel_directory(const uint64_t *root)
+{
+    uint64_t entry = root[UPPER_SLOT];
+    return (entry & 7) == 7 && arch_user_pte_executable(entry) && !arch_user_pte_is_block(entry)
+        ? (const uint64_t *)(uintptr_t)arch_user_pte_physical(entry) : NULL;
+}
+#else
+static const uint64_t *kernel_directory(const uint64_t *root) { return root; }
+#endif
 static bool aligned(uint64_t p) { return !(p & (PAGE - 1)); }
 static bool physical_page(uint64_t p) { return p && aligned(p) && p <= ADDRESS_MASK; }
 static bool image_page(uint64_t va) { return va >= USER_VA_BASE && va - USER_VA_BASE < USER_IMAGE_PAGES * PAGE; }
@@ -31,6 +45,7 @@ bool user_mmu_release(struct user_tables *tables, const struct user_table_ops *o
         if (physical) { good = ops->release(physical) && good; }
     }
     if (tables->middle.physical) { good = ops->release(tables->middle.physical) && good; }
+    if (tables->directory.physical) { good = ops->release(tables->directory.physical) && good; }
     if (tables->root.physical) { good = ops->release(tables->root.physical) && good; }
     *tables = (struct user_tables){0};
     return good;
@@ -46,6 +61,7 @@ static enum user_mmu_result take_page(
      * must never be cleared or returned to the allocator here. */
     if (!physical_page(next.physical) || !next.entries || !aligned((uintptr_t)next.entries) || next.entries == root ||
         (tree->writeback.size && in_pool(tree->writeback, next.physical)) || next.physical == tree->root.physical ||
+        next.entries == kernel_directory(root) || next.physical == tree->directory.physical ||
         next.physical == tree->middle.physical) {
         return USER_MMU_RELEASE;
     }
@@ -83,7 +99,9 @@ enum user_mmu_result user_mmu_build(
     }
     /* A private root cannot hide an existing kernel range. The existing
      * identity profile maps RAM/devices below this otherwise-empty slot. */
-    if (root[ROOT_SLOT]) { return USER_MMU_COLLISION; }
+    const uint64_t *source = kernel_directory(root);
+    if (!source) { return USER_MMU_ADDRESS; }
+    if (source[ROOT_SLOT]) { return USER_MMU_COLLISION; }
     for (unsigned i = 0; i < count; ++i) {
         const struct user_mapping *m = &maps[i];
         if (!user_page(m->virtual_address) || !physical_page(m->physical) ||
@@ -101,10 +119,19 @@ enum user_mmu_result user_mmu_build(
     struct user_tables tree = {.writeback = writeback};
     enum user_mmu_result result = take_page(&tree.root, ops, &tree, root, maps, count);
     if (result != USER_MMU_OK) { goto fail; }
+#ifdef USER_MMU_FOUR_LEVELS
+    result = take_page(&tree.directory, ops, &tree, root, maps, count);
+    if (result != USER_MMU_OK) { goto fail; }
+#endif
     result = take_page(&tree.middle, ops, &tree, root, maps, count);
     if (result != USER_MMU_OK) { goto fail; }
     for (unsigned i = 0; i < 512; ++i) { tree.root.entries[i] = root[i]; }
-    tree.root.entries[ROOT_SLOT] = arch_user_pte_table(tree.middle.physical);
+    uint64_t *directory = user_mmu_directory(&tree);
+#ifdef USER_MMU_FOUR_LEVELS
+    for (unsigned i = 0; i < 512; ++i) { directory[i] = source[i]; }
+    tree.root.entries[UPPER_SLOT] = arch_user_pte_table(tree.directory.physical);
+#endif
+    directory[ROOT_SLOT] = arch_user_pte_table(tree.middle.physical);
     for (unsigned i = 0; i < count; ++i) {
         const struct user_mapping *m = &maps[i];
         unsigned slot = (m->virtual_address >> 21) & 511, leaf = leaf_index(&tree, slot);
@@ -132,8 +159,11 @@ fail:
 bool user_mmu_lookup(const struct user_tables *t, uint64_t va, struct user_translation *out)
 {
     if (!t || !out || !t->ready || t->count > USER_LEAF_LIMIT || !user_page(va & ~(PAGE - 1))) { return false; }
+#ifdef USER_MMU_FOUR_LEVELS
+    if (t->root.entries[UPPER_SLOT] != arch_user_pte_table(t->directory.physical)) { return false; }
+#endif
     unsigned slot = (va >> 21) & 511, leaf = leaf_index(t, slot);
-    if (leaf == t->count || t->root.entries[ROOT_SLOT] != arch_user_pte_table(t->middle.physical) ||
+    if (leaf == t->count || user_mmu_directory(t)[ROOT_SLOT] != arch_user_pte_table(t->middle.physical) ||
         t->middle.entries[slot] != arch_user_pte_table(t->leaves[leaf].page.physical)) {
         return false;
     }

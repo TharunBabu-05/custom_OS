@@ -388,7 +388,7 @@ static int64_t restore_areas(struct process *child, const unsigned char **at, ui
             return UOS_EIO;
         }
         int64_t mapped = user_vm_map(
-            &child->vm, child->tables.root.entries, area->first, area->end - area->first, area->protection,
+            &child->vm, user_mmu_directory(&child->tables), area->first, area->end - area->first, area->protection,
             UOS_MAP_PRIVATE | UOS_MAP_ANON | UOS_MAP_NOHUGE, child->owner, 0, 0, false);
         if (mapped != (int64_t)area->first) { return mapped < 0 ? mapped : UOS_EBUSY; }
         for (uint32_t i = 0; i < area->pages; ++i) {
@@ -396,7 +396,8 @@ static int64_t restore_areas(struct process *child, const unsigned char **at, ui
             *at += sizeof(*page);
             struct user_translation t;
             if (page->va < area->first || page->va >= area->end || page->va & (PAGE_SIZE - 1) ||
-                user_vm_fault(&child->vm, child->tables.root.entries, child->asid, page->va, false, UINT32_MAX) !=
+                user_vm_fault(
+                    &child->vm, user_mmu_directory(&child->tables), child->asid, page->va, false, UINT32_MAX) !=
                     USER_VM_FAULT_OK ||
                 !user_vm_lookup(&child->vm, page->va, &t)) {
                 return UOS_EIO;

@@ -61,9 +61,9 @@ int main(void)
     assert(execute == (physical >> 2) + 0x5b && huge == write);
 #elif defined(OUROS_ARCH_X86_64)
     const uint64_t nx = UINT64_C(0x8000000000000000);
-    assert(table == physical + 0x7);
-    assert(read == (nx | (physical + 0x25)) && write == (nx | (physical + 0x27)));
-    assert(execute == physical + 0x25 && huge == (nx | (physical + 0xa7)));
+    assert(table == physical + 0x27);
+    assert(read == (nx | (physical + 0x25)) && write == (nx | (physical + 0x67)));
+    assert(execute == physical + 0x25 && huge == (nx | (physical + 0xe7)));
 #elif !defined(OUROS_ARCH_STUB)
     const uint64_t el0_ng = UINT64_C(0x840), uxn = UINT64_C(1) << 54;
     assert(table == physical + 3);

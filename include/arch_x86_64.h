@@ -11,7 +11,7 @@
 
 #define ARCH_PTE_ADDRESS_MASK UINT64_C(0x000ffffffffff000)
 #define ARCH_PTE_ADDRESS_SHIFT 0
-#define ARCH_PTE_TABLE_BITS UINT64_C(7) /* Present, writable, user */
+#define ARCH_PTE_TABLE_BITS UINT64_C(0x27) /* Present, writable, user, accessed */
 #define ARCH_PTE_VALID_BIT UINT64_C(1)
 #define ARCH_PTE_ACCESSED_BIT (UINT64_C(1) << 5)
 #define ARCH_PTE_WRITE_BIT (UINT64_C(1) << 1)
@@ -21,8 +21,8 @@
 
 static inline uint64_t arch_user_pte_map(uint64_t physical, bool writable, bool executable, bool huge)
 {
-    const uint64_t user = UINT64_C(1) << 2, page_size = UINT64_C(1) << 7;
-    return physical | ARCH_PTE_VALID_BIT | user | ARCH_PTE_ACCESSED_BIT | (writable ? ARCH_PTE_WRITE_BIT : 0) |
+    const uint64_t user = UINT64_C(1) << 2, dirty = UINT64_C(1) << 6, page_size = UINT64_C(1) << 7;
+    return physical | ARCH_PTE_VALID_BIT | user | ARCH_PTE_ACCESSED_BIT | (writable ? ARCH_PTE_WRITE_BIT | dirty : 0) |
         (executable ? 0 : ARCH_PTE_EXEC_BIT) | (huge ? page_size : 0);
 }
 
@@ -181,7 +181,7 @@ static inline bool arch_user_page_accessible(uint64_t page, bool write)
         uint64_t descriptor = entries[(page >> (12 + 9 * (level - 1))) & 511u];
         if ((descriptor & required) != required) { return false; }
         if (level == 1) { return true; }
-        if (descriptor & (1u << 7)) { return false; } /* no huge EL0 leaves yet */
+        if (descriptor & (1u << 7)) { return level < 4; }
         table = descriptor & address_mask;
     }
     return false;

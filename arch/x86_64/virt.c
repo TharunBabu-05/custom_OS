@@ -1,4 +1,6 @@
 #include "runtime_internal.h"
+#include "mmu.h"
+#include "user_vm.h"
 
 struct x86_pipeline x86_pipeline;
 struct addr_space x86_mms[MM_SLOTS];
@@ -827,6 +829,54 @@ static bool timer_probe(void)
     return x86_now_ticks() != initial;
 }
 
+static bool allocate_probe_table(struct user_table_page *page)
+{
+    if (!page_alloc(&page->physical)) { return false; }
+    page->entries = (uint64_t *)(uintptr_t)page->physical;
+    return true;
+}
+
+static bool shared_page_tables_probe(void)
+{
+    const uint64_t kernel = arch_address_space_current();
+    const uint64_t free_before = pages_stats().free_pages;
+    uint64_t code, stack;
+    if (!page_alloc(&code)) { return false; }
+    if (!page_alloc(&stack)) {
+        (void)page_free(code);
+        return false;
+    }
+    const struct user_table_ops ops = {allocate_probe_table, page_free};
+    const struct user_mapping maps[] = {
+        {USER_VA_BASE, code, USER_PAGE_RX}, {USER_STACK_TOP - PAGE, stack, USER_PAGE_RW}};
+    struct user_tables tables = {0};
+    bool ok = user_mmu_build(&tables, (const uint64_t *)(uintptr_t)kernel, maps, 2, (struct memory_range){0}, &ops) ==
+        USER_MMU_OK;
+    if (ok) {
+        uint64_t flags = x86_irq_save();
+        mmu_switch_context(tables.root.physical);
+        ok = arch_address_space_current() == tables.root.physical && arch_user_page_accessible(USER_VA_BASE, false) &&
+            !arch_user_page_accessible(USER_VA_BASE, true) && arch_user_page_accessible(USER_STACK_TOP - PAGE, true) &&
+            !arch_user_page_accessible(USER_STACK_TOP, false) && !arch_user_page_accessible(code, false);
+        if (ok) { arch_user_store64(USER_STACK_TOP - PAGE, UINT64_C(0xfedcba9876543210)); }
+        mmu_switch_context(kernel);
+        x86_irq_restore(flags);
+        struct user_translation row;
+        struct user_mmu_audit audit;
+        user_mmu_audit(tables.root.physical, USER_VA_BASE, USER_STACK_TOP, &audit);
+        ok = ok && *(const uint64_t *)(uintptr_t)stack == UINT64_C(0xfedcba9876543210) &&
+            user_mmu_lookup(&tables, USER_STACK_TOP - PAGE, &row) && row.physical == stack &&
+            row.kind == USER_PAGE_RW && audit.el0_pages == 2 && audit.kernel_pages && !audit.el0_outside &&
+            !audit.el0_wx;
+    }
+    bool clean = user_mmu_release(&tables, &ops);
+    clean = page_free(stack) && clean;
+    clean = page_free(code) && clean;
+    if (!ok || !clean || pages_stats().free_pages != free_before) { return false; }
+    x86_console_print("PASS: x86_64 private four-level user tables preserve kernel mappings and release all pages.\n");
+    return true;
+}
+
 static bool permissions_probe(void)
 {
     struct addr_space *mm = x86_mm_alloc_new();
@@ -836,7 +886,7 @@ static bool permissions_probe(void)
         !(mm->pt[0] & (WRITABLE | NOEXEC)) && (mm->pt[1] & (WRITABLE | NOEXEC)) == (WRITABLE | NOEXEC) && !mm->pt[2];
     x86_unlock(guard);
     x86_mm_release(mm);
-    return ok;
+    return ok && shared_page_tables_probe();
 }
 
 static enum platform_result ipi_probe(void)

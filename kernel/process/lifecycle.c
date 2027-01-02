@@ -30,7 +30,7 @@ bool proc_release(struct process *p)
         bool good = true;
         if (space && space->tables.ready) {
             uint64_t base = p->thread_stack;
-            if (user_vm_unmap(&space->vm, space->tables.root.entries, space->asid, base, THREAD_STACK_BYTES)) {
+            if (user_vm_unmap(&space->vm, user_mmu_directory(&space->tables), space->asid, base, THREAD_STACK_BYTES)) {
                 good = false;
             } else {
                 proc_word_unmapped(space, base, THREAD_STACK_BYTES);
@@ -322,7 +322,7 @@ int64_t proc_fork_process(struct process *p, const struct exception_frame *f, un
      * child shares their pages copy-on-write (task 567). */
     if (!user_vm_split_transparent(&p->vm, p->asid)) { goto fail; }
     unsigned charge = proc_image_charge(child->map_count, &child->tables, &p->vm);
-    if (!proc_resize_charge(child, charge) || !user_vm_clone(&child->vm, child->tables.root.entries, &p->vm)) {
+    if (!proc_resize_charge(child, charge) || !user_vm_clone(&child->vm, user_mmu_directory(&child->tables), &p->vm)) {
         goto fail;
     }
     for (unsigned i = 0; i < PACKAGE_LINK_PINS && p->package_pins[i]; ++i) {
@@ -467,13 +467,13 @@ int64_t proc_thread_create(struct process *p, const struct exception_frame *f)
     int64_t result = UOS_ENOMEM;
     if (!proc_resize_charge(thread, PROCESS_CONTEXT_PAGES)) { goto fail; }
     result = user_vm_map(
-        &p->vm, p->tables.root.entries, 0, THREAD_STACK_BYTES, 0, UOS_MAP_ANON | UOS_MAP_PRIVATE, p->owner, 0, 0,
-        false);
+        &p->vm, user_mmu_directory(&p->tables), 0, THREAD_STACK_BYTES, 0, UOS_MAP_ANON | UOS_MAP_PRIVATE, p->owner, 0,
+        0, false);
     if (result < 0) { goto fail; }
     uint64_t base = (uint64_t)result;
     result = user_vm_protect(&p->vm, p->asid, base + PAGE_SIZE, THREAD_STACK_BYTES - PAGE_SIZE, UOS_READ | UOS_WRITE);
     if (result) {
-        if (user_vm_unmap(&p->vm, p->tables.root.entries, p->asid, base, THREAD_STACK_BYTES)) {
+        if (user_vm_unmap(&p->vm, user_mmu_directory(&p->tables), p->asid, base, THREAD_STACK_BYTES)) {
             proc_child_cleanup_failed = true;
         }
         goto fail;

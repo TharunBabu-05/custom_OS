@@ -102,6 +102,7 @@ void process_page_owners(uint64_t *checked, uint64_t *bad)
     for (const struct process *p; (p = walk_next(&walk)) != NULL;) {
         if (p->thread_stack || !proc_live(p)) { continue; }
         table_owner(p->tables.root.physical, checked, bad);
+        table_owner(p->tables.directory.physical, checked, bad);
         table_owner(p->tables.middle.physical, checked, bad);
         for (unsigned i = 0; i < p->tables.count; ++i) { table_owner(p->tables.leaves[i].page.physical, checked, bad); }
         /* Image, stack and heap pages: each must be a live user frame. */
@@ -293,15 +294,17 @@ enum user_vm_fault_result proc_general_fault(struct process *p, uint64_t va, boo
     }
     unsigned budget = available_budget(space);
     enum user_vm_fault_result result =
-        user_vm_fault_accounted(&space->vm, space->tables.root.entries, space->asid, va, write, budget);
+        user_vm_fault_accounted(&space->vm, user_mmu_directory(&space->tables), space->asid, va, write, budget);
     while (result == USER_VM_FAULT_NO_PAGES && reclaim &&
            (reclaim_page(space, va, false) || reclaim_page(space, va, true))) {
         budget = available_budget(space);
-        result = user_vm_fault_accounted(&space->vm, space->tables.root.entries, space->asid, va, write, budget);
+        result =
+            user_vm_fault_accounted(&space->vm, user_mmu_directory(&space->tables), space->asid, va, write, budget);
     }
     if (result == USER_VM_FAULT_NO_PAGES && reclaim && oom_reap(p)) {
         budget = available_budget(space);
-        result = user_vm_fault_accounted(&space->vm, space->tables.root.entries, space->asid, va, write, budget);
+        result =
+            user_vm_fault_accounted(&space->vm, user_mmu_directory(&space->tables), space->asid, va, write, budget);
     }
     if (result == USER_VM_FAULT_QUOTA) {
         bool group_limited = false;
@@ -1086,7 +1089,7 @@ bool proc_heap_publish(void *context, const struct user_mapping *maps, unsigned 
         &next, (const uint64_t *)(uintptr_t)proc_kernel_root, maps, count, p->tables.writeback, &proc_table_ops);
     if (result == USER_MMU_RELEASE) { proc_child_cleanup_failed = true; }
     if (result != USER_MMU_OK) { return false; }
-    if (!user_vm_install(&p->vm, next.root.entries)) {
+    if (!user_vm_install(&p->vm, user_mmu_directory(&next))) {
         if (!user_mmu_release(&next, &proc_table_ops)) { proc_child_cleanup_failed = true; }
         return false;
     }
@@ -1570,11 +1573,11 @@ int64_t proc_general_vm_call(struct process *p, const struct exception_frame *f)
             if (as && (bytes > as || user_vm_mapped_bytes(&p->vm) > as - bytes)) { return UOS_ENOMEM; }
             if (shm.kind) { /* task 578 */
                 return user_vm_map_shm(
-                    &p->vm, p->tables.root.entries, address, bytes, ARCH_SYSCALL_ARG(f, 2), flags,
+                    &p->vm, user_mmu_directory(&p->tables), address, bytes, ARCH_SYSCALL_ARG(f, 2), flags,
                     (struct user_shm *)(uintptr_t)shm.token, ARCH_SYSCALL_ARG(f, 5), !(shm.flags & NUMBERED_NO_WRITE));
             }
             return user_vm_map(
-                &p->vm, p->tables.root.entries, address, bytes, ARCH_SYSCALL_ARG(f, 2), flags, owner, handle,
+                &p->vm, user_mmu_directory(&p->tables), address, bytes, ARCH_SYSCALL_ARG(f, 2), flags, owner, handle,
                 ARCH_SYSCALL_ARG(f, 5), (p->permissions & UOS_ALLOW_FILE_WRITE) != 0);
         }
         case UOS_SYS_MPROTECT: {
@@ -1589,7 +1592,7 @@ int64_t proc_general_vm_call(struct process *p, const struct exception_frame *f)
         }
         case UOS_SYS_MSYNC: return user_vm_sync(&p->vm, address, bytes);
         default: {
-            int64_t result = user_vm_unmap(&p->vm, p->tables.root.entries, p->asid, address, bytes);
+            int64_t result = user_vm_unmap(&p->vm, user_mmu_directory(&p->tables), p->asid, address, bytes);
             if (!result) { proc_word_unmapped(p, address, proc_length); }
             if (!proc_charge_image(p, p->map_count, &p->tables)) { proc_child_cleanup_failed = true; }
             return result;
